@@ -1,0 +1,45 @@
+name: Four fixes test APK
+on:
+  push:
+    branches: [codex/test-four-fixes]
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - name: Install pinned Flutter
+        run: |
+          git clone --depth 1 --branch 3.41.6 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Prepare separate test application
+        run: |
+          python3 - <<'PY'
+          from pathlib import Path
+          p = Path('android/app/build.gradle.kts')
+          p.write_text(p.read_text().replace('applicationId = "lingxue.picakeep"', 'applicationId = "lingxue.picakeep.pkfixestest"'))
+          p = Path('android/app/src/main/AndroidManifest.xml')
+          p.write_text(p.read_text().replace('android:label="picakeep"', 'android:label="PicaKeep 四项测试"'))
+          p = Path('android/gradle/wrapper/gradle-wrapper.properties')
+          p.write_text(p.read_text().replace('mirrors.cloud.tencent.com/gradle', 'services.gradle.org/distributions'))
+          PY
+      - run: flutter pub get --enforce-lockfile
+      - run: flutter build apk --release --target-platform android-arm64
+      - name: Package
+        run: |
+          mkdir -p artifacts
+          cp build/app/outputs/flutter-apk/app-release.apk artifacts/PicaKeep-four-fixes-arm64-test.apk
+          cp docs/四项修复-真机测试流程.md artifacts/
+          sha256sum artifacts/*.apk > artifacts/SHA256SUMS.txt
+          echo "$GITHUB_SHA" > artifacts/COMMIT.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PicaKeep-four-fixes-arm64-test
+          path: artifacts/
+          retention-days: 14
