@@ -9,8 +9,13 @@
 /// - 识别失败也返回非 null（保留 venera 原始 type），导入层必须照常落库；
 /// - 「来源未知」用 [VeneraTypeMapping.isUnknownSource] 标记，不再用 type==null。
 ///
+/// 89 §15.13 T3 起：非内置源的 `type` 走 JS 统一口径 `custom_js_<key>` 的哈希，
+/// 与 JS 自下收藏 / 归一后下载行对齐；`sourceKey` 仍返回 venera 旧口径
+/// `custom_<key>`（覆盖线索 / 匹配基线 / 索引登记按旧口径消费）。两者不再满足
+/// `type == sourceKey.hashCode`，见下方「统一 type 口径」分组。
+///
 /// 未覆盖 collision 回退分支：`String.hashCode` 的分布不可控，构造一个
-/// `'custom_<key>'.hashCode` 恰好落在 `{0,1,2,3,4,6,7,8,9}` 的 key 极难，
+/// `'custom_js_<key>'.hashCode` 恰好落在 `{0,1,2,3,4,6,7,8,9}` 的 key 极难，
 /// 单测成本不可接受。TODO: 若将来需要覆盖，把 collision 判定抽成可注入 hash
 /// 的内部函数后再补测，不要为了测试方便改坏生产映射。
 library;
@@ -77,19 +82,19 @@ void main() {
       );
     });
 
-    test('M4 旧值 3 → hitomi 不在内置表，落 custom_hitomi', () {
+    test('M4 旧值 3 → hitomi 不在内置表，type 落 custom_js_hitomi（sourceKey 仍旧口径）', () {
       _expectMapped(
         mapVeneraFavoriteType(3, const <String>[]),
-        type: 'custom_hitomi'.hashCode,
+        type: 'custom_js_hitomi'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_hitomi',
       );
     });
 
-    test('M5 旧值 4 → wnacg 不在内置表，落 custom_wnacg', () {
+    test('M5 旧值 4 → wnacg 不在内置表，type 落 custom_js_wnacg', () {
       _expectMapped(
         mapVeneraFavoriteType(4, const <String>[]),
-        type: 'custom_wnacg'.hashCode,
+        type: 'custom_js_wnacg'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_wnacg',
       );
@@ -141,19 +146,19 @@ void main() {
       );
     });
 
-    test('M11 旧值 3 → custom_hitomi（历史侧同样非内置）', () {
+    test('M11 旧值 3 → custom_js_hitomi（历史侧同样非内置，同样统一口径）', () {
       _expectMapped(
         mapVeneraHistoryType(3, const <String>[]),
-        type: 'custom_hitomi'.hashCode,
+        type: 'custom_js_hitomi'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_hitomi',
       );
     });
 
-    test('M12 旧值 4 → custom_wnacg（历史侧同样非内置）', () {
+    test('M12 旧值 4 → custom_js_wnacg（历史侧同样非内置）', () {
       _expectMapped(
         mapVeneraHistoryType(4, const <String>[]),
-        type: 'custom_wnacg'.hashCode,
+        type: 'custom_js_wnacg'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_wnacg',
       );
@@ -254,25 +259,25 @@ void main() {
       );
     });
 
-    test('M21 收藏非内置源 copy_manga → custom_copy_manga', () {
+    test('M21 收藏非内置源 copy_manga → type=custom_js_copy_manga、sourceKey 仍旧口径', () {
       _expectMapped(
         mapVeneraFavoriteType(
           'copy_manga'.hashCode,
           const <String>['copy_manga'],
         ),
-        type: 'custom_copy_manga'.hashCode,
+        type: 'custom_js_copy_manga'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_copy_manga',
       );
     });
 
-    test('M22 历史非内置源 copy_manga → custom_copy_manga', () {
+    test('M22 历史非内置源 copy_manga → type=custom_js_copy_manga、sourceKey 仍旧口径', () {
       _expectMapped(
         mapVeneraHistoryType(
           'copy_manga'.hashCode,
           const <String>['copy_manga'],
         ),
-        type: 'custom_copy_manga'.hashCode,
+        type: 'custom_js_copy_manga'.hashCode,
         isBuiltin: false,
         sourceKey: 'custom_copy_manga',
       );

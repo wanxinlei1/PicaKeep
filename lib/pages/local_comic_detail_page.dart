@@ -10,6 +10,7 @@ import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:photo_view/photo_view.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/comic_source/js_source/lookup.dart';
 import 'package:picakeep/components/archive_password_dialog.dart';
 import 'package:picakeep/components/info_value_action.dart';
 import 'package:picakeep/components/scrollable.dart';
@@ -28,8 +29,14 @@ import 'package:picakeep/foundation/comic_tile_display_config.dart';
 import 'package:picakeep/foundation/pixiv_detail_session.dart';
 import 'package:picakeep/foundation/pixiv_local_detail.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/local_favorites_update.dart'
+    show sanitizeFavoriteTags;
 import 'package:picakeep/foundation/favorite_source_id.dart' as source_id_rules;
 import 'package:picakeep/foundation/local_library.dart';
+import 'package:picakeep/foundation/online_detail_info.dart';
+import 'package:picakeep/foundation/venera_match_source_key.dart';
+import 'package:picakeep/foundation/comic_source_type_registry.dart';
+import 'package:picakeep/foundation/source_open_candidates.dart';
 import 'package:picakeep/foundation/cover_local_owners.dart';
 import 'package:picakeep/foundation/work_cover_resolver.dart';
 import 'package:picakeep/foundation/local_detail_recommendation.dart';
@@ -45,11 +52,7 @@ import 'package:picakeep/network/nhentai_network/nhentai_main_network.dart';
 import 'package:picakeep/network/base_comic.dart';
 import 'package:picakeep/network/picacg_network/picacg_network.dart';
 import 'package:picakeep/tools/read_history_helper.dart';
-import 'package:picakeep/pages/online_comic/eh_comic_page_v2.dart';
 import 'package:picakeep/pages/online_comic/eh_content_warning.dart';
-import 'package:picakeep/pages/online_comic/jm_comic_page_v2.dart';
-import 'package:picakeep/pages/online_comic/picacg_comic_page_v2.dart';
-import 'package:picakeep/pages/online_comic/nhentai_comic_page_v2.dart';
 import 'package:picakeep/pages/online_comic/pixiv_author_link.dart';
 import 'package:picakeep/pages/online_comic/pixiv_detail_shell.dart';
 import 'package:picakeep/pages/online_comic/pixiv_detail_pager.dart';
@@ -84,13 +87,15 @@ String? extractJmNumericId(String rawId) =>
 String? extractNhentaiNumericId(String rawId) =>
     source_id_rules.extractNhentaiNumericId(rawId);
 
-// 07号计划：菜单"更新信息"的可见性条件提取为顶层纯函数便于单元测试覆盖，
-// `_showTitleActionsMenu` 的"更新信息"菜单项调用这一个函数。
+// 07号计划：旧四源（JM / picacg / nhentai / E-Hentai 原生下载行）的「更新信息」
+// 能力判据（按 DownloadType）。提取为顶层纯函数便于单测；**89 §15 T8 起
+// 「更新信息」菜单的可见性改用 `supportsLocalItemUpdateInfo(comic)`**（同时覆盖
+// T2 归一后的 JS 源 / 内置源行与 Pixiv / Komiic 等 CustomDownloadedItem），
+// 本函数语义保持不变（既有测试钉住；旧四源原生分支仍按它分流）。
 //
-// ⚠️ 18-31 号之后，「在线详情」动作项**不再**用本函数判断可见性（改用
-// `supportsVisitOnline`）：自定义源（Pixiv / Komiic）的 DownloadType 恒为
-// `other`，往这里加枚举值也命不中；而本函数同时控制"更新信息"，`_onUpdateInfo`
-// 又没有这两源的分支，放开只会得到一个"点了没反应"的死入口。
+// 为什么不把「JS 源」塞进本函数：自定义源条目的 DownloadType 恒为 `other`，
+// 往这里加枚举值也命不中；「是否可更新」只能看数据自带的 sourceKey
+// （`supportsLocalItemUpdateInfo` → `resolveLocalDetailUpdateInfoPlan`）。
 bool supportsUpdateInfo(DownloadType type) {
   return type == DownloadType.jm ||
       type == DownloadType.picacg ||
@@ -167,26 +172,174 @@ String? resolveLocalItemComicSourceId(DownloadedItem comic) {
   return rawId;
 }
 
-/// 自定义源条目的「在线详情」页；不可用时返回 null。
+/// 本地條目的站点锚点：优先 `CustomDownloadedItem.sourceKey`（venera 写回 /
+/// JS 源等），否则由 [DownloadType] 反查（[sourceKeyForDownloadType]）。
 ///
-/// **统一走源注册的 [ComicSource.comicPageBuilder]**（见
-/// `online_common/online_comic_list_item.dart:221` 的同名约定）：Pixiv / Komiic
-/// 以及后续任何接入 [ComicSource] 的源都用这一条路，**不为每个源各写一套跳转**。
+/// 返回 null 表示没有可识别的站点（`other` / `favorite` 或空 key）→ 不生成候选，
+/// 入口保持隐藏（与改造前「找不到源就不显示」一致）。
+String? localDetailOnlineAnchorSourceKey(DownloadedItem comic) {
+  final customKey = customDownloadedRecordOf(comic)?.sourceKey.trim() ?? '';
+  if (customKey.isNotEmpty) {
+    return customKey;
+  }
+  switch (comic.type) {
+    case DownloadType.other:
+    case DownloadType.favorite:
+      return null;
+    default:
+      final key = sourceKeyForDownloadType(comic.type).trim();
+      return key.isEmpty ? null : key;
+  }
+}
+
+/// 本地详情页的「在线详情」候选链（89 §14.19）。
 ///
-/// `comicPageBuilder` 只读 `BaseComic.id`，其余字段填空即可（与搜索页 ID 直跳的
-/// `_IdBaseComic` 同一契约），所以这里用一个只携带 id 的轻量实体。
-Widget? buildLocalItemOnlineComicPage(DownloadedItem comic) {
-  final source = resolveLocalItemComicSource(comic);
-  final builder = source?.comicPageBuilder;
-  if (source == null || builder == null) {
-    return null;
+/// 与收藏 / 历史共用 [buildSourceOpenCandidates]：内置不可用（R18 隐藏 / 停用 /
+/// 无实现）时按设置优先度尝试同站点 JS / 自定源，全部不可用时合并原因。
+List<SourceOpenCandidate> buildLocalDetailOnlineCandidates(
+  DownloadedItem comic,
+) {
+  final anchor = localDetailOnlineAnchorSourceKey(comic);
+  if (anchor == null) {
+    return const <SourceOpenCandidate>[];
   }
-  final id = resolveLocalItemComicSourceId(comic);
-  if (id == null || id.isEmpty) {
-    return null;
+  // domain / typeValue 在显式锚点模式下不参与解释（见 buildSourceOpenCandidates
+  // 的 anchorSourceKey 文档），传任意合法值即可。
+  return buildSourceOpenCandidates(
+    domain: SourceTypeDomain.favorite,
+    typeValue: 0,
+    sources: ComicSource.sources,
+    settings: appdata.settings,
+    anchorSourceKey: anchor,
+  );
+}
+
+/// 按候选的**站点**归一在线作品 id（不同源标识形态不同，不能一套规则吃到老）。
+///
+/// - EH：先取下载记录 / 具体子类里的完整画廊链接（本地 id 只有 `gid-token`，
+///   猜域名会把请求打到不存在的地址）；venera 写回的 `CustomDownloadedItem`
+///   `comicId` 本身即完整链接。
+/// - JM / NH：剥站点前缀取数字；Pixiv：剥 `pixiv` 前缀。
+/// - 其余（picacg / komiic / JS 源）：作品 id 原文即有效。
+String? resolveLocalDetailOnlineId(
+  DownloadedItem comic,
+  SourceOpenCandidate candidate,
+) {
+  final customRecord = customDownloadedRecordOf(comic);
+  if (candidate.siteKey == 'ehentai') {
+    final fromRecord = resolveEhGalleryLink(comic);
+    if (fromRecord != null) return fromRecord;
+    final raw = customRecord != null
+        ? resolveLocalItemComicSourceId(comic)
+        : resolveOnlineRawId(comic);
+    return raw == null ? null : source_id_rules.normalizeEhGalleryLink(raw);
   }
-  return builder(
-    CustomComic(
+  final raw = customRecord != null
+      ? resolveLocalItemComicSourceId(comic)
+      : resolveOnlineRawId(comic);
+  final text = raw?.trim() ?? '';
+  if (text.isEmpty) return null;
+  switch (candidate.siteKey) {
+    case 'jm':
+      return extractJmNumericId(text);
+    case 'nhentai':
+      return extractNhentaiNumericId(text);
+    case 'pixiv':
+      return source_id_rules.extractPixivNumericId(text);
+    default:
+      return text;
+  }
+}
+
+String _localDetailOnlineIdUnavailableReason(SourceOpenCandidate candidate) =>
+    candidate.siteKey == 'ehentai'
+        ? '该本地记录缺少有效的在线链接，无法查看在线详情'
+        : '该本地记录缺少有效的在线ID，无法查看在线详情';
+
+/// 本地详情「在线详情」候选链的决策结果：要么可打开（带可选提示），要么给出
+/// 合并后的不可用原因。
+class LocalDetailOnlineOpenResult {
+  const LocalDetailOnlineOpenResult._({
+    this.page,
+    this.sourceKey,
+    this.target,
+    this.candidate,
+    this.notice,
+    this.unavailableReason,
+  });
+
+  final Widget? page;
+  final String? sourceKey;
+
+  /// 选中候选归一后的在线作品 id（内置 NH 探测等需要）。
+  final String? target;
+
+  /// 选中的候选（展示名 / 类别 / 站点），供降级提示等复用。
+  final SourceOpenCandidate? candidate;
+
+  final String? notice;
+  final String? unavailableReason;
+
+  bool get canOpen => page != null;
+}
+
+/// 走候选链决定「在线详情」打开什么（只读设置，不碰网络）。
+///
+/// 这里**不**做「本地下载优先」——调用方本身就是本地条目；本地详情页要知道的
+/// 是「这条记录该用哪个在线源打开」，与收藏 / 历史打开链同一套候选语义。
+///
+/// [skipBuiltInSourceKeys] 非空时，候选链里这些内置源候选（按小写 sourceKey）
+/// 视为不可用并跳过，继续尝试后续的同站候选——124 §124.12 的「内置 NH 探测
+/// 失败 → 改走 JS 源」用它拿到降级候选，不改动候选链本身的排序 / 可用性语义。
+LocalDetailOnlineOpenResult resolveLocalDetailOnlineOpen(
+  DownloadedItem comic, {
+  Set<String> skipBuiltInSourceKeys = const <String>{},
+}) {
+  final candidates = buildLocalDetailOnlineCandidates(comic);
+  if (candidates.isEmpty) {
+    return const LocalDetailOnlineOpenResult._(
+      unavailableReason: '该本地记录缺少有效的在线ID，无法查看在线详情',
+    );
+  }
+  final failures = <String>[];
+  SourceOpenCandidate? r18BlockedBuiltIn;
+  for (final candidate in candidates) {
+    final unavailable = candidate.unavailableReason;
+    if (unavailable != null) {
+      failures.add(unavailable);
+      if (candidate.r18Blocked) {
+        r18BlockedBuiltIn ??= candidate;
+      }
+      continue;
+    }
+    if (candidate.isBuiltIn &&
+        skipBuiltInSourceKeys.contains(candidate.sourceKey.toLowerCase())) {
+      failures.add('${candidate.label}当前不可用');
+      continue;
+    }
+    final source = ComicSource.find(candidate.sourceKey);
+    if (source == null) {
+      failures.add('${candidate.label}未安装');
+      continue;
+    }
+    if (!source.isEnabled) {
+      // 候选可用性已统一判过停用；这里只是防御（两次读之间状态可能变）。
+      failures.add('「${source.name}」已停用，请先在漫画源管理中启用');
+      continue;
+    }
+    final builder = source.comicPageBuilder;
+    if (builder == null) {
+      failures.add(candidate.isBuiltIn
+          ? '该来源暂不支持打开在线详情'
+          : '${candidate.label}暂不支持打开在线详情');
+      continue;
+    }
+    final id = resolveLocalDetailOnlineId(comic, candidate);
+    if (id == null || id.isEmpty) {
+      failures.add(_localDetailOnlineIdUnavailableReason(candidate));
+      continue;
+    }
+    final page = builder(CustomComic(
       comic.name,
       comic.subTitle,
       comic.localCoverPath ?? '',
@@ -194,20 +347,397 @@ Widget? buildLocalItemOnlineComicPage(DownloadedItem comic) {
       comic.tags,
       '',
       source.key,
-    ),
+    ));
+    // 与收藏 / 历史同规则：普通降级不提示，R18 隐藏导致改用其它源时才提示。
+    final notice = !candidate.isBuiltIn && r18BlockedBuiltIn != null
+        ? r18FallbackNotice(r18BlockedBuiltIn, candidate)
+        : null;
+    return LocalDetailOnlineOpenResult._(
+      page: page,
+      sourceKey: source.key,
+      target: id,
+      candidate: candidate,
+      notice: notice,
+    );
+  }
+  return LocalDetailOnlineOpenResult._(
+    unavailableReason: failures.isEmpty
+        ? '该本地记录缺少有效的在线ID，无法查看在线详情'
+        : failures.join('；'),
   );
 }
 
+/// 在线详情打开前的内置 NHentai 可用性探测（124 §124.12）。
+///
+/// 用户 2026-12-26 真机：内置 NH 未登录 → `nhentai.net/g/<id>/` 被 Cloudflare
+/// challenge 拦下（403）；同一时间已登录的 JS 源 nhentai 的 API 200。候选链只按
+/// 「启用 / R18 / 停用」判断，认为内置 NH 可用 → 直接进内置 NH 详情页 → 403
+/// 报错。这里在真正打开**首选内置 nhentai** 之前，先用统一详情入口试一次
+/// `getComicInfo`（与内置详情页同一个接口）：
+/// - 成功 → 仍开内置（用户拍板：内置能用仍走内置）；
+/// - 失败且候选链里存在**已安装并启用的同站 JS 源 nhentai** → 改开 JS 源，
+///   并带 [nhentaiBuiltInFallbackNotice] 提示（不是 R18 文案）；
+/// - 候选链里没有可用的同站 JS 源 → 不做探测、原样返回（错误仍由内置页展示）。
+///
+/// 只对首选是内置 `nhentai` 生效，不碰其它源；首选是 JS（JS 优先设置 / 内置
+/// R18 隐藏 / 停用）时直接返回，与 [resolveLocalDetailOnlineOpen] 完全一致。
+///
+/// [detailFetcher] 是测试注入（替换统一详情入口的每源取数）；生产传 null →
+/// 默认分派（内置 `NhentaiNetwork().getComicInfo`）。
+Future<LocalDetailOnlineOpenResult> resolveLocalDetailOnlineOpenWithCheck(
+  DownloadedItem comic, {
+  OnlineComicDetailFetcher? detailFetcher,
+}) async {
+  final preferred = resolveLocalDetailOnlineOpen(comic);
+  if (!preferred.canOpen || preferred.sourceKey != 'nhentai') return preferred;
+  final target = preferred.target;
+  if (target == null || target.isEmpty) return preferred;
+  final jsFallback = resolveLocalDetailOnlineOpen(
+    comic,
+    skipBuiltInSourceKeys: const <String>{'nhentai'},
+  );
+  final jsSourceKey = jsFallback.sourceKey ?? '';
+  // 没有同站 JS 源可降级时，不做额外探测（原行为：直接开内置页）。
+  if (!jsFallback.canOpen || !isJsSourceKey(jsSourceKey)) return preferred;
+
+  final probed = await fetchOnlineComicDetail(
+    sourceKey: 'nhentai',
+    target: target,
+    detailFetcher: detailFetcher,
+    // 用户主动点「在线详情」→ 必须反映站点当前状态（绕过 TTL 缓存）；失败
+    // 结果不入缓存，成功时顺带写入统一详情缓存（内置详情页用的是同一接口）。
+    useCache: false,
+  );
+  if (probed.isSuccess) return preferred;
+
+  final blocked = preferred.candidate;
+  final opened = jsFallback.candidate;
+  LogManager.addLog(
+    LogLevel.warning,
+    'LocalComicDetailPage',
+    '内置 nhentai 探测失败'
+        '（${probed.errorMessage ?? probed.failureKind?.defaultMessage ?? '未知原因'}），'
+        '改用同站 JS 源 $jsSourceKey（target=$target）',
+  );
+  return LocalDetailOnlineOpenResult._(
+    page: jsFallback.page,
+    sourceKey: jsFallback.sourceKey,
+    target: jsFallback.target,
+    candidate: opened,
+    notice: blocked != null && opened != null
+        ? nhentaiBuiltInFallbackNotice(blocked, opened)
+        : '内置 Nhentai 当前不可用，已改用 JS 源「$jsSourceKey」打开',
+  );
+}
+
+/// 该条目是否存在「能真正构造页面」的同站点候选（不看当前 R18 / 停用状态）。
+///
+/// 用于入口可见性：只要同站点有已注册实现且 id 可用就显示入口；当前不可用
+/// （R18 未开 / 源停用）由点击后的候选链给出可读原因，**不在这里悄悄隐藏**，
+/// 否则「内置源被 R18 隐藏 + JS 未装」时入口会无故消失（89 §14.19）。
+bool localDetailOnlineHasOpenableSource(DownloadedItem comic) {
+  for (final candidate in buildLocalDetailOnlineCandidates(comic)) {
+    if (candidate.sourceKey.isEmpty) continue; // 说明性「未安装」候选
+    final source = ComicSource.find(candidate.sourceKey);
+    if (source == null || source.comicPageBuilder == null) continue;
+    final id = resolveLocalDetailOnlineId(comic, candidate);
+    if (id != null && id.isNotEmpty) return true;
+  }
+  return false;
+}
+
+/// 自定义源 / 内置源的「在线详情」页；当前候选链全部不可用时返回 null。
+///
+/// 统一走候选链（89 §14.19），因此 venera 写回的内置 NH 条目在 R18 未开、
+/// JS 源可用时会打开 JS 源，而不是直接打内置 NH 被 403。`comicPageBuilder`
+/// 只读作品 id，其余字段填空即可。
+Widget? buildLocalItemOnlineComicPage(DownloadedItem comic) =>
+    resolveLocalDetailOnlineOpen(comic).page;
+
 /// 「在线详情」入口的可见性判据。
 ///
-/// 四源沿用 07 号计划定的 [supportsUpdateInfo]；自定义源（Pixiv / Komiic…）另判
-/// ——它们的 `DownloadType` 恒为 `other`，加进 [supportsUpdateInfo] 也命不中，
-/// 而且那个函数**同时**控制"更新信息"菜单项，而 `_onUpdateInfo` 并没有
-/// Pixiv/Komiic 分支（放开会出现"点了没反应"的死入口）。
-/// 所以这里按"能不能真的造出在线详情页"来判断，与入口行为严格一致。
+/// 四源（JM / picacg / nhentai / EH）沿用 [supportsUpdateInfo]：入口始终可见，
+/// 当前不可用时点击给出合并原因（与改造前一致，不因 R18 开关隐藏入口）。
+/// 其它来源按「候选链里是否存在可构造页面的同站点实现」判断：Pixiv / Komiic /
+/// 有 JS 兜底的 venera 写回 NH 都可见，未注册的拷贝漫画 / 无站点信息条目不可见。
 bool supportsVisitOnline(DownloadedItem comic) {
   return supportsUpdateInfo(comic.type) ||
-      buildLocalItemOnlineComicPage(comic) != null;
+     localDetailOnlineHasOpenableSource(comic);
+}
+
+/// 本地详情「更新信息」走统一详情（[fetchOnlineComicDetail]）的入参解析结果
+/// （89 §15 T8）。
+///
+/// 旧四源（jm / picacg / nhentai / ehentai）的原生行仍走 `_onUpdateInfo` 原分支，
+/// 不经过这里；这里服务 T2 归一后的 JS 源行与 venera 写回的内置源行
+/// （[CustomDownloadedItem]，type 恒为 other）以及自定义源的已下载条目。
+///
+/// - [supported]：来源形态可识别（支持该入口）；未知来源 / 未归一的
+///   `venera_import` 行 / 声明式源为 false（入口不显示）。
+/// - [errorMessage] 非空：形态支持但当前不可用（JS 源未装 / 已停用 / 缺在线 id /
+///   EH 缺完整链接）——点击时直接展示该原因，不发请求、不崩。
+/// - [isReady]：可发请求（有归一后的 sourceKey + canonical target 且无错误）。
+class LocalDetailUpdateInfoPlan {
+  const LocalDetailUpdateInfoPlan._({
+    required this.supported,
+    this.sourceKey,
+    this.target,
+    this.errorMessage,
+  });
+
+  /// 来源形态不支持（不显示「更新信息」入口）。
+  const LocalDetailUpdateInfoPlan.unsupported() : this._(supported: false);
+
+  final bool supported;
+
+  /// 统一详情入口接受的 sourceKey（内置 6 源小写 / JS `custom_js_<key>` 原样）。
+  final String? sourceKey;
+
+  /// 已按 `onlineDetailCanonicalTarget` 归一的 target。
+  final String? target;
+
+  /// 当前不可用的可读原因（如「JS 源「x」未安装」「已停用」「缺少在线ID」）。
+  final String? errorMessage;
+
+  bool get isReady =>
+      supported &&
+      errorMessage == null &&
+      (sourceKey ?? '').isNotEmpty &&
+      (target ?? '').isNotEmpty;
+}
+
+/// 把自定义源 / 归一后的内置源条目的 sourceKey 还原成 JS 源展示标签（裸 key）。
+String _localUpdateInfoJsLabelOf(String rawSourceKey) {
+  final jsKey = jsKeyOfSourceKey(rawSourceKey);
+  if (jsKey != null) return jsKey;
+  if (rawSourceKey.startsWith('custom_')) {
+    return rawSourceKey.substring('custom_'.length);
+  }
+  return rawSourceKey;
+}
+
+/// 解析本地详情「更新信息」的统一详情入参（89 §15 T8；纯函数，便于单测）。
+///
+/// 规则：
+/// 1. 来源只认条目自带的 `CustomDownloadedItem.sourceKey`（从 `sourceRowJson` 还原）：
+///    - 内置 6 源（大小写不敏感）→ 小写常量；
+///    - `custom_js_<key>` → 原样（保留 jsKey 大小写）；
+///    - `custom_<key>`（venera 旧口径）→ 复用匹配侧的 `resolveVeneraDetailSourceKey`
+///      归一（含 `_2` 碰撞回退），要求该 JS 源已安装；
+///    - 其它（hitomi / htmanga / copy_manga / `venera_import` / 空）→ 不支持。
+/// 2. 源未安装 / 已停用 → `supported=true` 但带可读 [LocalDetailUpdateInfoPlan.errorMessage]
+///    （入口仍显示，点击给出原因；与在线详情候选链「不悄悄隐藏」口径一致）。
+/// 3. target 优先取 `comicId`（EH 是完整画廊链接）；老记录缺 `comicId` 时非 JS 源回退
+///    `resolveLocalItemComicSourceId` 剥前缀；JS 源绝不拿下载 id（`js_<hash>`）当作品 id。
+///    最终经 `onlineDetailCanonicalTarget` 校验，非法 → 可读原因（缺在线 ID / EH 链接）。
+///
+/// [jsSourceInstalled] / [sourceEnabled] 可注入测试；默认查源注册表与启用状态。
+LocalDetailUpdateInfoPlan resolveLocalDetailUpdateInfoPlan(
+  DownloadedItem comic, {
+  bool Function(String prefixedSourceKey)? jsSourceInstalled,
+  bool Function(String detailSourceKey)? sourceEnabled,
+}) {
+  final record = customDownloadedRecordOf(comic);
+  final rawSourceKey = record?.sourceKey.trim() ?? '';
+  if (record == null || rawSourceKey.isEmpty) {
+    return const LocalDetailUpdateInfoPlan.unsupported();
+  }
+  final lower = rawSourceKey.toLowerCase();
+  String detailSourceKey;
+  String jsLabel = '';
+  if (veneraMatchBuiltInDetailSourceKeys.contains(lower)) {
+    detailSourceKey = lower;
+  } else if (isJsSourceKey(rawSourceKey)) {
+    final installed = jsSourceInstalled ?? defaultVeneraJsSourceInstalled;
+    final resolved = resolveVeneraDetailSourceKey(
+      rawSourceKey,
+      jsSourceInstalled: installed,
+    );
+    if (resolved == null) {
+      final label = _localUpdateInfoJsLabelOf(rawSourceKey);
+      return LocalDetailUpdateInfoPlan._(
+        supported: true,
+        errorMessage: 'JS 源「$label」未安装或不可用，请安装后在漫画源管理中启用',
+      );
+    }
+    detailSourceKey = resolved;
+    jsLabel = _localUpdateInfoJsLabelOf(rawSourceKey);
+  } else if (rawSourceKey.startsWith('custom_')) {
+    // `custom_<key>`（非 `custom_js_` 前缀）有两种身份：
+    // - 已注册的声明式 / 自定源（其 ComicSource.key 就是 `custom_<key>`）——
+    //   统一详情入口只支持内置 6 源 + JS 源，这类源不支持「更新信息」；
+    // - venera 旧口径（`custom_<key>` 对应 JS 源 `custom_js_<key>`）——按匹配侧
+    //   的 `resolveVeneraDetailSourceKey` 归一，未安装时给可读原因。
+    if (ComicSource.find(rawSourceKey) != null) {
+      return const LocalDetailUpdateInfoPlan.unsupported();
+    }
+    final installed = jsSourceInstalled ?? defaultVeneraJsSourceInstalled;
+    final resolved = resolveVeneraDetailSourceKey(
+      rawSourceKey,
+      jsSourceInstalled: installed,
+    );
+    if (resolved == null) {
+      final label = _localUpdateInfoJsLabelOf(rawSourceKey);
+      return LocalDetailUpdateInfoPlan._(
+        supported: true,
+        errorMessage: 'JS 源「$label」未安装或不可用，请安装后在漫画源管理中启用',
+      );
+    }
+    detailSourceKey = resolved;
+    jsLabel = _localUpdateInfoJsLabelOf(rawSourceKey);
+  } else {
+    return const LocalDetailUpdateInfoPlan.unsupported();
+  }
+
+  // 源可用性：未注册按可用（运行早期 / 测试未装源表），已注册但停用 → 可读原因。
+  final enabled = sourceEnabled ??
+      (String key) {
+        final source = ComicSource.find(key);
+        return source == null || source.isEnabled;
+      };
+  if (!enabled(detailSourceKey)) {
+    final source = ComicSource.find(detailSourceKey);
+    final name =
+        source?.name ?? (jsLabel.isNotEmpty ? jsLabel : detailSourceKey);
+    final kind = isJsSourceKey(detailSourceKey) ? 'JS 源' : '内置源';
+    return LocalDetailUpdateInfoPlan._(
+      supported: true,
+      sourceKey: detailSourceKey,
+      errorMessage: '$kind「$name」已停用，请先在漫画源管理中启用',
+    );
+  }
+
+  var rawTarget = record.comicId.trim();
+  if (rawTarget.isEmpty && !isJsSourceKey(detailSourceKey)) {
+    // 老记录缺 comicId：非 JS 源可从下载 id 剥源前缀（jm123 / nhentai123…）。
+    rawTarget = resolveLocalItemComicSourceId(comic)?.trim() ?? '';
+  }
+  if (rawTarget.isEmpty) {
+    return LocalDetailUpdateInfoPlan._(
+      supported: true,
+      sourceKey: detailSourceKey,
+      errorMessage: '该本地记录缺少有效的在线ID，无法更新信息',
+    );
+  }
+  final canonical = onlineDetailCanonicalTarget(detailSourceKey, rawTarget);
+  if (canonical == null) {
+    return LocalDetailUpdateInfoPlan._(
+      supported: true,
+      sourceKey: detailSourceKey,
+      errorMessage: detailSourceKey == 'ehentai'
+          ? '该本地记录缺少有效的在线链接，无法更新信息'
+          : '该本地记录缺少有效的在线ID，无法更新信息',
+    );
+  }
+  return LocalDetailUpdateInfoPlan._(
+    supported: true,
+    sourceKey: detailSourceKey,
+    target: canonical,
+  );
+}
+
+/// 本地详情「更新信息」入口是否可见（89 §15 T8）。
+///
+/// 旧四源沿用 [supportsUpdateInfo]（原语义不变，含旧测试断言）；其它条目看
+/// [resolveLocalDetailUpdateInfoPlan] 的形态判定：JS 源（含未装 / 停用 / 缺 id
+/// 的可读失败场景）与 venera 写回的内置源行可见，未知来源 / 未归一行为不可见。
+/// 注意不把 JS 源塞进 `supportsUpdateInfo(DownloadType)`：那种条目 `type` 恒为
+/// `other`，无法据此区分「可更新」与「其它 other」。
+bool supportsLocalItemUpdateInfo(DownloadedItem comic) {
+  if (supportsUpdateInfo(comic.type)) return true;
+  return resolveLocalDetailUpdateInfoPlan(comic).supported;
+}
+
+/// 关联收藏条目的标签回退（89 §14.19）：下载行自身没有标签时的**只读**兜底。
+///
+/// 关联判据是 [LocalLibraryComicItem.aliases]（含 rawId、目录名、venera 写回键）
+/// 与收藏条目 [FavoriteItem.candidateDownloadIds] 求交集；宁可不显示，也不拿
+/// 别的作品 / 别的源的标签来冒充。
+List<String> resolveLocalDetailFavoriteTagsFallback(
+  DownloadedItem comic,
+  Iterable<FavoriteItem> favorites,
+) {
+  if (comic is! LocalLibraryComicItem) return const <String>[];
+  final aliases = <String>{
+    for (final alias in comic.aliases)
+      if (alias.trim().isNotEmpty) alias.trim(),
+  };
+  if (aliases.isEmpty) return const <String>[];
+  for (final favorite in favorites) {
+    final tags = _sanitizeLocalDetailFallbackTags(favorite.tags);
+    if (tags.isEmpty) continue;
+    if (favorite.candidateDownloadIds().any(aliases.contains)) {
+      return tags;
+    }
+  }
+  return const <String>[];
+}
+
+List<String> _sanitizeLocalDetailFallbackTags(Iterable<String> tags) {
+  final result = <String>[];
+  for (final raw in tags) {
+    final tag = raw.trim();
+    if (tag.isEmpty || result.contains(tag)) continue;
+    result.add(tag);
+  }
+  return result;
+}
+
+/// 标签显示 / 翻译用的「来源类型」。
+///
+/// venera 写回的内置 EH/NH 条目 `comic.type` 恒为 `other`（[CustomDownloadedItem]），
+/// 直接用会让标签既不按分类分组也不参与翻译；这里按锚点 sourceKey 还原成
+/// EH/NH 的来源类型，其它情况原样返回（89 §14.19）。
+DownloadType localDetailTagDisplaySource(DownloadedItem comic) {
+  if (comic.type == DownloadType.nhentai ||
+      comic.type == DownloadType.ehentai) {
+    return comic.type;
+  }
+  switch (siteKeyOfSourceKey(localDetailOnlineAnchorSourceKey(comic) ?? '')) {
+    case 'nhentai':
+      return DownloadType.nhentai;
+    case 'ehentai':
+      return DownloadType.ehentai;
+    default:
+      return comic.type;
+  }
+}
+
+/// 测试接缝：替换「关联收藏条目 tags」的读取（生产 `null` → 真实本地收藏库）。
+typedef LocalDetailFavoriteTagsLoader =
+    Future<List<String>> Function(DownloadedItem comic);
+
+/// 「更新信息」写回 download 行元数据的测试接缝（89 §15 T8）。
+///
+/// widget 测试的 FakeAsync 里真实 sqlite 文件 IO 不会完成，必须注入同步完成的
+/// 假写回；生产环境保持 `null` → [TrashManager.updateSourceDbRowMetadata]。
+typedef LocalDetailUpdateInfoWriter = Future<bool> Function({
+  required String sourceDbPath,
+  required String sourceDbId,
+  required String newTitle,
+  required String newSubtitle,
+  required String newJson,
+});
+
+/// 默认的收藏标签读取：收藏库未就绪时先 `ensureReady()`，再全量扫描收藏夹。
+///
+/// 只读、不改库；任何异常都吞掉（标签是锦上添花，绝不能拖垮详情页）。
+Future<List<String>> defaultLocalDetailFavoriteTagsLoader(
+  DownloadedItem comic,
+) async {
+  try {
+    final manager = LocalFavoritesManager();
+    if (!manager.isStorageReady) {
+      await manager.ensureReady();
+    }
+    if (!manager.isStorageReady) return const <String>[];
+    return resolveLocalDetailFavoriteTagsFallback(
+      comic,
+      manager.allComics().map((entry) => entry.comic),
+    );
+  } catch (_) {
+    return const <String>[];
+  }
 }
 
 // 07号计划：信息区渲染需要 works/actors/chineseTeam/categories/categorizedTags
@@ -688,10 +1218,29 @@ class LocalComicDetailPage extends StatefulWidget {
   @visibleForTesting
   final List<DownloadedItem>? debugLocalItems;
 
+  /// 测试接缝（89 §14.19）：替换「关联收藏条目 tags」的读取，避免 widget 测试
+  /// 触碰真实收藏库 IO。生产环境保持 `null`（走
+  /// [defaultLocalDetailFavoriteTagsLoader]）。
+  @visibleForTesting
+  final LocalDetailFavoriteTagsLoader? debugFavoriteTagsLoader;
+
+  /// 测试接缝（89 §15 T8）：「更新信息」统一详情路径的取数注入（不联网）。
+  /// 生产环境保持 `null` → [fetchOnlineComicDetail] 默认分派。
+  @visibleForTesting
+  final OnlineComicDetailFetcher? debugOnlineComicDetailFetcher;
+
+  /// 测试接缝（89 §15 T8）：「更新信息」写回 download 行的注入（避免 widget
+  /// 测试的真实 sqlite IO 在 FakeAsync 下挂起）。生产环境保持 `null`。
+  @visibleForTesting
+  final LocalDetailUpdateInfoWriter? debugUpdateSourceDbRowMetadata;
+
   const LocalComicDetailPage({
     super.key,
     required this.comic,
     this.debugLocalItems,
+    this.debugFavoriteTagsLoader,
+    this.debugOnlineComicDetailFetcher,
+    this.debugUpdateSourceDbRowMetadata,
   });
 
   @override
@@ -720,6 +1269,7 @@ class UpdateInfoFetchResult {
     this.picacgData,
     this.nhentaiData,
     this.ehentaiData,
+    this.onlineDetail,
     this.errorMessage,
   });
 
@@ -735,6 +1285,10 @@ class UpdateInfoFetchResult {
   factory UpdateInfoFetchResult.ehentai(Gallery data) =>
       UpdateInfoFetchResult._(ehentaiData: data);
 
+  /// 统一详情（89 §15 T8）：JS 源 / 归一后的内置源行走 [fetchOnlineComicDetail]。
+  factory UpdateInfoFetchResult.online(OnlineComicDetail detail) =>
+      UpdateInfoFetchResult._(onlineDetail: detail);
+
   factory UpdateInfoFetchResult.failure(String message) =>
       UpdateInfoFetchResult._(errorMessage: message);
 
@@ -742,7 +1296,62 @@ class UpdateInfoFetchResult {
   final PicacgComicItem? picacgData;
   final NhentaiComic? nhentaiData;
   final Gallery? ehentaiData;
+  final OnlineComicDetail? onlineDetail;
   final String? errorMessage;
+}
+
+/// 用统一详情覆盖 [CustomDownloadedItem] 的来源元数据（89 §15 T8）。
+///
+/// 覆盖字段（与 [CustomDownloadedItem.toJson] 口径对齐）：
+/// - `name` ← `detail.title`（空 → 保留原值）；
+/// - `subTitle` ← `detail.author`（CustomDownloadedItem 的 `subTitle` 是作者展示位，
+///   见 `download_author_resolver.resolveDownloadedRowAuthor`）；author 空则回退
+///   `detail.subTitle`，再空保留原值；
+/// - `tags` ← `sanitizeFavoriteTags(detail.tags)`（清洗为空 → 保留原值）；
+/// - `cover` ← `detail.coverUrl`（空 → 保留原值）；
+/// - `uploader` ← `detail.uploader`（空 → 保留原值）；
+/// - `pageCount` ← `detail.pageCount`（null / <=0 → 保留原值）。
+///
+/// 结构 / 身份字段（`id` / `sourceKey` / `sourceName` / `comicId` / `chapters` /
+/// `downloadedEps` / `comicSize` / `installationId` / `width` / `height` /
+/// `authorId`）原样保留：更新信息不改本地下载结构、不改来源身份。
+/// 详情没带来任何新值也返回按原值构造的记录（写回幂等，不误报失败）。
+CustomDownloadedItem buildUpdatedCustomDownloadedRecord(
+  CustomDownloadedItem existing,
+  OnlineComicDetail detail,
+) {
+  final title = detail.title?.trim() ?? '';
+  final author = detail.author?.trim() ?? '';
+  final subTitle = detail.subTitle?.trim() ?? '';
+  final nextSubTitle = author.isNotEmpty
+      ? author
+      : (subTitle.isNotEmpty ? subTitle : existing.subTitle);
+  final cleanedTags = sanitizeFavoriteTags(detail.tags);
+  final cover = detail.coverUrl?.trim() ?? '';
+  final uploader = detail.uploader?.trim() ?? '';
+  final detailPageCount = detail.pageCount;
+  final nextPageCount = (detailPageCount != null && detailPageCount > 0)
+      ? detailPageCount
+      : existing.pageCount;
+  return CustomDownloadedItem(
+    installationId: existing.installationId,
+    comicSize: existing.comicSize,
+    downloadedEps: existing.downloadedEps,
+    chapters: existing.chapters,
+    id: existing.id,
+    name: title.isNotEmpty ? title : existing.name,
+    subTitle: nextSubTitle,
+    tags: cleanedTags.isNotEmpty ? cleanedTags : existing.tags,
+    sourceKey: existing.sourceKey,
+    sourceName: existing.sourceName,
+    cover: cover.isNotEmpty ? cover : existing.cover,
+    comicId: existing.comicId,
+    width: existing.width,
+    height: existing.height,
+    pageCount: nextPageCount,
+    authorId: existing.authorId,
+    uploader: uploader.isNotEmpty ? uploader : existing.uploader,
+  );
 }
 
 /// 07号计划的核心覆盖契约，提取为顶层纯函数便于不依赖真实网络请求做单元测试：
@@ -763,6 +1372,10 @@ DownloadedItem? buildUpdatedDownloadedRecord(
   UpdateInfoFetchResult fetchResult,
 ) {
   try {
+    final onlineDetail = fetchResult.onlineDetail;
+    if (onlineDetail != null && existing is CustomDownloadedItem) {
+      return buildUpdatedCustomDownloadedRecord(existing, onlineDetail);
+    }
     if (fetchResult.jmData != null && existing is DownloadedJmComic) {
       final data = fetchResult.jmData!;
       return DownloadedJmComic(
@@ -862,6 +1475,13 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
   final List<DownloadedItem> _localItems = [];
   late DownloadedItem _comic;
 
+  /// 关联收藏条目的标签回退（89 §14.19）：下载行自身没有标签时显示，只读。
+  ///
+  /// 与 [_favoriteFallbackTagsForId] 一起保存，避免页面复用 / `_comic` 被刷新后
+  /// 把上一个条目的标签贴到当前条目上。
+  List<String> _favoriteFallbackTags = const <String>[];
+  String? _favoriteFallbackTagsForId;
+
   bool _reverseEpsOrder = false;
   bool _showFullEps = false;
   bool _showAppbarTitle = false;
@@ -874,6 +1494,9 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
 
   // 07号计划"更新信息"：网络拉取进行中标记，用于按钮置灰等待反馈。
   bool _isUpdatingInfo = false;
+  /// 124 §124.12：「在线详情」正在探测内置 NHentai 是否可用（未登录会被 CF 403
+  /// challenge）；期间禁用按钮防重复触发，图标换成沙漏提示等待。
+  bool _isCheckingOnline = false;
 
   // 异步解析出的封面路径：本地项首帧可能 episodeFiles 为空、localCoverPath 为 null
   // （图集 / 本地扫描项按需补全），由 LocalLibraryManager 的共享异步入口补全。
@@ -918,6 +1541,7 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
   void initState() {
     super.initState();
     _comic = widget.comic;
+    unawaited(_loadFavoriteTagsFallback());
     if (PixivLocalIdentity.fromItem(_comic) != null) {
       unawaited(_loadPixivPages());
       _pixivFavoriteChanges =
@@ -1420,7 +2044,7 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
   /// 只重建当前页面一次，避免用户必须退出再进入才能看到 EH/NH 中文标签。
   Future<void> _refreshTagTranslationsWhenReady() async {
     if (!shouldTranslateLocalDetailTags(
-      _comic.type,
+      localDetailTagDisplaySource(_comic),
       App.locale.languageCode,
     )) {
       return;
@@ -1436,9 +2060,46 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
     }
   }
 
+  /// 下载行自身没有标签时，只读回退到关联收藏条目的标签（89 §14.19）。
+  ///
+  /// 只在 [LocalLibraryComicItem] 且自身 tags 为空时触发；`_comic` 在异步读取
+  /// 期间被替换（刷新 / 远程回填）时用 `identical` 拦住，绝不把旧条目的标签贴
+  /// 到新条目上。
+  Future<void> _loadFavoriteTagsFallback() async {
+    final comic = _comic;
+    if (!_localItemNeedsTagFallback(comic)) return;
+    final loader =
+        widget.debugFavoriteTagsLoader ?? defaultLocalDetailFavoriteTagsLoader;
+    List<String> tags;
+    try {
+      tags = await loader(comic);
+    } catch (_) {
+      return;
+    }
+    if (!mounted || !identical(_comic, comic) || tags.isEmpty) return;
+    setState(() {
+      _favoriteFallbackTags = List<String>.unmodifiable(tags);
+      _favoriteFallbackTagsForId = comic.id;
+    });
+  }
+
+  /// 是否真的需要标签回退：仅本地库条目、且具体记录与包装层都没有非空标签。
+  bool _localItemNeedsTagFallback(DownloadedItem comic) {
+    if (comic is! LocalLibraryComicItem) return false;
+    final concrete = restoreConcreteDownloadedRecord(comic);
+    final concreteTags = concrete?.tags ?? const <String>[];
+    final ownTags = concreteTags.isNotEmpty ? concreteTags : comic.tags;
+    return !ownTags.any((tag) => tag.trim().isNotEmpty);
+  }
+
   Future<void> _resolveCoverIfNeeded() async {
     final comic = _comic;
     if (comic is! LocalLibraryComicItem) {
+      return;
+    }
+    // 路径为空时 `resolveCoverPathForItem` 只会做一次无意义的空路径 stat 并返回
+    // null；提前返回，避免测试 / 异常数据触发无谓的 IO 与路径依赖。
+    if ((comic.fileSystemPath ?? '').trim().isEmpty) {
       return;
     }
     final path = await LocalLibraryManager().resolveCoverPathForItem(comic);
@@ -2153,8 +2814,21 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
       [_formatTime(comic.time)],
       role: LocalDetailInfoRole.downloadTime,
     );
-    if (comic.type == DownloadType.ehentai) {
-      final uploader = concrete is DownloadedGallery ? concrete.uploader : '';
+    // 上传者：EH 有 `DownloadedGallery.uploader`；JS 源下载记录存
+    // `CustomDownloadedItem.uploader`（120 号计划）。**必须**同时判
+    // `isJsSourceKey`：`CustomDownloadedItem` 也被声明式 / Komiic / Pixiv 使用
+    // （type 恒 other），不加判据会让这些源也冒出「上传者」行（超出本轮范围）。
+    final isJsDownload =
+        concrete is CustomDownloadedItem && isJsSourceKey(concrete.sourceKey);
+    final String uploader;
+    if (concrete is DownloadedGallery) {
+      uploader = concrete.uploader;
+    } else if (isJsDownload) {
+      uploader = concrete.uploader;
+    } else {
+      uploader = '';
+    }
+    if (comic.type == DownloadType.ehentai || isJsDownload) {
       add('上传者', [uploader], role: LocalDetailInfoRole.uploader);
     }
 
@@ -2175,12 +2849,21 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
     }
 
     final concreteTags = concrete?.tags ?? const <String>[];
-    final flatTags = concreteTags.isNotEmpty ? concreteTags : comic.tags;
+    final ownTags = concreteTags.isNotEmpty ? concreteTags : comic.tags;
+    final favoriteFallbackTags = _favoriteFallbackTagsForId == comic.id
+        ? _favoriteFallbackTags
+        : const <String>[];
+    // 自身有标签就优先用自身的；全都为空时才用关联收藏条目的只读回退。
+    final flatTags = ownTags.any((tag) => tag.trim().isNotEmpty)
+        ? ownTags
+        : favoriteFallbackTags;
     final categorizedTags = concrete is NhentaiDownloadedComic
         ? concrete.categorizedTags
         : const <String, List<String>>{};
     final tagGroups = buildLocalDetailTagDisplayGroups(
-      source: comic.type,
+      // venera 写回的内置 EH/NH 条目 type 恒为 other；按锚点还原来源类型，
+      // 让回退来的标签也能按分类分组并参与翻译（89 §14.19）。
+      source: localDetailTagDisplaySource(comic),
       flatTags: flatTags,
       categorizedTags: categorizedTags,
       languageCode: App.locale.languageCode,
@@ -2789,89 +3472,74 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
     );
   }
 
-  void _onVisitOnline() {
+  Future<void> _onVisitOnline() async {
+    if (_isCheckingOnline) return;
     final comic = _comic;
-    final rawId = resolveOnlineRawId(comic);
-    if (comic.type == DownloadType.jm) {
-      final numericId = extractJmNumericId(rawId);
-      if (numericId == null) {
-        LogManager.addLog(
-          LogLevel.warning,
-          'LocalComicDetailPage',
-          '_onVisitOnline: invalid JM numericId, rawId="$rawId"',
-        );
-        _showMessage('该本地记录缺少有效的在线ID，无法查看在线详情'.tl);
-        return;
-      }
-      App.pushInner(() => JmComicPageV2(numericId));
-    } else if (comic.type == DownloadType.picacg) {
-      if (rawId.isEmpty) {
-        LogManager.addLog(
-          LogLevel.warning,
-          'LocalComicDetailPage',
-          '_onVisitOnline: empty picacg rawId, comic.id="${comic.id}"',
-        );
-        _showMessage('该本地记录缺少有效的在线ID，无法查看在线详情'.tl);
-        return;
-      }
-      App.pushInner(() => PicacgComicPageV2(rawId));
-    } else if (comic.type == DownloadType.nhentai) {
-      final numericId = extractNhentaiNumericId(rawId);
-      if (numericId == null) {
-        LogManager.addLog(
-          LogLevel.warning,
-          'LocalComicDetailPage',
-          '_onVisitOnline: invalid nhentai numericId, rawId="$rawId"',
-        );
-        _showMessage('该本地记录缺少有效的在线ID，无法查看在线详情'.tl);
-        return;
-      }
-      App.pushInner(() => NhentaiComicPageV2(numericId));
-    } else if (comic.type == DownloadType.ehentai) {
-      final link = resolveEhGalleryLink(comic);
-      if (link == null) {
-        LogManager.addLog(
-          LogLevel.warning,
-          'LocalComicDetailPage',
-          '_onVisitOnline: missing or invalid EH gallery link',
-        );
-        _showMessage('该本地记录缺少有效的在线链接，无法查看在线详情'.tl);
-        return;
-      }
-      App.pushInner(() => EhentaiComicPageV2(link));
-    } else {
-      // 自定义源（Pixiv / Komiic / 后续接入 ComicSource 的源）：
-      // **统一走源注册的 `comicPageBuilder`**，不为每个源各写一套跳转
-      // （与 `online_common/online_comic_list_item.dart:221` 的既有约定同一口径）。
-      //
-      // 为什么四源分支没有被并进这一条：它们各自的 id 校验（JM/NH 的纯数字、
-      // EH 的链接白名单、picacg 的非空）与页面构造都已单独锁过测试，本条只**新增**
-      // 自定义源这条兜底路，不动既有四源的任何行为。
-      final page = buildLocalItemOnlineComicPage(comic);
-      if (page == null) {
-        LogManager.addLog(
-          LogLevel.warning,
-          'LocalComicDetailPage',
-          '_onVisitOnline: no online page for type=${comic.type} '
-              'id="${comic.id}" rawId="$rawId"',
-        );
-        _showMessage('该本地记录缺少有效的在线ID，无法查看在线详情'.tl);
-        return;
-      }
-      App.pushInner(() => page);
+    // 走候选链（89 §14.19）：内置源不可用（R18 隐藏 / 停用 / 无实现）时按设置
+    // 优先度尝试同站点 JS/自定源；不再出现「venera 写回的 NH 条目直接打内置
+    // NH → 403 / 站点验证页」。全部不可用时合并原因提示，绝不静默失败。
+    //
+    // 124 §124.12：候选链只按设置判断，内置 NH 启用 + R18 可见时仍首选内置；
+    // 用户 2026-12-26 真机：内置 NH 未登录 → CF 403 challenge，而 JS 源
+    // nhentai 已登录 API 200。所以首选内置 NH 且同站 JS 源可用时先探测内置
+    // 详情接口；失败才改开 JS 并提示，内置可用仍走内置。
+    _isCheckingOnline = true;
+    if (mounted) setState(() {});
+    LocalDetailOnlineOpenResult result;
+    try {
+      result = await resolveLocalDetailOnlineOpenWithCheck(
+        comic,
+        detailFetcher: widget.debugOnlineComicDetailFetcher,
+      );
+    } catch (e, s) {
+      LogManager.addLog(
+        LogLevel.error,
+        'LocalComicDetailPage',
+        '_onVisitOnline: check failed type=${comic.type} id="${comic.id}": $e\n$s',
+      );
+      if (mounted) _showMessage('在线详情打开失败，请稍后重试'.tl);
+      return;
+    } finally {
+      _isCheckingOnline = false;
+      if (mounted) setState(() {});
     }
+    if (!mounted) return;
+    final page = result.page;
+    if (page == null) {
+      final reason = result.unavailableReason ?? '该本地记录缺少有效的在线ID，无法查看在线详情';
+      LogManager.addLog(
+        LogLevel.warning,
+        'LocalComicDetailPage',
+        '_onVisitOnline: no online page for type=${comic.type} '
+            'id="${comic.id}" reason=$reason',
+      );
+      _showMessage(reason.tl);
+      return;
+    }
+    // 降级成功仍要提示（如 R18 开关未打开、已改用 JS 源）：先在本页
+    // ScaffoldMessenger 上提示，再 push；SnackBar 会随新路由继续显示。
+    final notice = result.notice;
+    if (notice != null) _showMessage(notice);
+    App.pushInner(() => page);
   }
 
-  /// 07号计划：右上角"更新信息"菜单项的入口。仅 jm/picacg/nhentai 三源可见
-  /// （与 `_onVisitOnline`/在线详情动作项共用同一可见性判断，不重新发明）。
+  /// 右上角「更新信息」菜单项的入口（07 号计划；89 §15 T8 扩到 JS 源）。
   ///
-  /// 校验前置逻辑与 `_onVisitOnline` 保持一致：先用 06号计划的
-  /// resolveOnlineRawId/extractJmNumericId/extractNhentaiNumericId 校验，
-  /// 校验失败直接提示中断，不发起网络请求。
+  /// 可见性由 `supportsLocalItemUpdateInfo(comic)` 决定（`_showTitleActionsMenu`）：
+  /// - 旧四源（jm / picacg / nhentai / ehentai）原生下载行走各自的原生网络分支
+  ///   （校验前置逻辑：先用 06号计划的 resolveOnlineRawId/extractJmNumericId/
+  ///   extractNhentaiNumericId 校验，失败直接提示中断，不发起网络请求）；
+  /// - 其它可识别来源（T2 归一后的 JS 源 / venera 写回的内置源行 /
+  ///   Pixiv / Komiic 等 [CustomDownloadedItem]）走统一详情
+  ///   [fetchOnlineComicDetail]（`resolveLocalDetailUpdateInfoPlan` 归一
+  ///   sourceKey + target）；源未装 / 已停用 / 缺在线 id 在发请求前就给出
+  ///   可读原因（`LocalDetailUpdateInfoPlan.errorMessage`）。
   ///
-  /// 契约：网络拉取必须完全成功（getComicInfo 一次调用返回完整对象）之后才
-  /// 触发写库；任一环节失败（网络异常/写回失败）都不改动 `_comic` 内存状态
-  /// 与磁盘数据，不做部分覆盖的中间状态。
+  /// 契约：网络拉取必须完全成功之后才触发写库；任一环节失败（网络异常 /
+  /// 写回失败）都不改动 `_comic` 内存状态与磁盘数据，不做部分覆盖的中间状态。
+  /// 写回走 `_applyUpdateInfoOverwrite` → `buildUpdatedDownloadedRecord`
+  /// （统一详情 → [buildUpdatedCustomDownloadedRecord]：name / subTitle / tags /
+  /// cover / uploader / pageCount；结构身份字段保留）。
   Future<void> _onUpdateInfo() async {
     if (_isUpdatingInfo) {
       return;
@@ -2952,8 +3620,39 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
         return UpdateInfoFetchResult.ehentai(res.data);
       });
     } else {
-      // 菜单可见性已排除其它来源，这里同样是防御性兜底。
-      return;
+      // 89 §15 T8：T2 归一后的 JS 源行 / venera 写回的内置源行（CustomDownloadedItem，
+      // type 恒 other）走统一详情 [fetchOnlineComicDetail]：一次拿全 DTO，再写回
+      // download 行 json 的元数据字段（name/subTitle/tags/cover/uploader/pageCount）。
+      // 旧四源（jm/picacg/nhentai/ehentai）仍走上面对应的原生分支。
+      final plan = resolveLocalDetailUpdateInfoPlan(comic);
+      if (!plan.supported) {
+        // 菜单可见性已排除不支持的来源，这里同样是防御性兜底。
+        return;
+      }
+      if (!plan.isReady) {
+        _showMessage(
+          (plan.errorMessage ?? '该本地记录缺少有效的在线ID，无法更新信息').tl,
+        );
+        return;
+      }
+      fetchResult = await fetchOverlay(() async {
+        final fetched = await fetchOnlineComicDetail(
+          sourceKey: plan.sourceKey!,
+          target: plan.target!,
+          detailFetcher: widget.debugOnlineComicDetailFetcher,
+          // 用户主动点「更新信息」→ 强制重新取数（绕过 TTL 缓存；成功后仍写缓存）。
+          useCache: false,
+        );
+        final detail = fetched.detail;
+        if (!fetched.isSuccess || detail == null) {
+          return UpdateInfoFetchResult.failure(
+            fetched.errorMessage ??
+                fetched.failureKind?.defaultMessage ??
+                '作品详情获取失败',
+          );
+        }
+        return UpdateInfoFetchResult.online(detail);
+      });
     }
 
     if (!mounted || fetchResult == null) {
@@ -3012,13 +3711,22 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
 
     bool wrote;
     try {
-      wrote = await TrashManager.instance.updateSourceDbRowMetadata(
-        sourceDbPath: sourceDbPath,
-        sourceDbId: sourceDbId,
-        newTitle: updated.name,
-        newSubtitle: updated.subTitle,
-        newJson: newJson,
-      );
+      final debugWriter = widget.debugUpdateSourceDbRowMetadata;
+      wrote = await (debugWriter != null
+          ? debugWriter(
+              sourceDbPath: sourceDbPath,
+              sourceDbId: sourceDbId,
+              newTitle: updated.name,
+              newSubtitle: updated.subTitle,
+              newJson: newJson,
+            )
+          : TrashManager.instance.updateSourceDbRowMetadata(
+              sourceDbPath: sourceDbPath,
+              sourceDbId: sourceDbId,
+              newTitle: updated.name,
+              newSubtitle: updated.subTitle,
+              newJson: newJson,
+            ));
     } catch (e) {
       LogManager.addLog(
         LogLevel.error,
@@ -3078,7 +3786,8 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
     final size = overlay.size;
     final dx = localPosition.dx.clamp(0.0, size.width);
     final dy = localPosition.dy.clamp(0.0, size.height);
-    final showUpdateInfo = supportsUpdateInfo(comic.type);
+    // 89 §15 T8：除旧四源原生分支外，JS 源 / venera 写回内置源行也能走统一详情更新。
+    final showUpdateInfo = supportsLocalItemUpdateInfo(comic);
     final action = await showMenu<String>(
       context: context,
       position: RelativeRect.fromLTRB(
@@ -3438,7 +4147,11 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
           ),
           _buildActionItem('分享', Icons.share, () => _copyText(comic.name)),
           if (supportsVisitOnline(_comic))
-            _buildActionItem('在线详情', Icons.public, _onVisitOnline),
+            _buildActionItem(
+              '在线详情',
+              _isCheckingOnline ? Icons.hourglass_top : Icons.public,
+              _isCheckingOnline ? null : _onVisitOnline,
+            ),
           if (PixivAuthorDestination.fromDownloadedItem(comic)
               case final destination?)
             PixivAuthorLink(destination: destination, compact: true),

@@ -31,6 +31,7 @@ import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/foundation/source_type_index.dart';
 import 'package:picakeep/foundation/user_data_transfer.dart';
+import 'package:picakeep/foundation/venera_download_list.dart';
 import 'package:picakeep/foundation/venera_import_service.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
 import 'package:sqlite3/sqlite3.dart';
@@ -764,6 +765,75 @@ void main() {
     }
   });
 
+  test('V10b 已下载清单：两个 bool 经 importVenera 透传，claim 转出到 UserDataTransferResult', () async {
+    final manager = LocalFavoritesManager();
+    await LocalFavoriteGroupService.instance.debugReset();
+    await LocalFavoriteGroupService.instance.init(
+      dataRoots: <String>[dataPath],
+      groupRootPath: p.join(dataPath, 'groups'),
+      contextIndexDirectory: p.join(dataPath, 'pending-context'),
+    );
+    await manager.init(dataRoots: <String>[dataPath]);
+
+    const folderName = 'PicaKeep-已下载';
+    final favoriteDb = _buildSqliteDb((db) {
+      db.execute(
+        'CREATE TABLE folder_order (folder_name TEXT, order_value INTEGER)',
+      );
+      db.execute(
+        'CREATE TABLE folder_sync (folder_name TEXT, source_key TEXT, '
+        'source_folder TEXT)',
+      );
+      db.execute(
+        'CREATE TABLE "$folderName" (id TEXT, name TEXT, author TEXT, '
+        'cover_path TEXT, type INTEGER, tags TEXT, display_order INTEGER)',
+      );
+      db.execute(
+        'INSERT INTO folder_order (folder_name, order_value) VALUES (?, ?)',
+        <Object?>[folderName, 0],
+      );
+      for (var i = 0; i < 2; i++) {
+        db.execute(
+          'INSERT INTO "$folderName" (id, name, author, cover_path, type, '
+          'tags, display_order) VALUES (?, ?, ?, ?, ?, ?, ?)',
+          <Object?>[
+            'd$i',
+            '已下载$i',
+            '',
+            'cover/d$i.jpg',
+            'jm'.hashCode,
+            '[]',
+            i,
+          ],
+        );
+      }
+    });
+
+    final file = File(p.join(root.path, 'download-list.venera'));
+    file.writeAsBytesSync(
+      _buildVeneraZip(
+        favoriteDb: favoriteDb,
+        comicSource: <String, Uint8List>{'jm.js': _jmJsSource},
+      ),
+      flush: true,
+    );
+    final result = await UserDataTransfer.importVenera(
+      file.path,
+      guideSaidHasDownloadList: true,
+      modeProcessesDownloads: true,
+    );
+
+    expect(result.ok, isTrue, reason: '${result.message} / ${result.warnings}');
+    expect(result.veneraDownloadListOutcome, VeneraDownloadListOutcome.matched);
+    expect(result.veneraDownloadListEntryCount, 2);
+    expect(result.veneraDownloadList, isNotNull);
+    expect(result.veneraDownloadList!.folderName, folderName);
+    expect(
+      result.veneraDownloadList!.entries.map((e) => e.id).toList(),
+      <String>['d0', 'd1'],
+    );
+  });
+
   // ── 来源类型索引 + 来源未知不丢数据 ──────────────────────────────────────
 
   test('V11 收藏：来源无法识别的行也落库（不再整行丢弃）', () async {
@@ -799,7 +869,8 @@ void main() {
   test('V12 收藏：成功映射时写入持久化索引，源名来自包内 .js', () async {
     await _initFavorites(dataPath);
     final wnacgHash = 'wnacg'.hashCode;
-    final customHash = 'custom_wnacg'.hashCode;
+    // 89 §15.13 T3：收藏 type 统一为 JS 口径 `custom_js_<key>` 的哈希。
+    final customHash = 'custom_js_wnacg'.hashCode;
     final favoriteDb = _buildFavoriteDb(<(String, String, int)>[
       ('f1', '条目一', wnacgHash),
     ]);
@@ -821,7 +892,8 @@ void main() {
     expect(result.ok, isTrue, reason: '${result.message} / ${result.warnings}');
     final rows = _readFavoriteRows(dataPath);
     expect(rows, hasLength(1));
-    // 测试里没有真的装源（JsSources 未 load），`storageTypeOf` 不会归一成裸 key。
+    // 测试里没有真的装源（JsSources 未 load），`storageTypeOf` 不会归一成裸 key，
+    // 所以落库的就是统一口径的 `custom_js_<key>` 哈希。
     expect(rows.single['type'], customHash);
 
     final record = SourceTypeIndex.lookup(customHash);
@@ -900,7 +972,7 @@ void main() {
 
   test('V14 索引落盘并可在「重启」后重新加载（源名不丢）', () async {
     await _initFavorites(dataPath);
-    final customHash = 'custom_wnacg'.hashCode;
+    final customHash = 'custom_js_wnacg'.hashCode;
     final favoriteDb = _buildFavoriteDb(<(String, String, int)>[
       ('f1', '条目一', 'wnacg'.hashCode),
     ]);

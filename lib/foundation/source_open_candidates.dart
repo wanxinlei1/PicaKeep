@@ -132,6 +132,13 @@ String siteKeyOfSourceKey(String sourceKey) =>
 /// （生产传 `ComicSource.sources`，测试可传假源）；[settings] 用于读优先度与
 /// R18 可见性（生产传 `appdata.settings`）。
 ///
+/// [anchorSourceKey] 非空时表示调用方**已经知道站点**（如本地详情页从
+/// `DownloadedItem` 的 `sourceKey` / `DownloadType` 直接得到），此时只按它
+/// 推导站点锚点，[domain] / [typeValue] 不参与解释；也不再做自定义 hash type
+/// 的 `_sourceDeclaresType` 消歧（那个判据只用于「只有落库 hash、不知道站点」
+/// 的旧条目）。本地详情页用这个模式把「已下载条目的在线详情」接进同一条
+/// 候选链（89 §14.19）。
+///
 /// 顺序：优先度决定内置候选在自定义候选之前还是之后；同一侧内部保持 [sources]
 /// 的注册顺序，不猜「用户想要哪个」。
 ///
@@ -141,13 +148,18 @@ List<SourceOpenCandidate> buildSourceOpenCandidates({
   required int typeValue,
   required Iterable<ComicSource> sources,
   required List<String> settings,
+  String? anchorSourceKey,
 }) {
-  final builtInKey =
-      ComicSourceTypeRegistry.builtinSourceKeyOf(domain, typeValue);
+  final anchorRaw = anchorSourceKey?.trim() ?? '';
+  final useAnchor = anchorRaw.isNotEmpty;
+  final builtInKey = useAnchor
+      ? null
+      : ComicSourceTypeRegistry.builtinSourceKeyOf(domain, typeValue);
   final declaredKey =
-      ComicSourceTypeRegistry.sourceKeyOf(domain, typeValue);
+      useAnchor ? null : ComicSourceTypeRegistry.sourceKeyOf(domain, typeValue);
 
   final anchors = <String>{
+    if (useAnchor) siteKeyOfSourceKey(anchorRaw),
     if (builtInKey != null) siteKeyOfSourceKey(builtInKey),
     if (declaredKey != null) siteKeyOfSourceKey(declaredKey),
   }..removeWhere((key) => key.isEmpty);
@@ -155,7 +167,7 @@ List<SourceOpenCandidate> buildSourceOpenCandidates({
   // （见 `tools/history_cover.dart` 的 `comicSourceForHistory` 反查分支）。
   // 这类 type 既不在内置枚举表里，也不在历史别名表里，两级反查都会落空；
   // 不兜底会让这些历史行从「能打开」退化成「找不到来源」。
-  if (anchors.isEmpty) {
+  if (!useAnchor && anchors.isEmpty) {
     for (final builtIn in ComicSource.builtIn) {
       if (builtIn.key.hashCode == typeValue) {
         anchors.add(siteKeyOfSourceKey(builtIn.key));
@@ -173,13 +185,17 @@ List<SourceOpenCandidate> buildSourceOpenCandidates({
       // 自定义 hash type 才要比对落库形态，挡住导入侧 hash 撞上已占用枚举值时
       // 写出的 `custom_<key>_2`（见 user_data_transfer_venera.dart 的
       // `_occupiedRepoTypeKeys`）——那种条目宁可提示，也不能打开别的源的作品。
-      if (builtInKey == null &&
+      //
+      // 显式站点锚点来自真实 `sourceKey`（不是 hash type），站点已确定，
+      // 不做哈希消歧：否则「本地条目 sourceKey=nhentai + 同站点 JS 源」会被误挡。
+      if (!useAnchor &&
+          builtInKey == null &&
           !_sourceDeclaresType(source, typeValue)) {
         continue;
       }
       customCandidates.add(_customCandidateFor(source));
     }
-  } else {
+  } else if (!useAnchor) {
     // 两级反查都拿不到站点信息时的兜底：退回改造前的「hash 形态逐源比对」。
     //
     // 典型场景：**声明式源**的收藏 type 是 `'custom_<key>'.hashCode`，而注册表
@@ -192,6 +208,11 @@ List<SourceOpenCandidate> buildSourceOpenCandidates({
       customCandidates.add(_customCandidateFor(source));
     }
     if (customCandidates.isEmpty) return const <SourceOpenCandidate>[];
+  } else {
+    // 显式锚点归一后为空（如 `custom_js_` 残片）：没有站点可配对，也绝不能
+    // 走到下面的 `anchors.first`（那会抛 StateError）。返回空候选，调用方
+    // 按「无站点信息」给文案。
+    return const <SourceOpenCandidate>[];
   }
 
   final builtInCandidate = _builtInCandidateFor(anchors, settings);
@@ -225,6 +246,33 @@ List<SourceOpenCandidate> buildSourceOpenCandidates({
   }
   return candidates;
 }
+
+/// R18 开关未打开、内置源被隐藏却由其它源（JS / 自定源）打开成功时的提示。
+///
+/// 收藏页 / 历史页 / 本地详情页三处共用同一句文案：必须写明开关在哪，否则
+/// 用户只看到一个「降级」表象，不知道内容是否完整取决于那个开关。
+String r18FallbackNotice(
+  SourceOpenCandidate blocked,
+  SourceOpenCandidate opened,
+) =>
+    'R18 开关未打开，内置源「${blocked.displayName}」不可用，'
+    '已改用 ${opened.label}打开；'
+    '到「设置 → 浏览」开启「R18（18+）内置源」';
+
+/// 内置 NHentai 详情取数失败（典型：未登录 → Cloudflare challenge 403）、
+/// 改用同站已登录 JS 源 nhentai 打开「在线详情」时的提示（124 §124.12）。
+///
+/// 用户 2026-12-26 真机：内置 NH 未登录，`nhentai.net/g/<id>/` 被 CF challenge
+/// 403；同一时间已登录的 JS 源 nhentai 的 API 200。这不是 R18 可见性问题，
+/// 不能套用 [r18FallbackNotice] 把用户引去开 R18 开关——要处理的是内置
+/// Nhentai 的登录态 / 站点验证（或保持用 JS 源）。
+String nhentaiBuiltInFallbackNotice(
+  SourceOpenCandidate blocked,
+  SourceOpenCandidate opened,
+) =>
+    '内置源「${blocked.displayName}」当前不可用'
+    '（未登录或被 Cloudflare 站点验证拦截），'
+    '已改用 ${opened.label}打开';
 
 /// 内置候选；站点在 [ComicSource.builtIn] 里没有实现时返回 null。
 ///

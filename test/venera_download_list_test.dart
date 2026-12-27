@@ -17,9 +17,15 @@ import 'dart:typed_data';
 import 'package:archive/archive.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:picakeep/foundation/user_data_transfer_venera.dart';
 import 'package:picakeep/foundation/venera_download_list.dart';
+import 'package:picakeep/foundation/venera_manual_download_list.dart';
+import 'package:picakeep/foundation/venera_import_matcher.dart'
+    show veneraCoverageOriginFolder, veneraDirectoryName;
 import 'package:picakeep/foundation/venera_import_service.dart';
+import 'package:picakeep/foundation/venera_match_store.dart'
+    show normalizeVeneraMatchRoot;
 import 'package:sqlite3/open.dart' as sqlite_open;
 import 'package:sqlite3/sqlite3.dart';
 
@@ -147,6 +153,8 @@ String _writePackage(Uint8List bytes, String fileName) {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
   group('findVeneraDownloadListFolder', () {
     test('精确名字匹配', () {
       expect(
@@ -501,6 +509,99 @@ void main() {
         outcome.warnings.any((w) => w.contains('是空的')),
         isTrue,
         reason: '${outcome.warnings}',
+      );
+    });
+  });
+
+  // ── 手动选择收藏夹（89 §14.14） ───────────────────────────────────────────
+  group('手动选择收藏夹', () {
+    test('VeneraManualDownloadListSelection 往返编码 + 容错', () {
+      const selection = VeneraManualDownloadListSelection(
+        rootPath: '/tmp/root',
+        folderName: '我的下载',
+        entryCount: 3,
+        source: veneraManualDownloadListSourceLocal,
+      );
+      final parsed =
+          VeneraManualDownloadListSelection.tryParse(selection.encode());
+      expect(parsed, isNotNull);
+      expect(parsed!.rootPath, '/tmp/root');
+      expect(parsed.folderName, '我的下载');
+      expect(parsed.entryCount, 3);
+      expect(parsed.source, veneraManualDownloadListSourceLocal);
+      expect(parsed.isFromLocalFavorites, isTrue);
+
+      expect(VeneraManualDownloadListSelection.tryParse(null), isNull);
+      expect(VeneraManualDownloadListSelection.tryParse(''), isNull);
+      expect(VeneraManualDownloadListSelection.tryParse('not json'), isNull);
+      expect(
+        VeneraManualDownloadListSelection.tryParse('{"folderName":"  "}'),
+        isNull,
+      );
+      final defaulted =
+          VeneraManualDownloadListSelection.tryParse('{"folderName":"夹"}');
+      expect(defaulted, isNotNull);
+      expect(defaulted!.source, veneraManualDownloadListSourcePackage);
+      expect(defaulted.entryCount, 0);
+      expect(defaulted.rootPath, '');
+      expect(defaulted.isFromLocalFavorites, isFalse);
+    });
+
+    test('save / load：按归一化根隔离；存的是归一后的 root', () async {
+      SharedPreferences.setMockInitialValues(<String, Object>{});
+      expect(await loadVeneraManualDownloadListSelection(), isNull);
+      await saveVeneraManualDownloadListSelection(
+        const VeneraManualDownloadListSelection(
+          rootPath: '/tmp/venera-root/',
+          folderName: '我的下载',
+          entryCount: 3,
+          source: veneraManualDownloadListSourceLocal,
+        ),
+      );
+      final loaded = await loadVeneraManualDownloadListSelection(
+        rootPath: '/tmp/venera-root',
+      );
+      expect(loaded, isNotNull);
+      expect(loaded!.folderName, '我的下载');
+      expect(loaded.entryCount, 3);
+      expect(
+        loaded.rootPath,
+        normalizeVeneraMatchRoot('/tmp/venera-root'),
+        reason: '存储层要归一 rootPath（与匹配库主键同口径）',
+      );
+      expect(
+        await loadVeneraManualDownloadListSelection(rootPath: '/tmp/other'),
+        isNull,
+      );
+      expect(await loadVeneraManualDownloadListSelection(), isNotNull);
+    });
+
+    test('buildVeneraManualFolderCoverageIndex：只填 favorite 线索、键按目录名归一、重名先到先得',
+        () {
+      final index = buildVeneraManualFolderCoverageIndex(
+        folderName: '  我的下载 ',
+        entries: const <VeneraManualFolderEntry>[
+          VeneraManualFolderEntry(name: '作品标题', target: '301', typeKey: 2),
+          VeneraManualFolderEntry(name: '作品标题', target: '999', typeKey: 2),
+          VeneraManualFolderEntry(name: '   ', target: '302', typeKey: 2),
+          VeneraManualFolderEntry(name: '空目标', target: '  ', typeKey: 2),
+        ],
+      );
+      expect(index.keys.toList(), <String>[veneraDirectoryName('作品标题')]);
+      final clue = index[veneraDirectoryName('作品标题')]!;
+      expect(clue.favoriteFolder, '我的下载');
+      expect(clue.favoriteTarget, '301');
+      expect(clue.favoriteType, 2);
+      expect(clue.hasFavoriteClue, isTrue);
+      expect(clue.origin, veneraCoverageOriginFolder);
+      expect(
+        buildVeneraManualFolderCoverageIndex(
+          folderName: '   ',
+          entries: const <VeneraManualFolderEntry>[
+            VeneraManualFolderEntry(name: 'x', target: '1', typeKey: 2),
+          ],
+        ),
+        isEmpty,
       );
     });
   });

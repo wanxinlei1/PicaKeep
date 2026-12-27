@@ -298,7 +298,7 @@ HistoryOpenTarget decideHistoryOpenTarget(
     // 「这时仍会提示开关未打开」，因为内容是否完整取决于那个开关。
     final notice =
         !candidate.isBuiltIn && r18BlockedBuiltIn != null
-            ? _r18FallbackNotice(r18BlockedBuiltIn, candidate)
+            ? r18FallbackNotice(r18BlockedBuiltIn, candidate)
             : null;
     return HistoryOpenOnline(source.key, page, notice: notice);
   }
@@ -308,15 +308,6 @@ HistoryOpenTarget decideHistoryOpenTarget(
   }
   return const HistoryOpenUnavailable('未找到该漫画的在线来源，无法打开');
 }
-
-/// R18 开关未打开、内置源被隐藏却由其它源打开成功时的提示文案。
-///
-/// 与收藏侧同款：必须写明开关在哪，否则用户只能看到一个「降级」表象。
-String _r18FallbackNotice(
-        SourceOpenCandidate blocked, SourceOpenCandidate opened) =>
-    'R18 开关未打开，内置源「${blocked.displayName}」不可用，'
-    '已改用 ${opened.label} 打开；'
-    '到「设置 → 浏览」开启「R18（18+）内置源」';
 
 HistoryOpenTarget _decideDeclarative(
   ({String installationId, String comicId}) declared,

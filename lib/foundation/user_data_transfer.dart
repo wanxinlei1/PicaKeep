@@ -207,6 +207,7 @@ class UserDataTransferResult {
     this.warnings = const <String>[],
     this.veneraDownloadListOutcome = VeneraDownloadListOutcome.skipped,
     this.veneraDownloadListEntryCount = 0,
+    this.veneraDownloadList,
     this.jsSourcesInstalled = 0,
     this.jsSourcesSkipped = const <String>[],
     this.jsSourcesFailed = const <String>[],
@@ -232,6 +233,14 @@ class UserDataTransferResult {
 
   /// 认领到的已下载清单条目数；只有 matched 时可能非 0（夹为空时是 0）。
   final int veneraDownloadListEntryCount;
+
+  /// 认领到的已下载清单本体（夹名 + 逐条引用）；未认领到时为 null。
+  ///
+  /// 89 §14.14（T5）：此前 `VeneraImportOutcome.downloadList` 在
+  /// [importVenera] 处被丢掉，结果页只知道「matched 了 N 条」却拿不到夹名。
+  /// 转出后结果页能显示自动认领到的夹名（手动选夹的「已下载清单」展示也
+  /// 遵循同一套「夹名 + 条数」口径）。
+  final VeneraDownloadListClaim? veneraDownloadList;
 
   /// 本次真正装进本仓 JS 源注册表（`JsSources`）的自定义源数量。
   ///
@@ -274,6 +283,7 @@ class UserDataTransferResult {
         warnings: warnings ?? this.warnings,
         veneraDownloadListOutcome: veneraDownloadListOutcome,
         veneraDownloadListEntryCount: veneraDownloadListEntryCount,
+        veneraDownloadList: veneraDownloadList,
         jsSourcesInstalled: jsSourcesInstalled ?? this.jsSourcesInstalled,
         jsSourcesSkipped: jsSourcesSkipped ?? this.jsSourcesSkipped,
         jsSourcesFailed: jsSourcesFailed ?? this.jsSourcesFailed,
@@ -659,6 +669,7 @@ class UserDataTransfer {
         warnings: outcome.warnings,
         veneraDownloadListOutcome: outcome.downloadListOutcome,
         veneraDownloadListEntryCount: outcome.downloadListEntryCount,
+        veneraDownloadList: outcome.downloadList,
         jsSourcesInstalled: outcome.jsSourcesInstalled,
         jsSourcesSkipped: outcome.jsSourcesSkipped,
         jsSourcesFailed: outcome.jsSourcesFailed,

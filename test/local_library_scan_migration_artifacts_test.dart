@@ -96,6 +96,7 @@ void main() {
     test('残留目录不列出，合法 .conflict_2 仍可见', () async {
       await image('正常作品');
       await image('旧残留$kDownloadMigrationPartialSuffix');
+      await image('${kDownloadMigrationShortPartialPrefix}deadbeef');
       await image('旧冲突.conflict_1730000000000');
       await image('旧冲突带序号.conflict_1730000000000_2');
       await image('旧临时.pixiv_pending_123e4567-e89b-12d3-a456-426614174000');
@@ -108,6 +109,10 @@ void main() {
           reason: '只有 13 位毫秒冲突名才算残留，不能误伤用户起的名字');
       expect(result.any((name) => name.contains(kDownloadMigrationPartialSuffix)),
           isFalse);
+      expect(
+          result.any((name) => name.startsWith(kDownloadMigrationShortPartialPrefix)),
+          isFalse,
+          reason: '超长名字用的短暂存名（.pk_partial_<hash>）同样不是作品');
       expect(result.any((name) => name.contains('.pixiv_pending_')), isFalse);
       expect(result.any((name) => name.contains('.conflict_1730000000000')),
           isFalse);
@@ -143,10 +148,14 @@ void main() {
       await image('旧残留$kDownloadMigrationPartialSuffix');
       await record('正常作品', id: 'jm-ok');
       await record('旧残留$kDownloadMigrationPartialSuffix', id: 'jm-bad');
+      await record('${kDownloadMigrationShortPartialPrefix}cafebabe', id: 'jm-short');
 
       final all = await names();
       expect(all, contains('正常作品'));
       expect(all.any((name) => name.contains(kDownloadMigrationPartialSuffix)),
+          isFalse);
+      expect(
+          all.any((name) => name.startsWith(kDownloadMigrationShortPartialPrefix)),
           isFalse);
 
       // `_loadManagedDownloadSourceMetadata` 是「已下载」页的入口，必须同样过滤。
@@ -156,6 +165,10 @@ void main() {
       expect(managed, contains('正常作品'));
       expect(
           managed.any((name) => name.contains(kDownloadMigrationPartialSuffix)),
+          isFalse);
+      expect(
+          managed
+              .any((name) => name.startsWith(kDownloadMigrationShortPartialPrefix)),
           isFalse);
     });
   });

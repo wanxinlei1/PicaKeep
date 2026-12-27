@@ -271,8 +271,10 @@ extension LocalFavoritesManagerComics on LocalFavoritesManager {
   /// - **不碰 `display_order`**（用户手动排序）；
   /// - 找不到记录时返回 false，**不静默新建**（新建会让"更新"变成"加条目"）。
   ///
-  /// [tags] 为 null 表示本次没拿到该源的列表口径标签 → **保留原值**
-  /// （详情接口的全量标签口径不同，写进去会把卡片填满并稀释搜索命中）。
+  /// [tags] 为 null 表示本次没有拿到可写的标签 → **保留原值**。
+  /// 2026-12-19（120 号）起「更新信息」传入的 tags 已是**详情全量**
+  /// （`updateLocalFavoritesCardInfo` 经 `fetchOnlineDetailTags` 取数）；
+  /// 旧注释「详情全量会稀释本地搜索」的取舍已被用户否决（全源以详情页收藏为准）。
   Future<bool> updateComicInfo(
     String folder,
     String target,
@@ -292,7 +294,43 @@ extension LocalFavoritesManagerComics on LocalFavoritesManager {
         coverPath: coverPath,
       );
 
-  /// 队列内版本；emit 与属主同步由服务统一负责。
+  /// 同 [updateComicInfo]，但返回三态，区分「实际更新 / 已是最新 / 找不到记录」。
+  ///
+  /// 「更新信息」必须把「无变化」当成功（见 [LocalFavoriteComicInfoUpdateOutcome]）；
+  /// [updateComicInfo] 的 bool 语义（true = 实际变化）保持不变，老调用方不受影响。
+  Future<LocalFavoriteComicInfoUpdateOutcome> updateComicInfoOutcome(
+    String folder,
+    String target,
+    int type, {
+    String? name,
+    String? author,
+    List<String>? tags,
+    String? coverPath,
+  }) =>
+      LocalFavoriteGroupService.instance.updateComicInfoOutcomeAsync(
+        folder,
+        target,
+        type,
+        name: name,
+        author: author,
+        tags: tags,
+        coverPath: coverPath,
+      );
+
+  /// 后台补全：批量只写 tags；一次队列写入 + 至多一次快照/文件夹通知/属主同步。
+  ///
+  /// 2026-12-20（120 §13.6.6）：与逐条 [updateComicInfo] 相比，整批只产生一次
+  /// `_emitAndSync`（仅实际 changed > 0 时）；语义与返回统计见
+  /// [LocalFavoriteGroupService.backfillComicTagsAsync]。
+  Future<LocalFavoriteTagUpdateReport> backfillComicTags(
+    List<LocalFavoriteTagUpdate> updates,
+  ) =>
+      LocalFavoriteGroupService.instance.backfillComicTagsAsync(updates);
+
+  /// 队列内版本；返回是否至少一条记录实际变化。
+  ///
+  /// 兼容旧调用方（venera 匹配写回等）：`false` 同时覆盖「无变化」与「找不到」。
+  /// 需要区分时用 [updateComicInfoDetailedWithoutNotification]。
   bool updateComicInfoWithoutNotification(
     String folder,
     String target,
@@ -301,13 +339,41 @@ extension LocalFavoritesManagerComics on LocalFavoritesManager {
     String? author,
     List<String>? tags,
     String? coverPath,
+  }) =>
+      updateComicInfoDetailedWithoutNotification(
+        folder,
+        target,
+        type,
+        name: name,
+        author: author,
+        tags: tags,
+        coverPath: coverPath,
+      ) ==
+      LocalFavoriteComicInfoUpdateOutcome.updated;
+
+  /// 队列内版本：区分「实际更新 / 无变化 / 找不到记录」（89 §15 T8）。
+  ///
+  /// - `updated`：至少一个字段变化并已写库；
+  /// - `unchanged`：记录存在，但要写的值与库内一致（幂等成功，**不是失败**）；
+  /// - `notFound`：target / type 为空、夹表不存在或没有 `(target, type)` 记录。
+  ///
+  /// 写入字段与 [updateComicInfoWithoutNotification] 完全一致（name / author /
+  /// tags / cover_path；空值或 trim 后为空跳过；tags 为 null/空保留原值）。
+  LocalFavoriteComicInfoUpdateOutcome updateComicInfoDetailedWithoutNotification(
+    String folder,
+    String target,
+    int type, {
+    String? name,
+    String? author,
+    List<String>? tags,
+    String? coverPath,
   }) {
-    if (target.isEmpty) return false;
+    if (target.isEmpty) return LocalFavoriteComicInfoUpdateOutcome.notFound;
     final db = _dbForFolderWrite(folder);
     final tableName = _folderTableNameInDb(folder, db);
-    if (tableName == null) return false;
+    if (tableName == null) return LocalFavoriteComicInfoUpdateOutcome.notFound;
     final typeKeys = _equivalentTypeList(type);
-    if (typeKeys.isEmpty) return false;
+    if (typeKeys.isEmpty) return LocalFavoriteComicInfoUpdateOutcome.notFound;
     final placeholders = List.filled(typeKeys.length, '?').join(', ');
 
     final row = db.select(
@@ -315,7 +381,7 @@ extension LocalFavoritesManagerComics on LocalFavoritesManager {
       'where target == ? and type in ($placeholders) limit 1;',
       [target, ...typeKeys],
     );
-    if (row.isEmpty) return false;
+    if (row.isEmpty) return LocalFavoriteComicInfoUpdateOutcome.notFound;
     final current = row.first;
     final sets = <String>[];
     final args = <Object?>[];
@@ -345,14 +411,14 @@ extension LocalFavoritesManagerComics on LocalFavoritesManager {
       sets.add('cover_path = ?');
       args.add(nextCoverPath);
     }
-    if (sets.isEmpty) return false;
+    if (sets.isEmpty) return LocalFavoriteComicInfoUpdateOutcome.unchanged;
 
     db.execute(
       'update "$tableName" set ${sets.join(', ')} '
       'where target == ? and type in ($placeholders);',
       [...args, target, ...typeKeys],
     );
-    return true;
+    return LocalFavoriteComicInfoUpdateOutcome.updated;
   }
 
   Future<void> clearAll() => LocalFavoriteGroupService.instance.clearAll();

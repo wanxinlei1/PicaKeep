@@ -13,6 +13,15 @@
 
 import 'package:picakeep/foundation/user_data_transfer_venera.dart';
 
+/// [VeneraCoveredItem.origin] 的取值：命中的是收藏夹条目。
+const String veneraCoverageOriginFolder = 'folder';
+
+/// [VeneraCoveredItem.origin] 的取值：命中的是阅读历史。
+const String veneraCoverageOriginHistory = 'history';
+
+/// [VeneraCoveredItem.origin] 的取值：命中的是图片收藏。
+const String veneraCoverageOriginImageFavorite = 'imageFavorite';
+
 /// 一个「已覆盖」条目的判定结果。
 class VeneraCoveredItem {
   /// 本仓口径的来源 key（`jm` / `picacg` / `custom_hitomi` 等），
@@ -28,11 +37,53 @@ class VeneraCoveredItem {
   /// 原始标题（未 sanitize）：落库仍用人类可读的标题，不用磁盘目录名。
   final String title;
 
+  /// ── 以下为匹配队列（89 §14.3.6）新增的可选线索，默认 null / 空 ──
+  ///
+  /// 命中的收藏夹名（与导入口径一致：trim 后）；历史 / 图片收藏命中为 null。
+  ///
+  /// 只有收藏夹来源才具备「写回本地收藏夹」的定位信息（夹名 + target + type），
+  /// 匹配成功后靠它把详情元数据写回那一条收藏。
+  final String? favoriteFolder;
+
+  /// `VeneraFavoriteItem.id`（导入后 `FavoriteItem.target` 的**原值**）。
+  ///
+  /// 注意它不是统一详情口径的 canonical target：`updateComicInfo` 按导入时
+  /// 写入的 `(target, type)` 定位，所以必须保留原 id。
+  final String? favoriteTarget;
+
+  /// 命中条目的本仓 `FavoriteType.key`（`mapVeneraFavoriteType(...).type`）。
+  final int? favoriteType;
+
+  /// 收藏夹里的作者（预留展示 / 离线写回，本轮不消费）。
+  final String? author;
+
+  /// 收藏夹里的标签（同上；默认空列表，避免调用方判 null）。
+  final List<String> tags;
+
+  /// 收藏夹里的封面路径（`VeneraFavoriteItem.coverPath`；Venera 原值可能是 URL 或本地路径）。
+  final String? coverPath;
+
+  /// 命中来源：`folder` / `history` / `imageFavorite`（诊断与线索判断用）。
+  final String? origin;
+
   const VeneraCoveredItem({
     required this.sourceKey,
     required this.comicId,
     required this.title,
+    this.favoriteFolder,
+    this.favoriteTarget,
+    this.favoriteType,
+    this.author,
+    this.tags = const <String>[],
+    this.coverPath,
+    this.origin,
   });
+
+  /// 是否带齐了「可写回本地收藏夹」的全部定位信息。
+  bool get hasFavoriteClue =>
+      (favoriteFolder?.trim().isNotEmpty ?? false) &&
+      (favoriteTarget?.trim().isNotEmpty ?? false) &&
+      favoriteType != null;
 }
 
 /// venera 下载目录名的长度上限（`comicDirectoryMaxLength`）。
@@ -111,13 +162,29 @@ Map<String, VeneraCoveredItem> buildVeneraCoverageIndex(
 ) {
   final index = <String, VeneraCoveredItem>{};
 
-  // 1. 收藏夹：信息最完整，优先占位。
+  // 1. 收藏夹：信息最完整，优先占位；同时带上写回收藏夹所需的线索（夹名 /
+  //    target / type）与作者、标签、封面（89 §14.3.6）。
   for (final folder in package.folders) {
+    // 与 `VeneraImportService._importFavorites` 的夹名口径一致：trim 后的名字
+    // 才是导入到本仓的夹名，`updateComicInfo` 也要用这个名字定位。
+    final folderName = folder.name.trim();
     for (final item in folder.items) {
       final mapping = mapVeneraFavoriteType(item.type, package.sourceKeys);
       final sourceKey = mapping.sourceKey;
       if (mapping.type == null || sourceKey == null) continue;
-      _putCoverage(index, item.name, sourceKey, item.id);
+      _putCoverage(
+        index,
+        item.name,
+        sourceKey,
+        item.id,
+        favoriteFolder: folderName.isEmpty ? null : folderName,
+        favoriteTarget: item.id,
+        favoriteType: mapping.type,
+        author: item.author,
+        tags: item.tags,
+        coverPath: item.coverPath,
+        origin: veneraCoverageOriginFolder,
+      );
     }
   }
 
@@ -130,7 +197,13 @@ Map<String, VeneraCoveredItem> buildVeneraCoverageIndex(
     final mapping = mapVeneraHistoryType(row.type, package.sourceKeys);
     final sourceKey = mapping.sourceKey;
     if (mapping.type == null || sourceKey == null) continue;
-    _putCoverage(index, row.title, sourceKey, row.id);
+    _putCoverage(
+      index,
+      row.title,
+      sourceKey,
+      row.id,
+      origin: veneraCoverageOriginHistory,
+    );
   }
 
   // 3. 图片收藏：表里只有字符串 `source_key`，没有 type 列。venera 的 type
@@ -144,7 +217,13 @@ Map<String, VeneraCoveredItem> buildVeneraCoverageIndex(
       package.sourceKeys,
     );
     // 反查不到时用原始字符串兜底：它仍是可展示的来源名。
-    _putCoverage(index, row.title, mapping.sourceKey ?? row.sourceKey, row.id);
+    _putCoverage(
+      index,
+      row.title,
+      mapping.sourceKey ?? row.sourceKey,
+      row.id,
+      origin: veneraCoverageOriginImageFavorite,
+    );
   }
 
   return index;
@@ -180,14 +259,28 @@ void _putCoverage(
   Map<String, VeneraCoveredItem> index,
   String title,
   String sourceKey,
-  String comicId,
-) {
+  String comicId, {
+  String? favoriteFolder,
+  String? favoriteTarget,
+  int? favoriteType,
+  String? author,
+  List<String> tags = const <String>[],
+  String? coverPath,
+  String? origin,
+}) {
   index.putIfAbsent(
     veneraDirectoryName(title),
     () => VeneraCoveredItem(
       sourceKey: sourceKey,
       comicId: comicId,
       title: title,
+      favoriteFolder: favoriteFolder,
+      favoriteTarget: favoriteTarget,
+      favoriteType: favoriteType,
+      author: author,
+      tags: tags,
+      coverPath: coverPath,
+      origin: origin,
     ),
   );
 }

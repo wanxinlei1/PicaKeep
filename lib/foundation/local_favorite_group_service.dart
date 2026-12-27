@@ -1630,10 +1630,34 @@ class LocalFavoriteGroupService {
     String? author,
     List<String>? tags,
     String? coverPath,
+  }) async =>
+      (await updateComicInfoOutcomeAsync(
+        folder,
+        target,
+        type,
+        name: name,
+        author: author,
+        tags: tags,
+        coverPath: coverPath,
+      )) ==
+      LocalFavoriteComicInfoUpdateOutcome.updated;
+
+  /// 同 [updateComicInfoAsync]，但返回三态（89 §15 T8）。
+  ///
+  /// `unchanged`（记录存在、字段未变化）是幂等成功，不触发 `_emitAndSync`；
+  /// `notFound` 与旧 false 一样不 emit；只有 `updated` 才写库并同步快照/通知。
+  Future<LocalFavoriteComicInfoUpdateOutcome> updateComicInfoOutcomeAsync(
+    String folder,
+    String target,
+    int type, {
+    String? name,
+    String? author,
+    List<String>? tags,
+    String? coverPath,
   }) {
     return _runStructural((manager) async {
       _requireReadyForWrite();
-      final updated = manager.updateComicInfoWithoutNotification(
+      final outcome = manager.updateComicInfoDetailedWithoutNotification(
         folder,
         target,
         type,
@@ -1642,11 +1666,11 @@ class LocalFavoriteGroupService {
         tags: tags,
         coverPath: coverPath,
       );
-      if (updated) {
+      if (outcome == LocalFavoriteComicInfoUpdateOutcome.updated) {
         // 同上：更新条目也会改 count 之外的字段，快照必须同步。
         await _emitAndSync(manager);
       }
-      return updated;
+      return outcome;
     });
   }
 
@@ -1749,6 +1773,71 @@ class LocalFavoriteGroupService {
         await _emitAndSync(manager);
       }
       return result;
+    });
+  }
+
+  /// 后台补全：批量只写 tags（120 §13.6.6）。
+  ///
+  /// 一次 `_runStructural`（整批一个队列项）内逐条
+  /// `updateComicInfoWithoutNotification(..., tags: tags)`；**仅当 changed > 0**
+  /// 时做一次 `_emitAndSync`（一次快照 + 一次 folders 通知 + 一次封面属主同步），
+  /// 避免 N 条成功 → N 次全库属主扫描 / N 次 folders 流事件。
+  ///
+  /// 语义：
+  /// - `updateComicInfoWithoutNotification` 返回 false = 无变化 / 记录不存在 /
+  ///   夹不存在（`_dbForFolderWrite` 回退 primary 后 `_folderTableNameInDb` 为 null
+  ///   → false，不抛）→ 计 `unchanged`，**不是失败**；
+  /// - 空 tags 的 update 不写库，计 `unchanged`；
+  /// - 单条异常隔离：计 `failed` 并继续其它条，不中断整批、不抛出；
+  /// - 空列表直接返回全 0（不排队、不 emit）。
+  Future<LocalFavoriteTagUpdateReport> backfillComicTagsAsync(
+    List<LocalFavoriteTagUpdate> updates,
+  ) {
+    if (updates.isEmpty) {
+      return Future.value(
+        const LocalFavoriteTagUpdateReport(changed: 0, unchanged: 0, failed: 0),
+      );
+    }
+    return _runStructural((manager) async {
+      _requireReadyForWrite();
+      var changed = 0;
+      var unchanged = 0;
+      var failed = 0;
+      for (final update in updates) {
+        if (update.tags.isEmpty) {
+          unchanged++;
+          continue;
+        }
+        try {
+          final ok = manager.updateComicInfoWithoutNotification(
+            update.folder,
+            update.target,
+            update.typeKey,
+            tags: update.tags,
+          );
+          if (ok) {
+            changed++;
+          } else {
+            unchanged++;
+          }
+        } catch (e) {
+          failed++;
+          LogManager.addLog(
+            LogLevel.warning,
+            'FavoriteGroup',
+            '后台补全 tags 写库失败：${update.folder}/${update.target}：$e',
+          );
+        }
+      }
+      if (changed > 0) {
+        // 只在确实改了库时通知：一次快照 + 一次 folders 通知 + 一次封面属主同步。
+        await _emitAndSync(manager);
+      }
+      return LocalFavoriteTagUpdateReport(
+        changed: changed,
+        unchanged: unchanged,
+        failed: failed,
+      );
     });
   }
 

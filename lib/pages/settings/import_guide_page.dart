@@ -9,13 +9,18 @@
 /// ```text
 /// 0 欢迎 → 1 选导入类型 → 2 选数据包
 ///   ├─ 原项目：3 有没有旧已下载 →（有）4 去设置本应用下载目录
-///   └─ venera：5 仅导入数据 / 连同下载目录
+///   └─ venera：3 有没有在 venera 里存过漫画（89 §3）
+///                ├─ 有 → 4 建「PicaKeep-已下载」收藏夹（可复制名字）
+///                └─ 没有，跳过
+///                → 5 仅导入数据 / 连同下载目录
 ///                →（连同）6 venera 下载根 → 7 本应用下载目录
 /// → 8 执行中 → 9 结果
 /// ```
 ///
 /// 可见步骤由 [_ImportGuidePageState._visibleSteps] 依当前选择动态生成（不做
-/// 固定下标判断），四条路径的步骤序列见 [_ImportGuidePageState._visibleSteps]。
+/// 固定下标判断），各路径的步骤序列见 [_ImportGuidePageState._visibleSteps]。
+/// 89 §14.14 起 venera 分支在 [packageFile] 与 [veneraMode] 之间多了
+/// 步骤 3「有没有在 venera 里存过漫画？」与步骤 4「建已下载清单收藏夹」。
 ///
 /// ## 「执行中」「结果」为什么不用 [GuidePageScaffold] 渲染
 ///
@@ -52,26 +57,59 @@ library;
 
 import 'dart:async';
 import 'dart:io';
-import 'dart:typed_data';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
 import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/components/guide_page_scaffold.dart';
 import 'package:picakeep/foundation/app.dart' show App;
+import 'package:picakeep/foundation/network_reachability.dart'
+    show defaultNetworkReachabilityProbe, runNetworkReachabilityGate;
 import 'package:picakeep/foundation/user_data_transfer.dart'
     show UserDataTransfer, UserDataTransferResult, downloadDirectorySettingIndex;
 import 'package:picakeep/foundation/user_data_transfer_venera.dart'
     show VeneraPackage, decodeVeneraPackage;
+import 'package:picakeep/foundation/venera_download_list.dart'
+    show VeneraDownloadListOutcome, veneraDownloadListFolderName;
+import 'package:picakeep/foundation/venera_manual_download_list.dart'
+    show
+        VeneraDownloadListFolderOption,
+        VeneraManualDownloadListSelection,
+        clearVeneraManualDownloadListSelection,
+        loadVeneraManualDownloadListSelection,
+        saveVeneraManualDownloadListSelection,
+        veneraManualDownloadListSourcePackage;
+import 'package:picakeep/foundation/venera_match_store.dart'
+    show VeneraMatchStore, normalizeVeneraMatchRoot;
+import 'package:picakeep/foundation/venera_match_precheck.dart'
+    show VeneraMatchPrecheckProbe;
+import 'package:picakeep/foundation/venera_match_runner.dart'
+    show VeneraMatchRunner;
 import 'package:picakeep/foundation/venera_import_marker.dart'
     show kVeneraStagingRootPrefsKey;
 import 'package:picakeep/foundation/venera_import_matcher.dart'
     show VeneraCoveredItem, buildVeneraCoverageIndex;
 import 'package:picakeep/foundation/venera_import_staging.dart'
     show VeneraImportStaging, VeneraStagingResult;
+import 'package:picakeep/foundation/venera_match_sync.dart'
+    show VeneraMatchSyncer;
+import 'package:picakeep/foundation/venera_move_controller.dart'
+    show VeneraMoveController;
+import 'package:picakeep/foundation/no_media_guard.dart'
+    show ensureNoMediaInRootSync;
+import 'package:picakeep/pages/venera_import_management_page.dart'
+    show VeneraImportManagementPage, showVeneraDownloadListFolderPicker;
+import 'package:picakeep/pages/venera_move_progress_page.dart'
+    show VeneraMoveProgressPage;
+import 'package:picakeep/pages/settings/venera_post_import_page.dart'
+    show
+        VeneraPostImportFolderPicker,
+        VeneraPostImportPage,
+        VeneraPostImportUpdateRunner;
 import 'package:picakeep/pages/settings/settings_page.dart'
     show
         DirectoryBrowserPurpose,
@@ -101,16 +139,58 @@ enum VeneraImportMode {
   withDownloadDir,
 }
 
-/// 引导内部的步骤编号（0 起，与 70 号计划 §6.2 的编号一致）。
+/// 引导里的三选：venera 的已下载作品要不要在导入后搬到本应用下载目录
+/// （89 §15.2 C / §15.9）。
+enum VeneraImportMoveChoice {
+  /// 导入完成后自动搬（进入进度页，可取消 / 离页继续 / 重启续跑）。
+  move,
+
+  /// 不搬：作品留在 venera 原下载目录里，不移动任何文件。
+  keep,
+
+  /// 以后再说（= 不搬）：之后可在「已匹配」页点「全部搬到本应用下载目录」。
+  later,
+}
+
+/// 引导三选结果的 prefs 键（存 `move` / `keep` / `later`；`venera_` 前缀）。
+const String kVeneraImportMoveChoicePrefsKey = 'venera_import_move_choice';
+
+/// 记下引导三选结果（尽力而为：写不进 prefs 不影响导入流程）。
+Future<void> saveVeneraImportMoveChoice(VeneraImportMoveChoice choice) async {
+  final preferences = await SharedPreferences.getInstance();
+  await preferences.setString(kVeneraImportMoveChoicePrefsKey, choice.name);
+}
+
+/// 读上次的引导三选结果；未选 / 值未知 → null。
+Future<VeneraImportMoveChoice?> loadVeneraImportMoveChoice() async {
+  try {
+    final preferences = await SharedPreferences.getInstance();
+    final raw = preferences.getString(kVeneraImportMoveChoicePrefsKey);
+    for (final value in VeneraImportMoveChoice.values) {
+      if (value.name == raw) return value;
+    }
+    return null;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// 引导内部的步骤枚举（可见路径由 `_visibleSteps` 动态生成，不按固定下标）。
+///
+/// 89 §14.14 在 venera 分支插入了 `veneraHasDownloads` / `veneraDownloadListGuide`
+/// 两步：原项目分支仍沿用 70 号计划的步骤顺序。
 enum _ImportGuideStep {
   welcome,
   packageKind,
   packageFile,
   hasOldDownloads,
   setupDownloadDir,
+  veneraHasDownloads,
+  veneraDownloadListGuide,
   veneraMode,
   veneraSource,
   veneraTarget,
+  veneraMoveChoice,
   running,
   result,
 }
@@ -134,9 +214,15 @@ typedef OriginalProjectImporter = Future<UserDataTransferResult> Function(
 );
 
 /// `.venera` 包内数据导入（测试注入用；为空调 [UserDataTransfer.importVenera]）。
+///
+/// 两个 bool 是 89 §3 / §3.1 的引导选择（是否在 venera 里存过漫画 / 模式是否
+/// 处理下载文件），原样透传给 [UserDataTransfer.importVenera] 决定「已下载清单」
+/// 是否按名认领。为 `required` 命名参数，防止新调用点忘了传而静默退回 skipped。
 typedef VeneraPackageImporter = Future<UserDataTransferResult> Function(
-  String packagePath,
-);
+  String packagePath, {
+  required bool guideSaidHasDownloadList,
+  required bool modeProcessesDownloads,
+});
 
 /// `.venera` 解码（测试注入用；为空调 [decodeVeneraPackage]）。
 typedef VeneraPackageDecoder = Future<VeneraPackage> Function(Uint8List bytes);
@@ -160,6 +246,15 @@ typedef DownloadRootApplier = Future<bool> Function(
   String path,
 );
 
+/// 暂存库建成后把覆盖基线同步进匹配队列（89 §14.3.5-1；测试注入用）。
+///
+/// 为空时调 [VeneraMatchSyncer.syncFromStaging]；同步失败由调用方记 warning，
+/// 不阻断导入（沿用本页「每步独立降级」的风格）。
+typedef VeneraMatchSyncAfterStaging = Future<void> Function({
+  required String rootPath,
+  required Map<String, VeneraCoveredItem> coverageIndex,
+});
+
 /// 通用导入指引页（普通路由，可反复进入）。
 class ImportGuidePage extends StatefulWidget {
   const ImportGuidePage({
@@ -172,6 +267,17 @@ class ImportGuidePage extends StatefulWidget {
     this.decodeVenera,
     this.buildVeneraStaging,
     this.applyDownloadRoot,
+    this.syncMatchAfterStaging,
+    this.matchManagementPageBuilder,
+    this.moveController,
+    this.moveProgressPageBuilder,
+    this.networkReachabilityProbe,
+    this.postImportPageBuilder,
+    this.postImportUpdateRunner,
+    this.postImportMatchRunner,
+    this.postImportStore,
+    this.postImportPrecheckProbe,
+    this.postImportFolderPicker,
   });
 
   /// 选数据包文件；为空时按平台走内置浏览器 / 系统选择器。
@@ -198,6 +304,46 @@ class ImportGuidePage extends StatefulWidget {
   /// 应用本应用下载目录；为空时调 [applyDownloadRootFromGuide]。
   final DownloadRootApplier? applyDownloadRoot;
 
+  /// 暂存库成功后的匹配队列基线同步；为空时调 [VeneraMatchSyncer.syncFromStaging]。
+  final VeneraMatchSyncAfterStaging? syncMatchAfterStaging;
+
+  /// 「看看匹配进度」跳转的页面构造（测试注入用；为空打开 [VeneraImportManagementPage]）。
+  final WidgetBuilder? matchManagementPageBuilder;
+
+  /// 搬迁控制器（引导里选「搬」后导入完成时启动）；为空用
+  /// [VeneraMoveController.instance]。
+  final VeneraMoveController? moveController;
+
+  /// 搬迁进度页构造（测试注入用；为空打开 [VeneraMoveProgressPage]）。
+  final WidgetBuilder? moveProgressPageBuilder;
+
+  /// 网络可用性探针（测试注入；为空用 [defaultNetworkReachabilityProbe]）。
+  ///
+  /// 导入 venera 包内数据之前的网络闸门（124 §124.14）用：返回 false =
+  /// 网络不可用 → 暂停等用户开代理后点「继续」重探。widget 测试必须注入假
+  /// 探针（FakeAsync 里真实 HTTP 会挂死 / 出外网）。
+  final Future<bool> Function()? networkReachabilityProbe;
+
+  /// 导入后「更新信息 + 匹配」进度页构造（测试注入用；为空打开
+  /// [VeneraPostImportPage]）。只在 venera · 连同下载目录 · 暂存库建成且
+  /// 导入成功时用（124 §124.16）。
+  final WidgetBuilder? postImportPageBuilder;
+
+  /// 进度页「更新信息」阶段注入；为空用真实 [updateLocalFavoritesCardInfo]。
+  final VeneraPostImportUpdateRunner? postImportUpdateRunner;
+
+  /// 进度页匹配执行器注入；为空新建真实 [VeneraMatchRunner]。
+  final VeneraMatchRunner? postImportMatchRunner;
+
+  /// 进度页匹配库注入；为空用 [VeneraMatchStore.instance]。
+  final VeneraMatchStore? postImportStore;
+
+  /// 进度页匹配前静态预检探针注入；为空用默认（不联网）。
+  final VeneraMatchPrecheckProbe? postImportPrecheckProbe;
+
+  /// 进度页手选收藏夹弹层注入；为空用现成的 [showVeneraDownloadListFolderPicker]。
+  final VeneraPostImportFolderPicker? postImportFolderPicker;
+
   @override
   State<ImportGuidePage> createState() => _ImportGuidePageState();
 }
@@ -218,6 +364,19 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
   /// 第 3 步的回答：null = 还没选。
   bool? _hasOldDownloads;
 
+  /// venera 步骤 3 的回答：有没有在 venera 里存过漫画（= 有无「已下载清单」）。
+  /// null = 还没选。
+  bool? _guideSaidHasDownloadList;
+
+  /// 引导三选（搬 / 不搬 / 以后再说）：只对 venera · 连同下载目录出现。null = 还没选。
+  VeneraImportMoveChoice? _moveChoice;
+
+  /// 解码出的 `.venera` 包（只留在本页 State；结果页手动选夹用它的收藏夹列表）。
+  VeneraPackage? _decodedPackage;
+
+  /// 结果页手动选择的「已下载清单」收藏夹（仅本次结果页；同时写 prefs 供匹配页读）。
+  VeneraManualDownloadListSelection? _manualDownloadListSelection;
+
   // ── 执行 / 结果 ──────────────────────────────────────────────────────────
 
   bool _running = false;
@@ -235,6 +394,12 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
   /// 执行期自己捕获的降级信息（单步失败不中断，汇总到结果页）。
   List<String> _runWarnings = const <String>[];
 
+  /// 网络闸门里用户点了「取消」：中止导入、回到选择阶段的最后一步（不是
+  /// 结果页——导入还没开始，不该显示「导入失败」）。`_running` 结束后
+  /// [GuidePageScaffold] 会被重建，用 [GuidePageScaffold.initialStep] 回到
+  /// 最后一步（「开始导入」），已选内容全部保留在 State 里。
+  bool _returnToFinishStep = false;
+
   /// 底栏上方的错误提示。
   ///
   /// 为什么需要它：骨架的 `canAdvance` 只控制「继续」，最后一步的「开始导入」
@@ -250,8 +415,10 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
   ///
   /// - 原项目 · 无已下载：0 → 1 → 2 → 3 → 8 → 9
   /// - 原项目 · 有已下载：0 → 1 → 2 → 3 → 4 → 8 → 9
-  /// - venera · 仅数据：0 → 1 → 2 → 5 → 8 → 9
-  /// - venera · 连同目录：0 → 1 → 2 → 5 → 6 → 7 → 8 → 9
+  /// - venera · 跳过清单 · 仅数据：0 → 1 → 2 → 3 → 5 → 8 → 9
+  /// - venera · 建清单 · 仅数据：0 → 1 → 2 → 3 → 4 → 5 → 8 → 9
+  /// - venera · 跳过清单 · 连同目录：0 → 1 → 2 → 3 → 5 → 6 → 7 → 8 → 9
+  /// - venera · 建清单 · 连同目录：0 → 1 → 2 → 3 → 4 → 5 → 6 → 7 → 8 → 9
   List<_ImportGuideStep> get _visibleSteps {
     if ((_kind ?? ImportPackageKind.originalProject) ==
         ImportPackageKind.originalProject) {
@@ -269,11 +436,15 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _ImportGuideStep.welcome,
       _ImportGuideStep.packageKind,
       _ImportGuideStep.packageFile,
+      _ImportGuideStep.veneraHasDownloads,
+      if (_guideSaidHasDownloadList ?? false)
+        _ImportGuideStep.veneraDownloadListGuide,
       _ImportGuideStep.veneraMode,
       if ((_mode ?? VeneraImportMode.dataOnly) ==
           VeneraImportMode.withDownloadDir) ...<_ImportGuideStep>[
         _ImportGuideStep.veneraSource,
         _ImportGuideStep.veneraTarget,
+        _ImportGuideStep.veneraMoveChoice,
       ],
       _ImportGuideStep.running,
       _ImportGuideStep.result,
@@ -316,9 +487,12 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
         (_packagePath ?? '').trim().isNotEmpty,
       _ImportGuideStep.hasOldDownloads => _hasOldDownloads != null,
       _ImportGuideStep.setupDownloadDir => true,
+      _ImportGuideStep.veneraHasDownloads => _guideSaidHasDownloadList != null,
+      _ImportGuideStep.veneraDownloadListGuide => true,
       _ImportGuideStep.veneraMode => _mode != null,
       _ImportGuideStep.veneraSource => (_sourceDir ?? '').trim().isNotEmpty,
       _ImportGuideStep.veneraTarget => _canUseTargetDir,
+      _ImportGuideStep.veneraMoveChoice => _moveChoice != null,
       _ImportGuideStep.running || _ImportGuideStep.result => false,
     };
   }
@@ -341,6 +515,9 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       }
       return null;
     }
+    if (_guideSaidHasDownloadList == null) {
+      return '请先回答「有没有在 venera 里存过漫画」';
+    }
     final mode = _mode;
     if (mode == null) {
       return '请先选择导入模式';
@@ -354,6 +531,9 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       }
       if (_targetDirConflictsWithSource) {
         return '不能和 venera 下载目录选同一个位置';
+      }
+      if (_moveChoice == null) {
+        return '请先选择要不要把已下载的作品搬到本应用下载目录';
       }
     }
     return null;
@@ -372,9 +552,12 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
         _ImportGuideStep.packageFile => '选择数据包',
         _ImportGuideStep.hasOldDownloads => '是否有已下载漫画',
         _ImportGuideStep.setupDownloadDir => '设置下载目录',
+        _ImportGuideStep.veneraHasDownloads => 'venera 是否存过漫画',
+        _ImportGuideStep.veneraDownloadListGuide => '建已下载清单收藏夹',
         _ImportGuideStep.veneraMode => '选择导入模式',
         _ImportGuideStep.veneraSource => '选择 venera 下载目录',
         _ImportGuideStep.veneraTarget => '选择本应用下载目录',
+        _ImportGuideStep.veneraMoveChoice => '是否搬到本应用下载目录',
         _ImportGuideStep.running => '执行中',
         _ImportGuideStep.result => '结果',
       };
@@ -405,6 +588,11 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     }
     final steps = _selectionSteps;
     return GuidePageScaffold(
+      // 网络闸门点「取消」后回到最后一步（「开始导入」）：已选内容都在，
+      // 不用从欢迎页重新翻；再点「开始导入」会重新过闸门。
+      initialStep: _returnToFinishStep && steps.isNotEmpty
+          ? steps.length - 1
+          : 0,
       stepCount: steps.length,
       stepLabels: <String>[for (final step in steps) _stepLabel(step)],
       buildStep: _buildSelectionStep,
@@ -433,9 +621,14 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _ImportGuideStep.hasOldDownloads => _buildHasDownloadsStep(context),
       _ImportGuideStep.setupDownloadDir =>
         _buildSetupDownloadDirStep(context),
+      _ImportGuideStep.veneraHasDownloads =>
+        _buildVeneraHasDownloadsStep(context),
+      _ImportGuideStep.veneraDownloadListGuide =>
+        _buildVeneraDownloadListGuideStep(context),
       _ImportGuideStep.veneraMode => _buildModeStep(context),
       _ImportGuideStep.veneraSource => _buildSourceStep(context),
       _ImportGuideStep.veneraTarget => _buildTargetStep(context),
+      _ImportGuideStep.veneraMoveChoice => _buildMoveChoiceStep(context),
       // 「执行中」「结果」已从 _selectionSteps 里排除，走不到这里。
       _ImportGuideStep.running || _ImportGuideStep.result =>
         const SizedBox.shrink(),
@@ -452,12 +645,17 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       // 扩展名随类型变，已选包必须重选；另一分支专属的选择也一起清掉，
       // 避免用户看到「上次选的 venera 目录」误以为已对当前类型生效。
       _packagePath = null;
+      _decodedPackage = null;
+      _manualDownloadListSelection = null;
       if (kind == ImportPackageKind.originalProject) {
         _mode = null;
         _sourceDir = null;
         _targetDir = null;
+        _guideSaidHasDownloadList = null;
+        _moveChoice = null;
       } else {
         _hasOldDownloads = null;
+        _moveChoice = null;
       }
     });
   }
@@ -475,6 +673,15 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     setState(() {
       _clearError();
       _hasOldDownloads = value;
+    });
+  }
+
+  /// venera 步骤 3 的回答（是否在 venera 里存过漫画 = 有没有已下载清单要认领）。
+  void _selectGuideHasDownloadList(bool value) {
+    if (_guideSaidHasDownloadList == value) return;
+    setState(() {
+      _clearError();
+      _guideSaidHasDownloadList = value;
     });
   }
 
@@ -789,6 +996,119 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     ]);
   }
 
+  /// 步骤 3：你有没有在 venera 里存过漫画？（89 §3）
+  ///
+  /// 选「我有下载，继续」→ 步骤 4 教用户建「已下载清单」收藏夹，并在导入时
+  /// 按名字认领；选「没有，跳过」→ 不检查，静默跳过。
+  Widget _buildVeneraHasDownloadsStep(BuildContext context) {
+    return _stepColumn(context, <Widget>[
+      _stepTitle(context, '你有没有在 venera 里存过漫画？'),
+      _paragraph(
+        context,
+        '这一步只影响「已下载清单」：venera 里已经下载过的作品，需要在它自己的'
+            '收藏夹里留一份名单，本应用导入时才能按名字认出来、给它们补上来源。',
+      ),
+      _optionCard(
+        context,
+        key: const ValueKey('import-guide-venera-has-downloads-yes'),
+        icon: Icons.download_done_outlined,
+        title: '我有下载，继续',
+        subtitle: '下一步先带你在 venera 里建一个「PicaKeep-已下载」收藏夹，'
+            '把已下载的作品放进去。',
+        selected: _guideSaidHasDownloadList == true,
+        onTap: () => _selectGuideHasDownloadList(true),
+      ),
+      const SizedBox(height: 8),
+      _optionCard(
+        context,
+        key: const ValueKey('import-guide-venera-has-downloads-no'),
+        icon: Icons.skip_next_outlined,
+        title: '没有，跳过',
+        subtitle: '不检查已下载清单，直接选择导入模式。',
+        selected: _guideSaidHasDownloadList == false,
+        onTap: () => _selectGuideHasDownloadList(false),
+      ),
+      const SizedBox(height: 12),
+      _paragraph(
+        context,
+        '选错也没关系：导入完成后如果没找到清单，还可以手动挑一个收藏夹当'
+            '「已下载清单」。',
+      ),
+    ]);
+  }
+
+  /// 步骤 4：在 venera 里建「已下载清单」收藏夹（名字可复制）。
+  Widget _buildVeneraDownloadListGuideStep(BuildContext context) {
+    final theme = Theme.of(context);
+    return _stepColumn(context, <Widget>[
+      _stepTitle(context, '在 venera 里建一个「已下载清单」收藏夹'),
+      _paragraph(
+        context,
+        '照着下面 5 步做，把已经下载的漫画放进一个固定名字的收藏夹：',
+      ),
+      _panel(
+        context,
+        icon: Icons.playlist_add_check_circle_outlined,
+        title: '建收藏夹步骤',
+        children: <Widget>[
+          _bullet(context, '① 打开 venera'),
+          _bullet(context, '② 收藏 → + 新建'),
+          _bullet(context, '③ 名字粘贴「$veneraDownloadListFolderName」'),
+          _bullet(context, '④ 已下载页 → 全选'),
+          _bullet(context, '⑤ 加入那个收藏夹'),
+        ],
+      ),
+      Container(
+        key: const ValueKey('import-guide-download-list-name-panel'),
+        width: double.infinity,
+        padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+        decoration: BoxDecoration(
+          color: theme.colorScheme.surfaceContainerHighest,
+          borderRadius: BorderRadius.circular(12),
+        ),
+        child: Row(
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                veneraDownloadListFolderName,
+                key: const ValueKey('import-guide-download-list-name'),
+                style: theme.textTheme.titleMedium?.copyWith(
+                  fontFamily: 'monospace',
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ),
+            const SizedBox(width: 8),
+            FilledButton.tonalIcon(
+              key: const ValueKey('import-guide-copy-download-list-name'),
+              onPressed: _copyDownloadListName,
+              icon: const Icon(Icons.copy, size: 16),
+              label: Text('复制'.tl),
+            ),
+          ],
+        ),
+      ),
+      const SizedBox(height: 12),
+      _paragraph(
+        context,
+        '名字要一字不差（大小写、横杠都会被核对）；建好并放好作品后回到这里点'
+            '「继续」。',
+      ),
+    ]);
+  }
+
+  /// 复制「已下载清单」收藏夹名（步骤 4）。
+  Future<void> _copyDownloadListName() async {
+    try {
+      await Clipboard.setData(
+        const ClipboardData(text: veneraDownloadListFolderName),
+      );
+      _showHint('已复制：$veneraDownloadListFolderName');
+    } catch (error) {
+      _showHint('复制失败：$error');
+    }
+  }
+
   Widget _buildModeStep(BuildContext context) {
     return _stepColumn(context, <Widget>[
       _stepTitle(context, '要连同 venera 的下载目录一起接过来吗？'),
@@ -933,6 +1253,101 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     ]);
   }
 
+  /// 三选：搬 / 不搬 / 以后再说（89 §15.9；只对「连同下载目录」出现）。
+  ///
+  /// 选「搬」时明确提示：搬走的是 venera 原目录里的文件，原应用里可能显示空白。
+  Widget _buildMoveChoiceStep(BuildContext context) {
+    final theme = Theme.of(context);
+    final choice = _moveChoice;
+    return _stepColumn(context, <Widget>[
+      _stepTitle(context, '下载好的作品要搬到本应用下载目录吗？'),
+      _paragraph(
+        context,
+        '选「搬」：导入完成后会把已经匹配到来源的作品从 venera 原下载目录'
+            '「移」到本应用下载目录，之后本应用里就能直接当已下载作品看。',
+      ),
+      _optionCard(
+        context,
+        key: const ValueKey('import-guide-move-move'),
+        icon: Icons.drive_file_move_outline,
+        title: '搬',
+        subtitle: '导入完成后自动搬到本应用下载目录；可以看进度、随时取消。',
+        selected: choice == VeneraImportMoveChoice.move,
+        onTap: () => _selectMoveChoice(VeneraImportMoveChoice.move),
+      ),
+      const SizedBox(height: 8),
+      _optionCard(
+        context,
+        key: const ValueKey('import-guide-move-keep'),
+        icon: Icons.folder_outlined,
+        title: '不搬',
+        subtitle: '作品留在 venera 原下载目录里，不移动任何文件。',
+        selected: choice == VeneraImportMoveChoice.keep,
+        onTap: () => _selectMoveChoice(VeneraImportMoveChoice.keep),
+      ),
+      const SizedBox(height: 8),
+      _optionCard(
+        context,
+        key: const ValueKey('import-guide-move-later'),
+        icon: Icons.schedule_outlined,
+        title: '以后再说',
+        subtitle: '先不搬；之后可以在「已匹配」页点「全部搬到本应用下载目录」。',
+        selected: choice == VeneraImportMoveChoice.later,
+        onTap: () => _selectMoveChoice(VeneraImportMoveChoice.later),
+      ),
+      if (choice == VeneraImportMoveChoice.move)
+        Container(
+          key: const ValueKey('import-guide-move-warning'),
+          margin: const EdgeInsets.only(top: 12),
+          padding: const EdgeInsets.all(10),
+          decoration: BoxDecoration(
+            color: theme.colorScheme.errorContainer,
+            borderRadius: BorderRadius.circular(10),
+          ),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: <Widget>[
+              Icon(
+                Icons.warning_amber_rounded,
+                size: 18,
+                color: theme.colorScheme.onErrorContainer,
+              ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Text(
+                  '搬到本应用下载目录后，venera 原应用里将不再显示这些已下载'
+                  '条目（可能显示为空白）。'.tl,
+                  key: const ValueKey('import-guide-move-warning-text'),
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onErrorContainer,
+                    height: 1.4,
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+    ]);
+  }
+
+  void _selectMoveChoice(VeneraImportMoveChoice choice) {
+    if (_moveChoice == choice) return;
+    setState(() {
+      _clearError();
+      _moveChoice = choice;
+    });
+    unawaited(_persistMoveChoice(choice));
+  }
+
+  /// 记下三选结果（尽力而为：写不进 prefs 不影响导入与搬迁）。
+  Future<void> _persistMoveChoice(VeneraImportMoveChoice choice) async {
+    try {
+      await saveVeneraImportMoveChoice(choice);
+    } catch (_) {
+      // 忽略：选择只是偏好，流程不依赖它读回。
+    }
+  }
+
   // ── 执行 ────────────────────────────────────────────────────────────────
 
   Future<void> _beginRun() async {
@@ -947,6 +1362,7 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _errorText = null;
       _running = true;
       _completed = false;
+      _returnToFinishStep = false;
       _result = null;
       _runWarnings = const <String>[];
       _stage = '准备中…';
@@ -955,9 +1371,14 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _covered = 0;
       _uncovered = 0;
       _stagingBuilt = false;
+      _decodedPackage = null;
+      _manualDownloadListSelection = null;
     });
+    // 网络闸门里用户点「取消」→ 中止导入：不写库、不进入结果页，回到选择
+    // 阶段的最后一步（「开始导入」），已选内容 / 已解码的数据都保留着。
+    var cancelled = false;
     try {
-      await _executeImport();
+      cancelled = !(await _executeImport());
     } catch (error) {
       // 正常路径由 _executeImport 逐步降级；这里兜底它自身抛出的意外，
       // 保证结果页一定出现，不会把用户永远卡在「执行中」整屏。
@@ -973,18 +1394,125 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       if (mounted) {
         setState(() {
           _running = false;
-          _completed = true;
+          _completed = !cancelled;
+          if (cancelled) {
+            _returnToFinishStep = true;
+            _errorText = '已取消导入：网络不可用，未开始导入。';
+          }
         });
       }
+    }
+    if (!cancelled) {
+      await _maybeStartMoveAfterImport();
+      // 124 §124.16：venera · 连同下载目录 · 暂存库建成且导入成功 → 进
+      // 「更新信息 + 匹配」进度页（没找到已下载清单夹时先进选夹页）。
+      if (mounted) await _openPostImportFlowIfNeeded();
+    }
+  }
+
+  /// 引导里选了「搬」：导入完成后启动搬迁控制器并进入进度页（89 §15.9 / T7）。
+  ///
+  /// 只在 venera · 连同下载目录 · `_moveChoice == move` 时执行；「不搬」/「以后再说」
+  /// 不启动、不跳页。没有可搬条目时也会进进度页 —— `start()` 会立刻以 0 条结束并
+  /// 显示「没有可搬的条目」，用户不用额外操作。
+  Future<void> _maybeStartMoveAfterImport() async {
+    if (!mounted) return;
+    if (_kind != ImportPackageKind.venera ||
+        _mode != VeneraImportMode.withDownloadDir ||
+        _moveChoice != VeneraImportMoveChoice.move) {
+      return;
+    }
+    final source = _sourceDir?.trim() ?? '';
+    final target = _targetDir?.trim() ?? '';
+    if (source.isEmpty || target.isEmpty) return;
+    final controller = widget.moveController ?? VeneraMoveController.instance;
+    final builder = widget.moveProgressPageBuilder ??
+        (BuildContext context) => VeneraMoveProgressPage(controller: controller);
+    // 先启动（start 开头的 running 状态是同步设置的），页面一打开就显示进度。
+    unawaited(controller.start(stagingRoot: source, targetRoot: target));
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: builder),
+    );
+  }
+
+  /// 导入完成后的「更新信息 + 匹配」收尾（124 §124.16）。
+  ///
+  /// 只对 venera · 连同下载目录 · 暂存库建成 · 导入成功生效；其余（原项目 /
+  /// dataOnly / 暂存库失败 / 导入失败）仍停在原结果页。
+  ///
+  /// 进页前按根读一次已保存的手动选择（与结果页手动选夹写的是同一个 prefs）：
+  /// - outcome == missing 且没选过 → 先出「手选收藏夹」一页（可跳过直接匹配）；
+  /// - 已手动选过（包内夹 / 匹配页设的本地夹）或自动认领到 → 直接进进度页。
+  ///
+  /// 进度页「完成」pop(true) → 连导入页一起关（回设置页）；系统返回 / 返回按钮
+  /// pop(false) → 留在本结果页（仍可看清单 / 手动选夹）。
+  Future<void> _openPostImportFlowIfNeeded() async {
+    if (!mounted) return;
+    if (_kind != ImportPackageKind.venera ||
+        _mode != VeneraImportMode.withDownloadDir ||
+        !_stagingBuilt ||
+        !(_result?.ok ?? false)) {
+      return;
+    }
+    final root = normalizeVeneraMatchRoot(_sourceDir ?? '');
+    if (root.isEmpty) return;
+
+    final package = _decodedPackage;
+    final options = <VeneraDownloadListFolderOption>[
+      if (package != null)
+        for (final folder in package.folders)
+          if (folder.name.trim().isNotEmpty)
+            VeneraDownloadListFolderOption(
+              folderName: folder.name.trim(),
+              entryCount: folder.items.length,
+            ),
+    ];
+    VeneraManualDownloadListSelection? manual;
+    try {
+      manual = await loadVeneraManualDownloadListSelection(rootPath: root);
+    } catch (_) {
+      manual = null;
+    }
+    if (!mounted) return;
+    final outcome = _result?.veneraDownloadListOutcome ??
+        VeneraDownloadListOutcome.skipped;
+    final autoFolder = outcome == VeneraDownloadListOutcome.matched
+        ? (_result?.veneraDownloadList?.folderName.trim() ?? '')
+        : '';
+    final savedFolder = manual?.folderName.trim() ?? '';
+
+    final builder = widget.postImportPageBuilder ??
+        (BuildContext context) => VeneraPostImportPage(
+              rootPath: root,
+              outcome: outcome,
+              folderOptions: options,
+              autoFolderName: autoFolder.isEmpty ? null : autoFolder,
+              initialFolderName: savedFolder.isEmpty ? null : savedFolder,
+              updateRunner: widget.postImportUpdateRunner,
+              matchRunner: widget.postImportMatchRunner,
+              store: widget.postImportStore,
+              precheckProbe: widget.postImportPrecheckProbe,
+              folderPicker: widget.postImportFolderPicker,
+              matchManagementPageBuilder: widget.matchManagementPageBuilder,
+            );
+    final finished = await Navigator.of(context).push<bool>(
+      MaterialPageRoute<bool>(builder: builder),
+    );
+    if (!mounted) return;
+    if (finished == true) {
+      Navigator.of(context).pop();
     }
   }
 
   /// 按类型执行导入。每一步独立降级：单步失败只记 warning，其余步骤照做。
-  Future<void> _executeImport() async {
+  ///
+  /// 返回 false = 用户在「网络不可用」暂停框里点了「取消」→ 中止导入
+  /// （后续步骤一概不做；已选内容与已解码的数据仍保留在页面状态里）。
+  Future<bool> _executeImport() async {
     final packagePath = _packagePath?.trim() ?? '';
     if (packagePath.isEmpty) {
       _runWarnings = const <String>['没有选择数据包，未执行导入'];
-      return;
+      return true;
     }
 
     final kind = _kind ?? ImportPackageKind.originalProject;
@@ -1010,22 +1538,49 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
         final decoder = widget.decodeVenera ?? decodeVeneraPackage;
         final decoded = await decoder(bytes);
         package = decoded;
+        _decodedPackage = decoded;
         warnings.addAll(decoded.warnings);
       } catch (error) {
         warnings.add('读取数据包失败（包内数据仍会尝试导入）：$error');
       }
 
-      // 2. 包内数据（收藏 / 历史 / 图片收藏 / Cookie / 账号）。
+      // 2. 网络可用性闸门（124 §124.14）——必须赶在「导入包内数据…」之前。
+      //
+      // 用户 2026-12-26 真机：断网 / 没开代理时「导入包内数据」之后的
+      // 「匹配已下载作品…」等联网步骤会白跑一堆失败。这里先探一次公开站点
+      // （Pixiv 首页首选，nhentai / e-hentai 备用；拿到任意 HTTP 响应即算
+      // 网络通，含 403 / CF 挑战）；不通就停在暂停框，等用户开代理 / 网络后
+      // 点「继续」重探；点「取消」则中止导入（不进入「导入包内数据…」及之后
+      // 的步骤）。
+      //
+      // ⚠️ 只有「连同下载目录」（withDownloadDir）才需要：它导入后还要建暂存
+      // 库、匹配已下载作品、准备匹配列表等联网步骤；「仅导入数据」（dataOnly）
+      // 只写包内数据、不联网，直接走原流程、不弹任何网络提示。
+      final needsNetworkCheck =
+          (_mode ?? VeneraImportMode.dataOnly) ==
+              VeneraImportMode.withDownloadDir;
+      if (needsNetworkCheck) {
+        _setStage('检查网络可用性…');
+        final networkReady = await _waitForNetworkAvailable();
+        if (!networkReady) {
+          return false;
+        }
+      }
+
+      // 3. 包内数据（收藏 / 历史 / 图片收藏 / Cookie / 账号）。
       _setStage('导入包内数据…');
       try {
-        final importer =
-            widget.importVeneraPackage ?? UserDataTransfer.importVenera;
-        result = await importer(packagePath);
+        final importer = widget.importVeneraPackage ?? _importVeneraPackage;
+        result = await importer(
+          packagePath,
+          guideSaidHasDownloadList: _guideSaidHasDownloadList ?? false,
+          modeProcessesDownloads: _mode == VeneraImportMode.withDownloadDir,
+        );
       } catch (error) {
         warnings.add('导入包内数据失败：$error');
       }
 
-      // 3. 连同下载目录。
+      // 4. 连同下载目录。
       if ((_mode ?? VeneraImportMode.dataOnly) ==
           VeneraImportMode.withDownloadDir) {
         warnings.addAll(await _importDownloadDirectory(package: package));
@@ -1038,11 +1593,12 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _notifyImportApplied(kind);
     }
 
-    if (!mounted) return;
+    if (!mounted) return true;
     setState(() {
       _result = result;
       _runWarnings = List<String>.unmodifiable(warnings);
     });
+    return true;
   }
 
   /// 生产实现的「读包字节」。
@@ -1062,6 +1618,16 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     final warnings = <String>[];
     final sourceDir = _sourceDir?.trim() ?? '';
     final targetDir = _targetDir?.trim() ?? '';
+
+    // 89 §15 T4：`.nomedia` 护栏——venera 下载根 + 本应用下载目录，初次选定后
+    // 检查一次（已有不动；目录存在但写不进才记 warning，不阻断导入）。
+    for (final dir in <String>[sourceDir, targetDir]) {
+      if (dir.isEmpty) continue;
+      if (!Directory(dir).existsSync()) continue;
+      if (!ensureNoMediaInRootSync(dir)) {
+        warnings.add('未能写入 .nomedia（目录不可写？）：$dir');
+      }
+    }
 
     if (sourceDir.isEmpty) {
       warnings.add('没有选择 venera 下载目录，已跳过暂存库构建');
@@ -1112,6 +1678,17 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
         } catch (error) {
           warnings.add('记录暂存位置失败：$error');
         }
+
+        // 89 §14.3.5-1 / T6.3：staging 成功后把覆盖基线同步进匹配队列。
+        // 失败只记 warning（不阻断导入；之后打开匹配页会 warm-up 重试）。
+        _setStage('准备匹配列表…');
+        try {
+          final sync =
+              widget.syncMatchAfterStaging ?? _syncVeneraMatchAfterStaging;
+          await sync(rootPath: sourceDir, coverageIndex: coverageIndex);
+        } catch (error) {
+          warnings.add('准备匹配列表失败（可稍后在「venera 导入管理」里刷新重试）：$error');
+        }
       }
     }
 
@@ -1147,6 +1724,79 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       _done = 0;
       _total = 0;
     });
+  }
+
+  /// 导入前的网络可用性闸门（124 §124.14）：探针不通就停在暂停框，等用户
+  /// 打开代理 / 网络后点「继续」重探；点「取消」返回 false → 中止导入。
+  ///
+  /// 探针循环由 [runNetworkReachabilityGate] 统一负责；widget 测试注入
+  /// [ImportGuidePage.networkReachabilityProbe]（FakeAsync 里不能走真实 HTTP）。
+  Future<bool> _waitForNetworkAvailable() {
+    final probe =
+        widget.networkReachabilityProbe ?? defaultNetworkReachabilityProbe;
+    return runNetworkReachabilityGate(
+      probe: probe,
+      onUnavailable: _showNetworkUnavailableDialog,
+    );
+  }
+
+  /// 「网络不可用」暂停框：点「继续」→ true（重新探针）；点「取消」/ 返回键
+  /// → false（中止导入）。不随点外面关闭，避免误触把导入当成取消了。
+  Future<bool> _showNetworkUnavailableDialog() async {
+    if (!mounted) return false;
+    final retry = await showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      builder: (dialogContext) {
+        final theme = Theme.of(dialogContext);
+        return AlertDialog(
+          key: const ValueKey('import-guide-network-unavailable-dialog'),
+          icon: Icon(Icons.wifi_off_rounded, color: theme.colorScheme.error),
+          title: Text('网络不可用'.tl),
+          content: SingleChildScrollView(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: <Widget>[
+                Text(
+                  '导入已暂停：当前访问不了 Pixiv / Nhentai / E-Hentai 等站点，'
+                  '看起来是网络断了或代理还没打开。',
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '请打开代理或检查网络后点「继续」重试；'
+                  '网络恢复前不会进入「导入包内数据…」及之后的步骤。',
+                  style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+                ),
+                const SizedBox(height: 8),
+                Text(
+                  '点「取消」将中止本次导入；已选的数据包和选项都会保留，'
+                  '之后可以重新点「开始导入」。',
+                  style: theme.textTheme.bodySmall?.copyWith(
+                    color: theme.colorScheme.onSurfaceVariant,
+                    height: 1.5,
+                  ),
+                ),
+              ],
+            ),
+          ),
+          actions: <Widget>[
+            TextButton(
+              key: const ValueKey('import-guide-network-cancel'),
+              onPressed: () => Navigator.of(dialogContext).pop(false),
+              child: Text('取消'.tl),
+            ),
+            FilledButton(
+              key: const ValueKey('import-guide-network-continue'),
+              onPressed: () => Navigator.of(dialogContext).pop(true),
+              child: Text('继续'.tl),
+            ),
+          ],
+        );
+      },
+    );
+    return retry == true;
   }
 
   /// 导入成功后的应用级刷新（与既有「导入用户数据」对话框同一套收尾语义）。
@@ -1245,6 +1895,229 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     );
   }
 
+  /// 结果页「看看匹配进度」→ 匹配队列管理页（同一套外壳与入口）。
+  ///
+  /// 返回后按 prefs 刷新「手动选择的已下载清单」展示：匹配页里可能更换 / 清除了
+  /// 选择（本页选的包内夹也可能被换成匹配页选的本地夹），展示不应停在旧值。
+  Future<void> _openMatchProgress(BuildContext context) async {
+    final builder = widget.matchManagementPageBuilder ??
+        (BuildContext context) => const VeneraImportManagementPage();
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute<void>(builder: builder),
+    );
+    if (!mounted) return;
+    final root = normalizeVeneraMatchRoot(_sourceDir ?? '');
+    if (root.isEmpty) return;
+    final latest = await loadVeneraManualDownloadListSelection(rootPath: root);
+    if (!mounted) return;
+    final current = _manualDownloadListSelection;
+    if (latest?.folderName == current?.folderName &&
+        latest?.entryCount == current?.entryCount &&
+        latest?.source == current?.source &&
+        latest?.rootPath == current?.rootPath) {
+      return;
+    }
+    setState(() => _manualDownloadListSelection = latest);
+  }
+
+  /// 结果页 missing 时的手动选夹：候选来自导入包内收藏夹（`package.folders`）。
+  ///
+  /// 选定 = 把这个夹当「已下载清单」：显示「手动选择的已下载清单：<夹名>（N 条）」，
+  /// 并写 SharedPreferences（按暂存根隔离；随后打开的匹配页会读到并展示）。
+  ///
+  /// 这里**只展示 + 保存，不动匹配 / 线索**：导入期 `buildVeneraCoverageIndex`
+  /// 已把包内所有收藏夹条目写进覆盖索引，包内选夹不影响线索是否成立（89 §14.14）。
+  /// 没有暂存根（没有可绑定的选择）时拒绝保存并提示先完成导入。
+  ///
+  /// 当前选择若是匹配页设的本地夹（`source=local`）：入口已隐藏，这里再兜底
+  /// 拒绝——若从这里改选包内夹，只会覆盖 prefs、不动匹配页的线索与快照。
+  Future<void> _chooseManualDownloadListFolder() async {
+    final current = _manualDownloadListSelection;
+    if (current != null &&
+        current.source != veneraManualDownloadListSourcePackage) {
+      _showHint('这个选择是在匹配页设置的；要更换或清除，请回匹配页操作。');
+      return;
+    }
+    final rootPath = normalizeVeneraMatchRoot(_sourceDir ?? '');
+    if (rootPath.isEmpty) {
+      _showHint('还没有导入记录，先完成一次导入再手动选择收藏夹');
+      return;
+    }
+    final package = _decodedPackage;
+    final options = <VeneraDownloadListFolderOption>[
+      if (package != null)
+        for (final folder in package.folders)
+          if (folder.name.trim().isNotEmpty)
+            VeneraDownloadListFolderOption(
+              folderName: folder.name.trim(),
+              entryCount: folder.items.length,
+            ),
+    ];
+    final picked = await showVeneraDownloadListFolderPicker(
+      context,
+      options: options,
+      currentFolderName: _manualDownloadListSelection?.folderName,
+      description: '从导入包的收藏夹里选一个，把它当作「已下载清单」。',
+    );
+    if (picked == null || !mounted) return;
+    // 选夹期间页面状态可能变过：重新校验根，不存空根。
+    final latestRoot = normalizeVeneraMatchRoot(_sourceDir ?? '');
+    if (latestRoot != rootPath) {
+      _showHint('导入位置已变化，请重新选择收藏夹');
+      return;
+    }
+    final selection = VeneraManualDownloadListSelection(
+      rootPath: rootPath,
+      folderName: picked.folderName,
+      entryCount: picked.entryCount,
+      source: veneraManualDownloadListSourcePackage,
+    );
+    setState(() => _manualDownloadListSelection = selection);
+    try {
+      await saveVeneraManualDownloadListSelection(selection);
+    } catch (error) {
+      if (!mounted) return;
+      _showHint('记录手动选择失败：$error');
+    }
+  }
+
+  /// 清除引导结果页的手动选夹（89 §14.14）。
+  ///
+  /// 本页选的是包内夹（`source=package`），从不动线索，所以只需删 prefs + 清展示。
+  /// 若 prefs 已被匹配页改成别的选择（如本地夹），不删它，改为按 prefs 刷新展示
+  /// ——本地夹选择对应的线索回滚由匹配页的「清除」负责（那里才有同步与备份）。
+  Future<void> _clearManualDownloadListSelection() async {
+    final selection = _manualDownloadListSelection;
+    // 引导页只管理自己选的包内夹；本地夹选择的线索回滚在匹配页做。
+    if (selection == null ||
+        selection.source != veneraManualDownloadListSourcePackage) {
+      return;
+    }
+    final root = normalizeVeneraMatchRoot(_sourceDir ?? '');
+    bool removed;
+    try {
+      removed = await clearVeneraManualDownloadListSelection(
+        rootPath: root,
+        folderName: selection.folderName,
+        source: selection.source,
+      );
+    } catch (error) {
+      if (mounted) _showHint('清除手动选择失败：$error');
+      return;
+    }
+    if (!mounted) return;
+    if (removed) {
+      setState(() => _manualDownloadListSelection = null);
+      _showHint('已清除手动选择');
+      return;
+    }
+    final latest = root.isEmpty
+        ? null
+        : await loadVeneraManualDownloadListSelection(rootPath: root);
+    if (!mounted) return;
+    setState(() => _manualDownloadListSelection = latest);
+  }
+
+  /// 结果页「已下载清单」面板（89 §14.14）。
+  ///
+  /// - matched → 「已认领已下载清单 N 条（收藏夹「<名>」）」；
+  /// - missing → 89 §3.1 提示 +「手动选择收藏夹」入口（包内夹可选）；
+  /// - skipped / notApplicable → 返回 null（不显示）。
+  Widget? _buildDownloadListPanel(
+    BuildContext context,
+    VeneraDownloadListOutcome outcome,
+  ) {
+    final theme = Theme.of(context);
+    final manual = _manualDownloadListSelection;
+    // 匹配页设的本地夹选择：线索 / 快照都在匹配页那边，这里只展示+指路，
+    // 不再给「手动选择收藏夹」入口（否则改选包内夹会覆盖 prefs 却不动线索，
+    // 引导页的「清除」又只删 prefs → 线索残留、快照成孤儿；89 §14.14）。
+    final lockedInMatchPage =
+        manual != null && manual.source != veneraManualDownloadListSourcePackage;
+    final children = <Widget>[];
+    if (outcome == VeneraDownloadListOutcome.matched) {
+      final folderName = _result?.veneraDownloadList?.folderName.trim() ?? '';
+      final entryCount = _result?.veneraDownloadListEntryCount ?? 0;
+      children.add(
+        Text(
+          folderName.isEmpty
+              ? '已认领已下载清单 $entryCount 条'
+              : '已认领已下载清单 $entryCount 条（收藏夹「$folderName」）',
+          key: const ValueKey('import-guide-download-list-matched'),
+          style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+        ),
+      );
+    } else if (outcome == VeneraDownloadListOutcome.missing) {
+      children.add(
+        Text(
+          '没找到 $veneraDownloadListFolderName 这个收藏夹，名字对不对？'
+          '还是没把已下载加进去？',
+          key: const ValueKey('import-guide-download-list-missing'),
+          style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+        ),
+      );
+      children.add(const SizedBox(height: 8));
+      if (!lockedInMatchPage) {
+        children.add(
+          Align(
+            alignment: Alignment.centerLeft,
+            child: OutlinedButton.icon(
+              key: const ValueKey('import-guide-download-list-manual'),
+              onPressed: _chooseManualDownloadListFolder,
+              icon: const Icon(Icons.folder_special_outlined, size: 18),
+              label: Text('手动选择收藏夹'.tl),
+            ),
+          ),
+        );
+      }
+    } else {
+      return null;
+    }
+    if (manual != null) {
+      children.add(const SizedBox(height: 8));
+      children.add(
+        Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: <Widget>[
+            Expanded(
+              child: Text(
+                '手动选择的已下载清单：${manual.folderName}'
+                '（${manual.entryCount} 条）',
+                key: const ValueKey(
+                  'import-guide-download-list-manual-selected',
+                ),
+                style: theme.textTheme.bodyMedium?.copyWith(height: 1.5),
+              ),
+            ),
+            if (manual.source == veneraManualDownloadListSourcePackage)
+              TextButton(
+                key: const ValueKey('import-guide-download-list-manual-clear'),
+                onPressed: _clearManualDownloadListSelection,
+                child: Text('清除'.tl),
+              ),
+          ],
+        ),
+      );
+      if (manual.source != veneraManualDownloadListSourcePackage) {
+        children.add(
+          Text(
+            '这个选择是在匹配页设置的；要更换或清除，请回匹配页操作。',
+            key: const ValueKey('import-guide-download-list-manual-elsewhere'),
+            style: theme.textTheme.bodySmall?.copyWith(
+              color: theme.colorScheme.onSurfaceVariant,
+            ),
+          ),
+        );
+      }
+    }
+    return _panel(
+      context,
+      icon: Icons.playlist_add_check_circle_outlined,
+      title: '已下载清单',
+      children: children,
+    );
+  }
+
   Widget _buildResultPage(BuildContext context) {
     final theme = Theme.of(context);
     final result = _result;
@@ -1253,6 +2126,7 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
     final message = rawMessage.isNotEmpty
         ? rawMessage
         : (ok ? '导入已完成' : '导入没有完成');
+    final title = (ok ? '导入完成' : '导入失败').tl;
 
     // result.warnings 与执行期自己记的 warning 合并去重：两处可能重复同一条
     //（例如导入器已经回报「分组元数据缺失」）。
@@ -1263,6 +2137,11 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       warnings.add(trimmed);
     }
     final details = result?.details ?? const <String>[];
+    final downloadListOutcome = result?.veneraDownloadListOutcome ??
+        VeneraDownloadListOutcome.skipped;
+    final downloadListPanel = _kind == ImportPackageKind.venera
+        ? _buildDownloadListPanel(context, downloadListOutcome)
+        : null;
 
     return Scaffold(
       backgroundColor: theme.colorScheme.surfaceContainerLow,
@@ -1286,36 +2165,66 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: <Widget>[
+                            // 124 §124.16：✓ 图标从「居中单独占一行」挪到标题左侧同行 —
+                            // 降低结果页头部高度；标题仍居中。
                             Center(
-                              child: Icon(
-                                ok
-                                    ? Icons.check_circle_outline
-                                    : Icons.error_outline,
-                                size: 48,
-                                color: ok
-                                    ? theme.colorScheme.primary
-                                    : theme.colorScheme.error,
+                              child: Row(
+                                key: const ValueKey(
+                                  'import-guide-result-header',
+                                ),
+                                mainAxisSize: MainAxisSize.min,
+                                children: <Widget>[
+                                  Icon(
+                                    ok
+                                        ? Icons.check_circle_outline
+                                        : Icons.error_outline,
+                                    key: const ValueKey(
+                                      'import-guide-result-icon',
+                                    ),
+                                    size: 40,
+                                    color: ok
+                                        ? theme.colorScheme.primary
+                                        : theme.colorScheme.error,
+                                  ),
+                                  const SizedBox(width: 10),
+                                  Flexible(
+                                    child: Text(
+                                      title,
+                                      key: const ValueKey(
+                                        'import-guide-result-title',
+                                      ),
+                                      style: theme.textTheme.headlineSmall
+                                          ?.copyWith(
+                                        fontWeight: FontWeight.w600,
+                                      ),
+                                    ),
+                                  ),
+                                ],
                               ),
                             ),
-                            const SizedBox(height: 12),
-                            Center(
-                              child: Text(
-                                (ok ? '导入完成' : '导入失败').tl,
-                                style: theme.textTheme.headlineSmall?.copyWith(
-                                  fontWeight: FontWeight.w600,
+                            // 与标题完全相同的 message（venera 导入成功时就是
+                            // 「导入完成」）不再单独占一行，避免重复副标题；有额外
+                            // 信息的 message（原项目「导入完成（N 项）」/ 失败原因）
+                            // 照旧显示（124 §124.16）。
+                            if (message.tl != title) ...<Widget>[
+                              const SizedBox(height: 8),
+                              Center(
+                                child: Text(
+                                  message.tl,
+                                  key: const ValueKey(
+                                    'import-guide-result-message',
+                                  ),
+                                  textAlign: TextAlign.center,
+                                  style: theme.textTheme.bodyLarge?.copyWith(
+                                    color: theme.colorScheme.onSurfaceVariant,
+                                  ),
                                 ),
                               ),
-                            ),
-                            const SizedBox(height: 8),
-                            Center(
-                              child: Text(
-                                message.tl,
-                                textAlign: TextAlign.center,
-                                style: theme.textTheme.bodyLarge?.copyWith(
-                                  color: theme.colorScheme.onSurfaceVariant,
-                                ),
-                              ),
-                            ),
+                            ],
+                            if (downloadListPanel != null) ...<Widget>[
+                              const SizedBox(height: 16),
+                              downloadListPanel,
+                            ],
                             if (_stagingBuilt) ...<Widget>[
                               const SizedBox(height: 16),
                               _panel(
@@ -1347,6 +2256,22 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
                                     ),
                                   ),
                                   const SizedBox(height: 6),
+                                  Align(
+                                    alignment: Alignment.centerLeft,
+                                    child: OutlinedButton.icon(
+                                      key: const ValueKey(
+                                        'import-guide-result-match',
+                                      ),
+                                      onPressed: () =>
+                                          _openMatchProgress(context),
+                                      icon: const Icon(
+                                        Icons.tune_rounded,
+                                        size: 18,
+                                      ),
+                                      label: Text('看看匹配进度'.tl),
+                                    ),
+                                  ),
+                                  const SizedBox(height: 4),
                                 ],
                               ),
                             ],
@@ -1636,4 +2561,31 @@ class _ImportGuidePageState extends State<ImportGuidePage> {
       ),
     );
   }
+}
+
+/// 默认的「staging 后同步匹配队列」实现：走生产单例库与真实写回器。
+///
+/// 失败向上抛，由调用方（`_importDownloadDirectory`）记 warning 并继续。
+Future<void> _syncVeneraMatchAfterStaging({
+  required String rootPath,
+  required Map<String, VeneraCoveredItem> coverageIndex,
+}) async {
+  await VeneraMatchSyncer().syncFromStaging(
+    rootPath: rootPath,
+    coverageIndex: coverageIndex,
+  );
+}
+
+/// 生产默认的 `.venera` 包内数据导入（补上 [VeneraPackageImporter] 要求的两个
+/// 必填命名参数，直接走 [UserDataTransfer.importVenera]）。
+Future<UserDataTransferResult> _importVeneraPackage(
+  String packagePath, {
+  required bool guideSaidHasDownloadList,
+  required bool modeProcessesDownloads,
+}) {
+  return UserDataTransfer.importVenera(
+    packagePath,
+    guideSaidHasDownloadList: guideSaidHasDownloadList,
+    modeProcessesDownloads: modeProcessesDownloads,
+  );
 }

@@ -194,6 +194,10 @@ class JsSources {
     _dataCache.clear();
     _lastInitFailures.clear();
     _sourceTextCache.clear();
+    // 上层（`ComicSource`）挂过来的「索引变化」回调也是进程级 static 状态：
+    // 用例之间不清理，上一个用例挂的 `refreshJsSourceRegistrations` 会在本用例的
+    // install / remove 里被误触发，污染对来源注册表的断言。
+    onIndexChanged = null;
   }
 
   /// 仅测试用：把源文本塞进自愈缓存，模拟「装载时预读过了 `.js`」。

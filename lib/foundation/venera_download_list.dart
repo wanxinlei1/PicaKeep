@@ -4,6 +4,10 @@
 // 匹配、不碰下载目录。匹配阶段（89 号计划 T6/T7）拿到 [VeneraDownloadListClaim]
 // 自己决定怎么用。
 //
+// 「手动选择收藏夹」的轻量数据、SharedPreferences 存取与线索索引（89 §14.14）
+// 已拆到 `venera_manual_download_list.dart`：本文件只保留认领语义，不依赖
+// prefs / 匹配库 / 收藏夹线索。
+//
 // 为什么需要这条通道，见下方 [veneraDownloadListFolderName] 的注释。
 import 'package:picakeep/foundation/user_data_transfer_venera.dart';
 

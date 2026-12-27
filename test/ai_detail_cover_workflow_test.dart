@@ -26,6 +26,7 @@ import 'package:picakeep/foundation/comic_source_settings.dart';
 import 'package:picakeep/foundation/log_file_service.dart';
 import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
+import 'package:picakeep/foundation/online_detail_info.dart';
 
 import 'support/cover_lifecycle_fixture.dart';
 import 'package:picakeep/network/picacg_network/picacg_network.dart';
@@ -226,6 +227,9 @@ void main() {
     LogManager.recordingEnabled = savedRecording;
   });
   setUp(() {
+    // get_comic_detail 已接入统一详情缓存（123）：每用例清空完整/partial 缓存与
+    // 单飞表，避免上一用例 include_cover 写下的完整缓存让下一用例少发请求。
+    clearOnlineDetailInfoCache();
     root.createSync(recursive: true);
     HttpOverrides.global = _Offline();
     ComicSource.sources

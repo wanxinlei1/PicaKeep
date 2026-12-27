@@ -157,6 +157,11 @@ class ComicSource {
       // JS 源装载失败不能拖垮整个源列表（老用户必须照常启动）。
       Log.error('JS源', '装载失败：$error\n$stack');
     }
+    // 把「JS 源索引变化」通知接到上面的刷新上：导入链路只认识 JsSources，
+    // 装完 / 卸完发一次通知，来源列表就能立刻同步，不必等用户重启应用。
+    // ⚠️ 必须在 refreshJsSourceRegistrations() 之前挂好，否则本次启动之后的
+    // 首次导入仍然空转（这正是真机「导完源不重启不生效」的根因）。
+    bindJsSourceIndexCallback();
     // 注册已安装的 JS 源（详情页由 JsComicPage 承接）。
     refreshJsSourceRegistrations();
   }
@@ -666,6 +671,28 @@ class ComicSource {
       data.remove('token');
       data['unverifiedCookies'] = true;
     }
+  }
+
+  /// 把「JS 源索引变化」通知接到本类的注册表刷新上。
+  ///
+  /// ## 为什么必须有这根接线
+  ///
+  /// `JsSources.install()` / `JsSources.remove()` 在索引提交之后会调用
+  /// [JsSources.onIndexChanged]，但那个 static 回调过去**从来没有人赋值**，
+  /// 永远是 null → 导入链路（`foundation` 层的 `VeneraImportService`）装上的 JS 源
+  /// 要等用户重启应用才出现在来源列表里。真机表现为「刚导完一批源，匹配全部提示
+  /// 来源未启用 / 不可用」，而重启一次（走 [init] → [_loadCustomSources]）就正常——
+  /// 差别只在于重启这次会把回调挂上、并在装载末尾同步刷新一次。
+  ///
+  /// 导入链路只认识 `JsSources`，不认识本类（反向 import 会成环），所以只能由
+  /// 本类在装载时把 [refreshJsSourceRegistrations] 挂过去。
+  ///
+  /// ## 幂等与生命周期
+  ///
+  /// 只是把一个 static 函数指针指向本类的静态方法：重复赋值无副作用，[init]
+  /// 被多次调用也安全。回调同步执行且只读内存索引，不会建引擎。
+  static void bindJsSourceIndexCallback() {
+    JsSources.onIndexChanged = refreshJsSourceRegistrations;
   }
 
   /// 重新注册全部 JS 源（装/卸源后调用，免重启）；已存在 key 跳过、不重建运行时。

@@ -17,6 +17,8 @@ import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/comic_source_type_registry.dart';
 // JS 源 key 前缀（`custom_js_`）的唯一定义处：拼下载 id 候选时必须先剥掉它。
 import 'package:picakeep/comic_source/js_source/lookup.dart';
+import 'package:picakeep/comic_source/js_source/storage_handlers.dart';
+import 'package:picakeep/foundation/js_comic_identity.dart';
 import 'package:sqlite3/sqlite3.dart';
 
 part 'local_favorites_folders.dart';
@@ -124,6 +126,152 @@ String _normalizeJsFavoriteTarget(String target) {
   return trimmed.substring(second + 1).trim();
 }
 
+/// 收藏条目 ↔「匹配写回后的 venera 下载行」之间的关联键（89 §14.17）。
+///
+/// **不是真实下载 id**：venera 导入暂存行的主键是 `venera_<sha1前16>`
+/// （`venera_import_staging.dart:199-201`），匹配写回只改行 json 的
+/// `sourceKey` / `comicId`，`id` 列永远不变。因此收藏侧按 target+type 拼出的
+/// `nhentai123` 等真实下载 id 形态**永远命中不了** venera 行。
+///
+/// 两侧用同一个函数生成这个「写回身份键」，作为额外的别名/候选把二者接上：
+/// - 本地库扫描写回行时把该键挂进 `LocalLibraryComicItem.aliases`
+///   （`local_library_scan.dart`），`findCachedByCandidates` 就能从候选里查到它；
+/// - 收藏侧在 [FavoriteItem.candidateDownloadIds] 末尾追加该键。
+///
+/// 键按「归一化源 key + 作品 id」精确匹配，不会把别的源/别的作品认成已下载。
+/// 源 key 归一化后的大小写保留原样（两侧同源，字符串必然一致）。
+String favoriteDownloadWritebackKey(String sourceKey, String comicId) {
+  // 先剥 `custom_js_` 再剥 `custom_`：`ComicSourceTypeRegistry.normalizeSourceKey`
+  // 只剥一次（`custom_js_x` → `js_x`），这里需要连带剥干净才能让「JS 源下载」
+  // 与「venera 写回（custom_x）」两种 sourceKey 落成同一个裸 key。
+  var key = sourceKey.trim();
+  if (key.startsWith(jsSourceKeyPrefix)) {
+    key = key.substring(jsSourceKeyPrefix.length);
+  } else if (key.startsWith('custom_')) {
+    key = key.substring('custom_'.length);
+  }
+  key = ComicSourceTypeRegistry.normalizeSourceKey(key).trim();
+  final id = comicId.trim();
+  if (key.isEmpty || id.isEmpty) return '';
+  return 'pk-fav-wb::$key::$id';
+}
+
+/// 收藏条目 (target, type) → 写回行 (sourceKey, comicId)；推导不出可靠值返回 null。
+///
+/// 「宁缺勿错」：只在**能确定与写回 json 同形**时返回，否则不生成写回键——
+/// 宁可徽标不显示，也不能把另一个作品/另一个源认成已下载。
+/// - `sourceKey`：内置源取固定表（`builtinSourceKeyOf`），JS 源取
+///   `sourceKeyOf` / 裸 hash 形态反查；
+/// - `comicId`：先剥 JS 包装（`js:custom_js_<key>:<id>`）；内置源的下载 json
+///   `comicId` 是站点作品 id，故收藏 target 上的 `nhentai` / `jm` / `pixiv` /
+///   `komiic` / `hitomi` / `Ht` 前缀要剥掉；
+/// - EH 的写回 `comicId` 是完整画廊链接（`venera_match_writer.dart:365-388`
+///   的 M3 特例），收藏 target 若只存 gid-token 则推导不出同一串 → 返回 null。
+(String, String)? _favoriteWritebackTarget(String target, int type) {
+  final trimmed = target.trim();
+  if (trimmed.isEmpty) return null;
+  // 声明式引用与本地引用没有「下载记录 sourceKey+comicId」口径，不生成。
+  if (trimmed.startsWith('declarative://') ||
+      trimmed.startsWith('local_work::') ||
+      trimmed.startsWith('local_download::') ||
+      trimmed.startsWith('local_album::') ||
+      trimmed.startsWith('local_archive::')) {
+    return null;
+  }
+  final sourceKey =
+      ComicSourceTypeRegistry.builtinSourceKeyOf(SourceTypeDomain.favorite, type) ??
+          ComicSourceTypeRegistry.sourceKeyOf(SourceTypeDomain.favorite, type) ??
+          ComicSourceTypeRegistry.jsPrefixedSourceKeyForBareHash(type);
+  if (sourceKey == null) return null;
+  // 写回口径（`veneraDownloadSourceKeyForDetailSource`）对内置源一律小写：
+  // 旧 hash 形态（`'Komiic'.hashCode`）经历史别名表回的是 `'Komiic'`，
+  // 与写回行的 `'komiic'` 大小写不同 → 键对不上（89 §14.17 验证）。
+  // JS 源 key 大小写敏感（同名 `custom_js_Komiic` 与内置 Komiic 不能混），保留原样。
+  final rawKey =
+      ComicSourceTypeRegistry.normalizeSourceKey(sourceKey).trim();
+  final normalizedKey =
+      ComicSourceTypeRegistry.isBuiltinOrLegacyFavoriteType(type)
+          ? rawKey.toLowerCase()
+          : rawKey;
+  if (normalizedKey.isEmpty) return null;
+
+  var comicId = JsComicIdentity.comicIdOfTarget(trimmed);
+  if (comicId.isEmpty) return null;
+  final lowerKey = normalizedKey.toLowerCase();
+  const knownPrefixes = <String, String>{
+    'nhentai': 'nhentai',
+    'jm': 'jm',
+    'pixiv': 'pixiv',
+    'komiic': 'komiic',
+    'hitomi': 'hitomi',
+  };
+  final prefix = knownPrefixes[lowerKey];
+  if (prefix != null && comicId.toLowerCase().startsWith(prefix)) {
+    comicId = comicId.substring(prefix.length).replaceFirst(RegExp(r'^[-_]+'), '');
+  } else if (lowerKey == 'htmanga' &&
+      (comicId.startsWith('Ht') || comicId.startsWith('ht'))) {
+    comicId = comicId.substring(2);
+  }
+  comicId = comicId.trim();
+  if (comicId.isEmpty) return null;
+  // EH 写回的是完整链接；收藏 target 若只剩 gid-token（无 scheme），无法对齐。
+  if (lowerKey == 'ehentai') {
+    final uri = Uri.tryParse(comicId);
+    if (uri == null || uri.scheme.isEmpty || uri.host.isEmpty) return null;
+  }
+  return (normalizedKey, comicId);
+}
+
+/// JS 收藏的精确下载 id（`js_<sha256>`）候选。
+///
+/// 两种 target 形态：应用内详情页收藏 = `js:custom_js_<key>:<id>`；
+/// 已下载页加收藏 / venera 导入 = 裸 id + `custom_js_<key>`（或 `custom_<key>`）
+/// 的 type 哈希。只追加，不改顺序：`toDownloadId()` 取 first，必须保持旧值。
+void _addJsFavoriteDownloadIds(Set<String> candidates, String target, int type) {
+  // 内置源 type（含旧 hash 形态）沿用原有候选，不补 JS 哈希：内置 Komiic（8）
+  // 与同名 JS 源（jsKey='Komiic'）撞名时，sourceKeyOf(...,8) 经历史别名表返回
+  // 'Komiic'、equivalentTypesOf 也会把 custom_js_Komiic 哈希算进同源集合；不挡会
+  // 让内置 Komiic 收藏认领 JS 源下载记录（串源）；'Komiic'.hashCode 等同理。
+  if (ComicSourceTypeRegistry.isBuiltinOrLegacyFavoriteType(type)) {
+    return;
+  }
+  final trimmed = target.trim();
+  if (trimmed.isEmpty) return;
+  // ⓪ 本地收藏写入经 storageTypeOf 把已装 JS 源的 type 归一成裸 jsKey 哈希
+  // （真实落库形态，如 'jstest'.hashCode）；sourceKeyOf 认不出这一形态。
+  final barePrefixed =
+      ComicSourceTypeRegistry.jsPrefixedSourceKeyForBareHash(type);
+  if (barePrefixed != null) {
+    if (jsSourceRecordFor(barePrefixed) != null) {
+      final identity = JsComicIdentity.parseTarget(trimmed);
+      if (identity == null || identity.sourceKey == barePrefixed) {
+        _addCandidate(candidates,
+            JsComicIdentity(barePrefixed, _normalizeJsFavoriteTarget(trimmed))
+                .downloadId);
+      }
+    }
+    return;
+  }
+  final identity = JsComicIdentity.parseTarget(trimmed);
+  if (identity != null) {
+    final sameSource = identity.sourceKey.hashCode == type ||
+        ComicSourceTypeRegistry.equivalentTypesOf(
+                SourceTypeDomain.favorite, type)
+            .contains(identity.sourceKey.hashCode);
+    if (sameSource) _addCandidate(candidates, identity.downloadId);
+    return;
+  }
+  final key = ComicSourceTypeRegistry.sourceKeyOf(
+      SourceTypeDomain.favorite, type);
+  if (key == null) return;
+  final jsKey = jsKeyOfSourceKey(key) ?? key;
+  if (jsKey.isEmpty) return;
+  final prefixed = jsSourceKeyOf(jsKey);
+  if (jsSourceRecordFor(prefixed) == null) return; // 未装/未载入：不猜
+  _addCandidate(candidates,
+      JsComicIdentity(prefixed, _normalizeJsFavoriteTarget(trimmed)).downloadId);
+}
+
 List<String> _buildFavoriteDownloadIdCandidates(String target, int type) {
   final candidates = <String>{};
   final declared = parseDeclarativeReference(target);
@@ -133,6 +281,8 @@ List<String> _buildFavoriteDownloadIdCandidates(String target, int type) {
   }
   _addCandidate(candidates, _normalizeJsFavoriteTarget(target));
   _addCandidate(candidates, target);
+  // JS 精确下载 id 候选只追加（不早于上面两次 _addCandidate，first 不变）。
+  _addJsFavoriteDownloadIds(candidates, target, type);
 
   // Komiic 的运行期常量是 8，但本应用写入的收藏落库 type 是 `'Komiic'.hashCode`
   // （`fromRow` 不归一，两者按 key 比较不相等），所以这里用来源等价判定而不是
@@ -149,7 +299,11 @@ List<String> _buildFavoriteDownloadIdCandidates(String target, int type) {
       // 历史/自定义键前缀形态也保留，避免只改了新形态而漏掉旧记录。
       _addCustomFavoriteCandidates(candidates, id, 'Komiic');
     }
-    return candidates.toList();  }
+    // Komiic 也走写回键（89 §14.17）：上面提前 return 曾跳过尾部追加，
+    // 导致 venera 匹配写回的 Komiic 行永远不亮「已下载」。
+    _addFavoriteWritebackCandidate(candidates, target, type);
+    return candidates.toList();
+  }
 
   switch (type) {
     case 1:
@@ -198,7 +352,24 @@ List<String> _buildFavoriteDownloadIdCandidates(String target, int type) {
       break;
   }
 
+  // venera 匹配写回后的下载行关联键（89 §14.17）：行 id 是 `venera_<sha1>`，
+  // 上面对真实下载 id 形态的候选都命中不了，靠这个键与本地库侧对齐。
+  // 放最后追加，不影响 `toDownloadId()` 取 first 的既有语义。
+  _addFavoriteWritebackCandidate(candidates, target, type);
+
   return candidates.toList();
+}
+
+/// 追加「venera 匹配写回」关联键；推不出可靠值不追加（宁缺勿错，89 §14.17）。
+void _addFavoriteWritebackCandidate(
+  Set<String> candidates,
+  String target,
+  int type,
+) {
+  final writeback = _favoriteWritebackTarget(target, type);
+  if (writeback == null) return;
+  _addCandidate(
+      candidates, favoriteDownloadWritebackKey(writeback.$1, writeback.$2));
 }
 
 final class FavoriteType {
@@ -368,13 +539,47 @@ class FavoriteItem {
     return value.startsWith(prefix) ? value.substring(prefix.length) : value;
   }
 
+  /// 下载条目的「行身份」（sourceKey / comicId / installationId）。
+  ///
+  /// `CustomDownloadedItem` 直接有这些字段；托管下载的 [LocalLibraryComicItem]
+  /// 是包装层——`toJson()` 不含它们，只在 `sourceRowJson`（download.db 的原始
+  /// json 列）里带着。**「已下载 → 收藏到本地」拿到的正是包装层**：不还原就会
+  /// 让「绅士漫画(JS 源)」的已下载条目收藏成本地收藏后变成 Picacg（旧
+  /// `_customFavoriteType` 只判 `comic is CustomDownloadedItem`，包装层命中
+  /// 不了 → 落到 0）。venera 导入的写回行同理（`comic.type` 恒 `other`）。
+  static ({String sourceKey, String comicId, String installationId})
+      _customDownloadedIdentity(DownloadedItem comic) {
+    if (comic is CustomDownloadedItem) {
+      return (
+        sourceKey: comic.sourceKey.trim(),
+        comicId: comic.comicId.trim(),
+        installationId: (comic.installationId ?? '').trim(),
+      );
+    }
+    final raw = comic.toJson()['sourceRowJson'];
+    if (raw is String && raw.trim().isNotEmpty) {
+      try {
+        final decoded = jsonDecode(raw);
+        if (decoded is Map) {
+          return (
+            sourceKey: decoded['sourceKey']?.toString().trim() ?? '',
+            comicId: decoded['comicId']?.toString().trim() ?? '',
+            installationId: decoded['installationId']?.toString().trim() ?? '',
+          );
+        }
+      } catch (_) {
+        // 坏 JSON：按无身份处理（target 继续走旧的回退推断）。
+      }
+    }
+    return (sourceKey: '', comicId: '', installationId: '');
+  }
+
   static String _customFavoriteTarget(DownloadedItem comic) {
-    if (comic is CustomDownloadedItem && comic.installationId != null) {
-      return declarativeReference(comic.installationId!, comic.comicId);
+    final identity = _customDownloadedIdentity(comic);
+    if (identity.installationId.isNotEmpty) {
+      return declarativeReference(identity.installationId, identity.comicId);
     }
-    if (comic is CustomDownloadedItem && comic.comicId.trim().isNotEmpty) {
-      return comic.comicId.trim();
-    }
+    if (identity.comicId.isNotEmpty) return identity.comicId;
     final json = comic.toJson();
     final comicId = json['comicId']?.toString().trim();
     if (comicId != null && comicId.isNotEmpty) {
@@ -384,10 +589,16 @@ class FavoriteItem {
   }
 
   static FavoriteType _customFavoriteType(DownloadedItem comic) {
-    if (comic is CustomDownloadedItem && comic.sourceKey.trim().isNotEmpty) {
-      return FavoriteType(comic.sourceKey.hashCode);
-    }
-    return const FavoriteType(0);
+    final sourceKey = _customDownloadedIdentity(comic).sourceKey;
+    if (sourceKey.isEmpty) return const FavoriteType(0);
+    // 内置来源（venera 写回的 ehentai / nhentai 等）归回内置枚举；
+    // JS 源保留 hash 形态（`custom_js_<key>`.hashCode，显示名走来源注册表）。
+    final builtin = ComicSourceTypeRegistry.builtinTypeOf(
+      SourceTypeDomain.favorite,
+      sourceKey,
+    );
+    if (builtin != null) return FavoriteType(builtin);
+    return FavoriteType(sourceKey.hashCode);
   }
 
   /// Convert favorite target to download DB ID.
@@ -486,6 +697,24 @@ enum FavoriteFolderCreateTarget {
 
 enum LocalFavoriteAddStatus { added, alreadyPresent, failed }
 
+/// 按 `(target, type)` 回写收藏条目元数据的三态结果（89 §15 T8）。
+///
+/// 为什么不能继续用 bool：`updateComicInfoWithoutNotification` 的 false 同时
+/// 表示「字段没变化（幂等成功）」与「找不到记录（失败/夹不存在）」；「更新信息」
+/// 把后者当成功会谎报，把前者当失败会误报「本地记录未找到」（真机反馈）。
+/// 旧 bool API 保持原语义（true = 实际变化）不动，给 venera 匹配写回等调用方；
+/// 「更新信息」改用本三态。
+enum LocalFavoriteComicInfoUpdateOutcome {
+  /// 至少一个字段实际变化并已写库。
+  updated,
+
+  /// 记录存在，但待写入的值与库内一致（无变化 = 幂等成功，不是失败）。
+  unchanged,
+
+  /// 找不到可更新对象：target / type 为空、夹表不存在或没有匹配记录。
+  notFound,
+}
+
 class LocalFavoriteRelationResult {
   const LocalFavoriteRelationResult(
       this.folder, this.target, this.type, this.status,
@@ -498,6 +727,48 @@ class LocalFavoriteRelationResult {
   (String, String) get comicIdentity =>
       (target, ComicSourceTypeRegistry.canonicalIdentityOf(
           SourceTypeDomain.favorite, type.key));
+}
+
+/// 后台补全单条写回目标：只写 tags（按 `(folder, target, typeKey)` 定位）。
+///
+/// 2026-12-20（120 §13.6.6）：写库成功后由 `backfillLocalFavoriteDetailTags`
+/// 生成，交给 `LocalFavoritesManager.backfillComicTags` 一次性批量回写。
+/// 不碰 name / author / cover_path / time / display_order，也不新建记录。
+class LocalFavoriteTagUpdate {
+  const LocalFavoriteTagUpdate({
+    required this.folder,
+    required this.target,
+    required this.typeKey,
+    required this.tags,
+  });
+
+  final String folder;
+  final String target;
+
+  /// `FavoriteType.key`（与 `updateComicInfoWithoutNotification` 的 `type` 同义）。
+  final int typeKey;
+
+  /// 详情全量 tags；空列表会被批量 API 跳过（计 unchanged，不写库）。
+  final List<String> tags;
+}
+
+/// 批量 tags 回写统计。
+///
+/// `changed` = 实际写入的条数；`unchanged` = 库中已是同 tags 或记录/夹不存在
+/// （`updateComicInfoWithoutNotification` 返回 false，**不是失败**）；
+/// `failed` = 单条写库抛异常被隔离的条数。三者相加等于入参 update 数。
+class LocalFavoriteTagUpdateReport {
+  const LocalFavoriteTagUpdateReport({
+    required this.changed,
+    required this.unchanged,
+    required this.failed,
+  });
+
+  final int changed;
+  final int unchanged;
+  final int failed;
+
+  bool get isEmpty => changed == 0 && unchanged == 0 && failed == 0;
 }
 
 class LocalFavoriteBatchResult {

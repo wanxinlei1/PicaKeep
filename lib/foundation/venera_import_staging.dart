@@ -11,6 +11,11 @@
 //
 // 边界：不搬文件、不改目录名、不碰任何其它数据库；重复运行按主键覆盖，幂等。
 //
+// 归一（89 §15.4 / §15.13 T2）：命中线索且标题归一后**完全一致**的目录，写成
+// 本应用统一下载 id / sourceKey / tags / author / cover（见
+// `venera_unified_identity.dart`），与本应用原生下载同形；不满足条件的仍按
+// `venera_<sha1>` 登记、继续走匹配队列（§14 的匹配逻辑不变）。
+//
 // ⚠️ 与 venera_import_service.dart 的分工：那边把 `.venera` 包里的**内容**
 // （收藏 / 历史 / cookie）写进本仓库；本文件只把 venera 的**磁盘目录**登记成
 // 下载记录。两者互不引用。
@@ -24,26 +29,51 @@ import 'package:path/path.dart' as p;
 import 'package:sqlite3/open.dart' as sqlite_open;
 
 import 'package:picakeep/foundation/pixiv_library.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:picakeep/foundation/venera_import_matcher.dart';
+import 'package:picakeep/foundation/venera_unified_identity.dart';
+
+/// 合并 admission/hold/journal 下，Venera 暂存根是否命中本次保护根。
+bool veneraStagingPixivMergeBlocked(String path) {
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return false;
+  final value = path.trim();
+  if (value.isEmpty) return false;
+  final normalized = p.normalize(p.absolute(value));
+  if (gate.isBlocked(normalized)) return true;
+  return PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(normalized);
+}
 
 /// 暂存库构建结果。
 class VeneraStagingResult {
   /// 扫描到的作品目录总数（已排除隐藏目录与库文件同名目录）。
   final int total;
 
-  /// 判定为「覆盖」的数量。
+  /// 判定为「覆盖」的数量（`matchVeneraDirectory` 命中；含 `(1)` 后缀回退
+  /// 命中、以及因标题不完全一致 / 统一 id 冲突 / 源不可归一而**没有**归一的
+  /// 条目）。
   final int covered;
 
   /// 判定为「未覆盖」的数量；恒等于 `total - covered`。
   final int uncovered;
 
-  /// 扫描期的降级信息（大小统计失败等），不阻断构建。
+  /// 归一为统一下载 id 的条数（89 §15.4 / §15.13 T2）；`covered` 中除它以外
+  /// 的条目仍是 `venera_<sha1>` 记录。
+  final int normalized;
+
+  /// 命中线索、但因统一 id 已在本轮被别的目录占用而放弃归一的条数
+  /// （89 §15.2 B3 / §15.4 条件 4）；这类目录保留 `venera_` 记录并记 warning。
+  final int normalizationConflicts;
+
+  /// 扫描期的降级信息（大小统计失败、统一 id 冲突等），不阻断构建。
   final List<String> warnings;
 
   const VeneraStagingResult({
     required this.total,
     required this.covered,
     required this.uncovered,
+    this.normalized = 0,
+    this.normalizationConflicts = 0,
     this.warnings = const <String>[],
   });
 }
@@ -100,6 +130,14 @@ CREATE TABLE IF NOT EXISTS $marksTable (
     required Map<String, VeneraCoveredItem> coverageIndex,
     void Function(int done, int total)? onProgress,
   }) async {
+    if (veneraStagingPixivMergeBlocked(rootPath)) {
+      throw PixivLibraryMergeBlocked(
+        'Pixiv 库正在合并，暂不能重建相关 Venera 暂存库：$rootPath',
+        path: rootPath,
+        operation: 'VeneraImportStaging.build',
+        reason: 'merge-related-root',
+      );
+    }
     final root = Directory(rootPath);
     if (!await root.exists()) {
       throw ArgumentError('venera 下载目录不存在');
@@ -107,9 +145,19 @@ CREATE TABLE IF NOT EXISTS $marksTable (
 
     final warnings = <String>[];
     final directories = await _listWorkDirectories(root);
+    // 本轮全部目录名（basename）：「(N) 后缀是唯一跳号还是真重名两份」的判据
+    // （2026-12-26 真机补：下载失败自动跳号 `…(2)` 且 base 不存在 → 视为完全一致）。
+    final directoryNames = <String>{
+      for (final directory in directories) p.basename(directory.path),
+    };
     final total = directories.length;
     final sizeFailures = <String>[];
     var covered = 0;
+    var normalized = 0;
+    var normalizationConflicts = 0;
+    // 本轮已分配的统一 id → 第一个占用它的目录名（冲突告警要指认「与谁冲突」）。
+    final unifiedIdOwners = <String, String>{};
+    final conflictItems = <String>[];
 
     _notifyProgress(onProgress, 0, total);
 
@@ -124,12 +172,71 @@ CREATE TABLE IF NOT EXISTS $marksTable (
         var done = 0;
         for (final directory in directories) {
           final title = p.basename(directory.path);
-          final id = _workId(title);
           final hit = matchVeneraDirectory(title, coverageIndex);
           if (hit != null) covered += 1;
 
+          // 归一判定（89 §15.4 / §15.13 T2），三个条件全部满足才归一：
+          // 1. `hit != null`，且标题归一后**完全一致**（`veneraDirectoryName`
+          //    两边比较）；`(1)` 后缀回退命中只当线索、不归一（§15.2 A2）；
+          // 2. `unifiedDownloadIdFor` 能给出统一 id（未知源 / 非法 id → null）；
+          // 3. 该统一 id 本轮未被先处理的目录占用（§15.2 B3：第一条归一，其余
+          //    不归一 + warning，保留 venera_ 记录等匹配）。
+          String? unifiedId;
+          String? unifiedSourceKey;
+          if (hit != null &&
+              _titleMatchesHitForNormalization(
+                directoryName: title,
+                hitTitle: hit.title,
+                allDirectoryNames: directoryNames,
+              )) {
+            final candidateSourceKey =
+                unifiedSourceKeyForVeneraSourceKey(hit.sourceKey);
+            final candidateId = unifiedDownloadIdFor(hit.sourceKey, hit.comicId);
+            if (candidateSourceKey != null && candidateId != null) {
+              final owner = unifiedIdOwners[candidateId];
+              if (owner == null) {
+                unifiedIdOwners[candidateId] = title;
+                unifiedId = candidateId;
+                unifiedSourceKey = candidateSourceKey;
+                normalized += 1;
+              } else {
+                normalizationConflicts += 1;
+                conflictItems.add('「$title」与「$owner」同为 $candidateId');
+              }
+            }
+          }
+
+          final id = unifiedId ?? workIdForDirectory(title);
+          // 归一行的展示名：命中标题非空用标题（真实作品名），否则目录名。
+          final hitTitle = hit?.title.trim() ?? '';
+          final name = unifiedId != null && hitTitle.isNotEmpty ? hitTitle : title;
+          // 归一行的作者写入 CustomDownloadedItem.subTitle（该类的 subTitle 就是
+          // 作者口径，89 §15.4）；封面为空则省略键（fromJson 默认空串）。
+          final subTitle = unifiedId == null ? '' : hit?.author?.trim() ?? '';
+          final cover = unifiedId == null ? '' : hit?.coverPath?.trim() ?? '';
+          // marks 的 source_key 也写统一口径，匹配队列的基线才与下载行对齐；
+          // 未归一（含 `(1)` 回退命中 / 冲突）保留命中的 venera 口径旧值。
+          final markSourceKey =
+              unifiedId == null ? hit?.sourceKey : unifiedSourceKey;
+          final markComicId = unifiedId == null ? hit?.comicId : hit!.comicId.trim();
+
           final sizeMb = _directorySizeMb(directory);
           if (sizeMb == null) sizeFailures.add(title);
+
+          // 重导 / 重建时同一目录只保留本次生成的这一行（§15.2 F 不保留旧 alias）：
+          // 旧版本写入的 `venera_<sha1>` 行、或线索变化前的旧统一 id 行若留着，
+          // 会在 download / marks 表与本次行并存 —— 下载列表按目录去重时 `js_…`
+          // 与 `venera_…` 同优先级，旧行还可能抢先显示；匹配队列也拿不到干净的
+          // 基线。`download.directory` / `marks.title` 都是目录名（本函数约定），
+          // 因此按目录名删掉其它主键即可，重复构建（id 相同）不会删任何行。
+          db.execute(
+            'DELETE FROM download WHERE directory = ? AND id <> ?',
+            <Object?>[title, id],
+          );
+          db.execute(
+            'DELETE FROM $marksTable WHERE title = ? AND id <> ?',
+            <Object?>[title, id],
+          );
 
           db.execute(_downloadInsert, <Object?>[
             id,
@@ -141,17 +248,25 @@ CREATE TABLE IF NOT EXISTS $marksTable (
             sizeMb ?? 0,
             _downloadJson(
               id: id,
-              title: title,
-              sourceKey: hit?.sourceKey,
-              comicId: hit?.comicId,
+              name: name,
+              sourceKey: unifiedId == null ? null : unifiedSourceKey,
+              comicId: unifiedId == null ? null : markComicId,
+              // 只有归一行才写收藏 tags；未归一（含 `(1)` 回退命中 / 冲突 / 源不可
+              // 归一）保持 §15.4 的「不归一」形状（sourceKey=venera_import、tags
+              // 空），线索留给 marks 表的匹配队列（§14 匹配逻辑不变）。
+              tags: unifiedId == null
+                  ? const <String>[]
+                  : _sanitizeStagingTags(hit?.tags),
               sizeMb: sizeMb ?? 0,
+              subTitle: subTitle,
+              cover: cover,
             ),
           ]);
           db.execute(_marksInsert, <Object?>[
             id,
             hit != null ? 1 : 0,
-            hit?.sourceKey,
-            hit?.comicId,
+            markSourceKey,
+            markComicId,
             title,
           ]);
 
@@ -178,16 +293,26 @@ CREATE TABLE IF NOT EXISTS $marksTable (
         '（多为权限不足或文件被占用）：${_previewList(sizeFailures)}',
       );
     }
+    if (normalizationConflicts > 0) {
+      warnings.add(
+        '$normalizationConflicts 个目录命中了同一条线索、统一 id 与先处理的目录冲突，'
+        '已保留 venera_ 记录待匹配：${_previewList(conflictItems)}',
+      );
+    }
 
     return VeneraStagingResult(
       total: total,
       covered: covered,
       uncovered: total - covered,
+      normalized: normalized,
+      normalizationConflicts: normalizationConflicts,
       warnings: List<String>.unmodifiable(warnings),
     );
   }
 
-  /// 作品目录在 `download` 表里的主键。
+  /// 未归一 / 不可归一目录在 `download` 表里的**回退**主键（归一后的目录主键
+  /// 是 [unifiedDownloadIdFor] 给出的统一下载 id，不再用本函数）。公开为单一
+  /// 来源：匹配队列的目录对账也用它，避免两处各算一份 sha1 漂移。
   ///
   /// 为什么不用 venera 的 target：它可能是纯数字（如 PicACG 的作品 id），会与
   /// 本仓其它来源的 `id` 撞上；（`fromJson` 按 json 里的 `sourceKey` 分流能
@@ -195,7 +320,7 @@ CREATE TABLE IF NOT EXISTS $marksTable (
   ///
   /// 用目录名取 sha1 前 16 个 hex 字符：同名目录在同一根下不可能并存，因此
   /// 同一目录重复构建得到同一个 id（幂等）；16 个 hex = 64 bit，碰撞概率可忽略。
-  static String _workId(String directoryName) {
+  static String workIdForDirectory(String directoryName) {
     final digest = sha1.convert(utf8.encode(directoryName)).toString();
     return 'venera_${digest.substring(0, 16)}';
   }
@@ -207,26 +332,51 @@ CREATE TABLE IF NOT EXISTS $marksTable (
   /// 2. json 里的 `id` 必须与 `id` 列一致，否则 UI 选中项与库主键对不上；
   /// 3. `comicSize` 只从 json 读（`download_model.dart:1243`），不读 `size` 列，
   ///    漏写会让列表显示「大小未知」。
+  /// 4. `tags` 只在归一命中时写清洗后的收藏标签（`VeneraCoveredItem.tags`），
+  ///    未覆盖 / 不归一写空列表；`subTitle` 归一写入作者，`cover` 非空才写（§15.4）。
+  /// 5. `sourceName` 在本层按既有结构写「与 `sourceKey` 同源」：归一 = 统一
+  ///    sourceKey，否则标明「Venera 导入」（显示名映射由上层 / 后续任务负责）。
   static String _downloadJson({
     required String id,
-    required String title,
+    required String name,
     required String? sourceKey,
     required String? comicId,
+    required List<String> tags,
     required double sizeMb,
+    String subTitle = '',
+    String cover = '',
   }) {
     return jsonEncode(<String, dynamic>{
       'sourceKey': sourceKey ?? 'venera_import',
       'id': id,
-      'name': title,
-      'subTitle': '',
-      'tags': <String>[],
+      'name': name,
+      'subTitle': subTitle,
+      'tags': tags,
       'downloadedEps': <int>[],
       'chapters': <String, String>{},
       // 已覆盖时用真实来源 key（与 sourceKey 一致），否则标明是导入产物。
       'sourceName': sourceKey ?? 'Venera 导入',
       'comicId': comicId ?? '',
       'comicSize': sizeMb,
+      // 归一行的封面（收藏条目里的 cover_path）；空则不写键，fromJson 默认 ''。
+      if (cover.isNotEmpty) 'cover': cover,
     });
+  }
+
+  /// 暂存标签清洗：去空白、去空项、去重（保持原顺序）。
+  ///
+  /// 不引入 `local_favorites_update.dart` 的 `sanitizeFavoriteTags`：那会多一条
+  /// foundation → foundation 的依赖，且它的「过滤纯数字」是收藏页展示口径，
+  /// 与下载行 json 只需「可用的字符串标签」不同。这里保持最小必要清洗。
+  static List<String> _sanitizeStagingTags(List<String>? tags) {
+    if (tags == null || tags.isEmpty) return const <String>[];
+    final result = <String>[];
+    for (final raw in tags) {
+      final tag = raw.trim();
+      if (tag.isEmpty || result.contains(tag)) continue;
+      result.add(tag);
+    }
+    return result;
   }
 
   /// 目录的最后修改时间（毫秒）。stat 失败（刚被删除 / 无权限）按 0：
@@ -333,4 +483,28 @@ void ensureVeneraStagingSqliteLibrary() {
     sqlite_open.OperatingSystem.windows,
     () => DynamicLibrary.open(libraryPath),
   );
+}
+
+/// 归一阶段：目录名与线索标题是否「完全一致」（89 §15.4 / §15.13 T2）。
+///
+/// 基线：`veneraDirectoryName(hit.title) == veneraDirectoryName(目录名)` 才算
+/// 完全一致；`(N)` 重名后缀回退命中只当线索、不归一（§15.2 A2）。
+///
+/// 2026-12-26 真机补一条（用户确认）：`…[種付大叔個人漢化](2)` 是**之前下载失败
+/// 自动跳号**留下的唯一一份（没有 base 目录）—— 不是真的两份，应视为完全一致、
+/// 可归一。只有 base 目录本轮也真实存在（真重名两份）时才仍按 A2 不归一。
+bool _titleMatchesHitForNormalization({
+  required String directoryName,
+  required String hitTitle,
+  required Set<String> allDirectoryNames,
+}) {
+  final expected = veneraDirectoryName(hitTitle);
+  if (expected == veneraDirectoryName(directoryName)) return true;
+  final suffix = RegExp(r'\(\d+\)$').firstMatch(directoryName);
+  if (suffix == null) return false;
+  final base = directoryName.substring(0, suffix.start).trimRight();
+  if (base.isEmpty || base != expected) return false;
+  // base 目录在（真重名两份）→ 不归一；不在 → 唯一跳号 → 视为完全一致。
+  return !allDirectoryNames.contains(base) &&
+      !allDirectoryNames.contains(expected);
 }

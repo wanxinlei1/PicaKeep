@@ -1076,8 +1076,8 @@ void _addSourceKey(
 //
 // venera 的 type 列有两种形态：旧版 Pica 包的 0~6 枚举，以及新版 venera 的
 // `sourceKey.hashCode`。两者都必须先还原成 source key，再查本仓内置源表；
-// 查不到才落 `custom_<key>`。规则与依据见
-// `docs/计划/round-01/69-计划-venera包导入.md` §6.2。
+// 非内置源落「JS 统一口径」`custom_js_<key>` 的哈希（89 §15.13 T3）。
+// 规则与依据见 `docs/计划/round-01/69-计划-venera包导入.md` §6.2 与 89 §15。
 // ---------------------------------------------------------------------------
 
 /// venera 的 `type` int → 本仓 `type` int 的映射结果。
@@ -1111,9 +1111,17 @@ class VeneraTypeMapping {
 
   /// 命中的源 key（'jm' / 'picacg' / 'custom_xxx' 等）；来源未知时为 null。
   ///
-  /// 非内置源返回实际参与 hashCode 计算的 `custom_<key>`；发生 collision
-  /// 回退时是 `custom_<key>_2`。原始 venera key 即去掉 `custom_` 前缀后的
-  /// 部分（回退时还需要再剥掉末尾的 `_2`）。
+  /// 非内置源返回 venera 旧口径 `custom_<key>`（发生 collision 回退时是
+  /// `custom_<key>_2`）；原始 venera key 即去掉 `custom_` 前缀后的部分
+  /// （回退时还需要再剥掉末尾的 `_2`）。
+  ///
+  /// ⚠️ **89 §15.13 T3 起，非内置源的 [type] 不再等于 [sourceKey].hashCode**：
+  /// [type] 改用 JS 统一口径 `custom_js_<key>` 的哈希（与 JS 自下收藏、
+  /// 归一后下载行的 sourceKey 对齐）；[sourceKey] 仍返回旧口径，因为覆盖
+  /// 线索 / 匹配基线 / 来源索引登记（`venera_import_matcher.dart`、
+  /// `_collectSourceTypeRecords`）都按旧口径解析，且 `unifiedDownloadIdFor` 与
+  /// `resolveVeneraDetailSourceKey` 同时接受两种前缀。需要 type 哈希串时请
+  /// 用 [type]，不要自行对 [sourceKey] 取 hashCode。
   final String? sourceKey;
 
   /// 是否为「无法识别来源」：此时 [type] 是 venera 原始值、[sourceKey] 为 null。
@@ -1149,9 +1157,11 @@ class VeneraTypeMapping {
 ///    反查不到时按「来源未知」保留原始大数。
 /// 3. 反查到的 key（含旧映射得到的 key）再查内置源表：
 ///    `picacg→0, ehentai→1, jm→2, komiic→8, nhentai→6, pixiv→9`。
-/// 4. 未命中内置源 → `custom_<key>`，type 取该字符串的运行时 hashCode；
-///    若恰好撞上本仓已占用枚举值 `{0,1,2,3,4,6,7,8,9}`，改用
-///    `custom_<key>_2` 再算一次（只回退一次，不循环）。
+/// 4. 未命中内置源 → type 取 JS 统一口径 `custom_js_<key>` 的运行时 hashCode
+///    （89 §15.13 T3，与 JS 自下收藏 / 归一后下载行对齐）；若恰好撞上本仓已
+///    占用枚举值 `{0,1,2,3,4,6,7,8,9}`，改用 `custom_js_<key>_2` 再算一次
+///    （只回退一次，不循环）。此时 [VeneraTypeMapping.sourceKey] 仍返回 venera
+///    旧口径 `custom_<key>`（回退时带 `_2`）——见该类字段注释。
 ///
 /// 例：旧值 3 得到 key `hitomi`；命中不了内置表，最终落 `custom_hitomi`。
 ///
@@ -1247,11 +1257,20 @@ VeneraTypeMapping _mapVeneraType({
     );
   }
 
+  // 自定义源 type 统一走 JS 口径 `custom_js_<key>`（89 §15.13 T3）：JS 自下
+  // 收藏、归一后下载行都用这个形态，`candidateDownloadIds` 才能自然命中
+  // `js_<hash>` 统一下载 id。`sourceKey` 字段仍返回 venera 旧口径
+  // `custom_<key>`：它被覆盖线索 / 匹配基线 / 来源索引登记消费，那些链路按
+  // 旧口径解析；`unifiedDownloadIdFor` / `resolveVeneraDetailSourceKey` 两种
+  // 前缀都接受，下游不会因此断链（本轮不改 `comic_source_type_registry` /
+  // `venera_import_service` 的索引登记，避免它们只剥一层前缀的既有行为被扰动）。
   var customKey = 'custom_$sourceKey';
-  var customType = customKey.hashCode;
+  var unifiedTypeKey = 'custom_js_$sourceKey';
+  var customType = unifiedTypeKey.hashCode;
   if (_occupiedRepoTypeKeys.contains(customType)) {
     customKey = '${customKey}_2';
-    customType = customKey.hashCode;
+    unifiedTypeKey = '${unifiedTypeKey}_2';
+    customType = unifiedTypeKey.hashCode;
   }
   return VeneraTypeMapping._(
     type: customType,
