@@ -128,13 +128,14 @@ final ComicSource nhentai = ComicSource.named(
         name: data.title,
         // 作者只认 Artists 桶（复用既有口径，不拿 uploader 冒充）。
         author: authors.isEmpty ? null : authors,
-        // 标签只写**语言**一项。
+        // 标签只写**语言**一项（`FavoriteInfoPatch.tags` 的历史列表口径契约）。
         //
         // nhentai 列表卡的标签是 `tag_ids → 英文名`（可达二十多条），而详情只有
-        // 分桶标签、**不带 tag id**：两者在数量与顺序上都不是同一份数据，硬映射
-        // 等于把列表口径换成全量口径（卡片会被填满、搜索命中被稀释）。
-        // 语言是详情能忠实还原的那一项（列表卡上就是 `lang`），因此只更新它；
-        // 其余标签保留原值。
+        // 分桶标签、**不带 tag id**：两者在数量与顺序上都不是同一份数据，不能
+        // 硬映射。120 号起「收藏到本地」与「更新信息」的 tags 都改用
+        // `foundation/online_detail_tags.dart` 的详情全量（不从这里写全量）；
+        // 这里只保留列表口径历史字段——语言是详情能忠实还原的那一项（列表卡
+        // 上就是 `lang`），因此只更新它，其余标签保留原值。
         tags: nhentaiLanguageTag(data.tags),
         coverPath: data.cover,
       ));

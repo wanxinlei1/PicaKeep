@@ -26,6 +26,19 @@ class JsComicIdentity {
     return JsComicIdentity(target.substring(3, separator), id);
   }
 
+  /// 剥掉宿主写入的 `js:custom_js_<key>:` 包装，返回裸作品 id；裸 id 原样返回。
+  ///
+  /// 与 `OpenFavoriteComicHelper._jsComicIdOf`（页面文件）同逻辑：作品 ID 可以是
+  /// 完整 URL（保留内部冒号）；残缺包装（`js:custom_js_<key>:` 无后文）原样返回，
+  /// 由上层按原值查源/请求。公开静态供页面层与「更新信息」等 foundation 模块共用。
+  static String comicIdOfTarget(String target) {
+    final trimmed = target.trim();
+    if (!trimmed.startsWith('js:')) return trimmed;
+    final second = trimmed.indexOf(':', 3);
+    if (second < 0 || second == trimmed.length - 1) return trimmed;
+    return trimmed.substring(second + 1).trim();
+  }
+
   /// 历史重开与直接进详情共用。普通站点 ID 原样通过。遇到宿主包装时，
   /// 仅允许原 JS 源或同站点的内置实现取出 ID，残缺、串源时终止请求。
   static String? comicIdFor(String sourceKey, String input) {

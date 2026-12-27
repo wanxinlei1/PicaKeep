@@ -3,17 +3,23 @@ import 'dart:convert';
 import 'package:flutter_staggered_grid_view/flutter_staggered_grid_view.dart';
 import 'package:picakeep/components/batch_download_controls.dart';
 import 'package:picakeep/components/batch_download_operation_queue.dart';
+import 'package:picakeep/components/operation_feedback.dart';
 import 'package:picakeep/components/operation_queue_feedback/operation_queue_feedback.dart';
 import 'package:picakeep/components/pixiv_bookmark_feedback.dart';
 import 'package:picakeep/components/comics_page_selector.dart';
 import 'package:picakeep/foundation/batch_download_session.dart';
 import 'package:picakeep/foundation/comics_list_mode.dart';
+import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/online_detail_backfill.dart';
+import 'package:picakeep/foundation/online_detail_tags.dart';
 import 'package:picakeep/foundation/query_collections.dart';
 import 'package:picakeep/pages/illust_scroll_anchor.dart';
 import 'package:picakeep/pages/online_common/blocked_comic_placeholder.dart';
 import 'package:picakeep/pages/online_common/batch_download_entry_resolver.dart';
+import 'package:picakeep/pages/online_common/online_comic_favorite_item.dart';
 import 'package:picakeep/pages/online_common/online_recommendation_card.dart';
 import 'package:picakeep/pages/online_common/waterfall_columns.dart';
+import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/eh_site_filter_preference.dart';
@@ -179,6 +185,7 @@ class OnlineSearchResultPage extends StatefulWidget {
     required this.option,
     this.query,
     @visibleForTesting this.batchDownloadEntryBuilder,
+    @visibleForTesting this.onlineDetailTagsFetcher,
   });
 
   final ComicSource source;
@@ -187,6 +194,11 @@ class OnlineSearchResultPage extends StatefulWidget {
   final SearchQuery? query;
   @visibleForTesting
   final OnlineBatchDownloadEntryBuilder? batchDownloadEntryBuilder;
+
+  /// 120 号计划：详情全量 tags 的取数注入口（仅测试注入 fake；生产为 null →
+  /// 走真实网络）。只替换「每源网络取数」，分派与拍平在 `online_detail_tags.dart`。
+  @visibleForTesting
+  final OnlineDetailTagsFetcher? onlineDetailTagsFetcher;
 
   @override
   State<OnlineSearchResultPage> createState() => _OnlineSearchResultPageState();
@@ -202,6 +214,22 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
   final _batchDownloadSession = BatchDownloadSession();
   final _pendingBatchKeys = <String>{};
   final _batchRequestVersions = <String, int>{};
+
+  /// 多选 key → 选中时的条目快照。
+  ///
+  /// `BatchDownloadSession` 只存 key/title，不持有 `BaseComic`；翻页 /
+  /// `_rebuildItems` / 屏蔽过滤 / 循环加载会重建 `_items`，所以批量「收藏到
+  /// 本地」按 key 取本快照，不反查 `_items`（否则会漏转已选条目）。
+  final _batchSelectedComics = <String, BaseComic>{};
+
+  /// 本页主动弹出的「收藏到本地」面板打开期间为 true。
+  ///
+  /// 面板由本页 `showLocalFolderCopySheet`（`showModalBottomSheet`）push 为模态
+  /// 路由，打开期间 `ModalRoute.of(context)?.isCurrent` 会变成 false，但页面并未
+  /// 离开。[_isBatchRequestCurrent] 用它豁免路由判据，避免在飞 prepare 返回详情
+  /// 时被误判过期、`discardIfStale` 清掉已选（120 §13.14.9）。离页/切源/换查询/
+  /// 换代际仍由其它判据取消（TickerMode、session 活跃、待选 key、版本、来源、账号）。
+  bool _localFavoriteOverlayOpen = false;
 
   /// 操作任务队列（53 号计划 C5）：多选准备/提交的统一反馈。
   final _operationQueue = OperationQueueController();
@@ -1057,6 +1085,7 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
     }
     _pendingBatchKeys.clear();
     _batchDownloadSession.cancel();
+    _batchSelectedComics.clear();
   }
 
   bool _isBatchRequestCurrent({
@@ -1071,7 +1100,11 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
       mounted &&
       _batchDownloadSession.isActive &&
       TickerMode.valuesOf(context).enabled &&
-      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      // 120 §13.14.9：本页主动弹出的收藏面板会让本 route 暂时 isCurrent=false，
+      // 但页面没有离开——期间豁免该判据，避免在飞 prepare 晚到被判过期并
+      // discardIfStale 清掉已选；其余判据仍生效，真正离页/切源/换查询仍取消准备。
+      (_localFavoriteOverlayOpen ||
+          (ModalRoute.of(context)?.isCurrent ?? true)) &&
       _pendingBatchKeys.contains(key) &&
       _batchRequestVersions[key] == requestVersion &&
       identical(source, _source) &&
@@ -1091,6 +1124,7 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
         _batchRequestVersions[key] = (_batchRequestVersions[key] ?? 0) + 1;
       }
       _batchDownloadSession.remove(key);
+      _batchSelectedComics.remove(key);
       return;
     }
 
@@ -1119,7 +1153,10 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
             );
 
         void discardIfStale() {
-          if (sessionIsCurrent()) _batchDownloadSession.remove(key);
+          if (sessionIsCurrent()) {
+            _batchDownloadSession.remove(key);
+            _batchSelectedComics.remove(key);
+          }
         }
 
         try {
@@ -1160,6 +1197,9 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
         }
       },
     );
+    if (selected && _batchDownloadSession.contains(key)) {
+      _batchSelectedComics[key] = comic;
+    }
     if (!selected && mounted && _batchRequestVersions[key] == requestVersion) {
       setState(() => _pendingBatchKeys.remove(key));
     }
@@ -1169,6 +1209,148 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
     // 53 号计划 C5/C6：逐条准备/提交反馈由 `BatchDownloadOperationQueueBinding`
     // 投影；页面不再弹旧的汇总 SnackBar，避免同屏双通道。
     await _batchDownloadSession.enqueueAll(context: context);
+    // 成功/已存在项已移出会话；失败项仍在会话里，保留其快照供重试。
+    _batchSelectedComics.removeWhere(
+        (key, _) => !_batchDownloadSession.contains(key));
+  }
+
+  /// 批量收藏失败/无跳过时的轻提示（与网络收藏页 `_showBatchMessage` 同形）：
+  /// 统一走 `showOperationFeedback`，不用 SnackBar，避免与结果胶囊双通道。
+  void _showBatchMessage(String message,
+      {OperationFeedbackStatus status = OperationFeedbackStatus.success}) {
+    if (!mounted) return;
+    showOperationFeedback(context, message,
+        kind: OperationFeedbackKind.localFavorite, status: status);
+  }
+
+  /// 当前多选是否仍与提交时是同一批 key（集合相等）且会话仍活跃。
+  bool _isSameBatchSelection(List<String> submittedKeys) {
+    if (!_batchDownloadSession.isActive) return false;
+    final currentKeys = [
+      for (final s in _batchDownloadSession.selections) s.key
+    ];
+    return currentKeys.length == submittedKeys.length &&
+        submittedKeys.every(currentKeys.contains);
+  }
+
+  /// 把当前多选的搜索结果条目「收藏到本地」（118 号计划 §6.4；120 §13 免等待）。
+  ///
+  /// 按 `session.selections` 的顺序取 [_batchSelectedComics] 快照，经
+  /// [buildOnlineFavoriteItems] 统一构造与去重；**同步**弹出与本地收藏「复制到
+  /// 收藏夹」同一套底部面板（[showLocalFolderCopySheet] 写入模式：无来源夹 + 选中
+  /// 条目），面板写库（列表 tags）完成后返回 [LocalFolderCopyOutcome]。
+  ///
+  /// 120 §13（免等待）：面板之前不再 `await` 取详情，也不显示任何等待/进度提示；
+  /// 面板返回且 `outcome != null`（写库成功）后，**在 `if (!mounted) return;`
+  /// 之前**用 `unawaited` 启动后台静默补全（[backfillLocalFavoriteDetailTags]：
+  /// 对 added/alreadyPresent 关系把 tags 回写为详情全量；失败/空静默，不依赖
+  /// 页面）。提示走 [buildLocalFolderCopySummary] 与 [showLocalFolderCopyFeedback]
+  /// （`verb: '添加'`）。仅在 `outcome.allCompleted` 且提交后选择集合与提交时一致
+  /// 时退出多选态；取消或部分失败保留选择态。
+  Future<void> _collectSelectedToLocalFavorites() async {
+    // 118 既有并发保护：下载提交中不弹写库面板（保留的入口检查）。
+    if (_batchDownloadSession.isSubmitting) return;
+    final selections = _batchDownloadSession.selections;
+    if (selections.isEmpty) return;
+
+    final submittedKeys = [for (final s in selections) s.key];
+    final comics = <BaseComic>[];
+    final missingReasons = <String>[];
+    for (final selection in selections) {
+      final comic = _batchSelectedComics[selection.key];
+      if (comic == null) {
+        missingReasons.add('有选中条目已失效，请重新选择');
+        continue;
+      }
+      comics.add(comic);
+    }
+    // 去重（按 (type.key, target)）与「不支持/空 id」汇总都在纯函数里；
+    // 页面不各自再写一份循环。
+    final built = buildOnlineFavoriteItems(source: _source, comics: comics);
+    final items = built.items;
+    final skippedReasons = [...missingReasons, ...built.skipReasons];
+    if (!mounted) return;
+    if (items.isEmpty) {
+      // 全部不能写：没有弹框可弹，直接提示（不写库、不退出选择态）。
+      _showBatchMessage(
+        skippedReasons.isEmpty
+            ? '请先选择要收藏的作品'
+            : '无法收藏到本地：${skippedReasons.toSet().join('；')}',
+        status: OperationFeedbackStatus.partial,
+      );
+      return;
+    }
+
+    // 点击时快照来源：后台补全用它的 sourceKey（不读之后可能已变的 _source）。
+    final sourceAtSubmit = _source;
+
+    LocalFolderCopyOutcome? outcome;
+    // 120 §13.14.9：面板是本页主动 push 的模态路由，打开期间
+    // `ModalRoute.isCurrent` 变 false；标出「本页主动弹层」让在飞 prepare
+    // 不被误判过期（见 [_isBatchRequestCurrent]）。`finally` 保证关闭/异常/
+    // 提前 return 都会复位。
+    _localFavoriteOverlayOpen = true;
+    try {
+      outcome = await showLocalFolderCopySheet(
+        context,
+        // 写库用列表 tags 的 items；详情全量由写库成功后后台补全回写。
+        comics: List<FavoriteItem>.unmodifiable(items),
+        verb: '添加',
+        multiSelect: true,
+        allowCreateFolder: true,
+        title: '添加到本地收藏',
+      );
+    } catch (_) {
+      if (mounted) {
+        _showBatchMessage('收藏到本地失败，请重试',
+            status: OperationFeedbackStatus.failed);
+      }
+      return;
+    } finally {
+      _localFavoriteOverlayOpen = false;
+    }
+    // ★ 后台补全必须在 `if (!mounted) return;` 之前启动：面板关闭瞬间页面可能已
+    // 卸载；补全不依赖 BuildContext，仍会把 tags 补成详情全量（120 §13 D10）。
+    // 只在写库成功（outcome != null）时启动；取消（null）不补。
+    if (outcome != null) {
+      unawaited(backfillLocalFavoriteDetailTags(
+        sourceKey: sourceAtSubmit.key,
+        relations: outcome.results.values.expand((r) => r.relations),
+        fetcher: widget.onlineDetailTagsFetcher,
+      ));
+    }
+    if (!mounted) return;
+
+    // 跳过原因只能放在面板**关闭后**提示：面板前调 showOperationFeedback 会
+    // 走同一 Overlay 且被模态遮罩盖住。
+    final skippedText = skippedReasons.isEmpty
+        ? null
+        : '未收藏 ${skippedReasons.length} 条：${skippedReasons.toSet().join('；')}';
+    if (outcome == null) {
+      // 取消（点遮罩 / 返回键 / 下拖）：面板未写库、不改选择态；只有存在被跳过的
+      // 条目时才提示原因（无跳过保持静默）。
+      if (skippedText != null) {
+        _showBatchMessage('已取消收藏；$skippedText',
+            status: OperationFeedbackStatus.partial);
+      }
+      return;
+    }
+
+    final sameSelection = _isSameBatchSelection(submittedKeys);
+    if (outcome.allCompleted && sameSelection) {
+      _clearBatchSelection();
+    }
+    final summary = buildLocalFolderCopySummary(outcome, verb: '添加');
+    if (skippedText == null) {
+      showLocalFolderCopyFeedback(context, outcome, verb: '添加');
+      return;
+    }
+    // 有跳过：结果 + 跳过原因合成**一条**（同一 route 的 feedback host 会同时
+    // 保留多个胶囊，分两次提示会叠两条）；status 与无跳过时同口径，仅附加跳过。
+    _showBatchMessage(
+      '$summary；$skippedText',
+      status: localFolderCopyOutcomeStatus(outcome),
+    );
   }
 
   /// 点击队列条目：先弹轻提示（失败带原因），再做页内定位 + 呼吸闪烁。
@@ -1516,6 +1698,7 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
             session: _batchDownloadSession,
             onCancel: _clearBatchSelection,
             onDownload: _enqueueBatchSelection,
+            onAddToLocalFavorite: _collectSelectedToLocalFavorites,
             disableDownloadWhileResolving: true,
             disableLegacyFeedback: true,
           ),

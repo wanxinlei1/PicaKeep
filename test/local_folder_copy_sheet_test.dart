@@ -16,6 +16,8 @@ library;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/components/operation_feedback.dart'
+    show OperationFeedbackStatus;
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
 
@@ -186,6 +188,15 @@ void main() {
     expect(find.text('更新卡片信息'), findsNothing);
   });
 
+  testWidgets('默认不显示新建收藏夹区（allowCreateFolder 默认 false，既有调用零变化）',
+      (tester) async {
+    await _open(tester, <List<String>?>[]);
+
+    expect(find.text('新收藏夹名称'), findsNothing);
+    expect(find.text('新建并选中'), findsNothing);
+    expect(find.byType(TextField), findsNothing);
+  });
+
   group('复制结果汇总口径', () {
     FavoriteItem item(String target) => FavoriteItem(
           target: target,
@@ -290,6 +301,106 @@ void main() {
       expect(
         buildLocalFolderCopySummary(outcome),
         '选中的 2 个收藏夹里都已有这 2 本',
+      );
+    });
+
+    test('verb 可配：添加口径文案；默认仍为复制（既有调用零回归）', () {
+      final completed = LocalFolderCopyOutcome.multi(
+        selectedOnly: false,
+        targets: const <String>['A 夹', 'B 夹'],
+        results: <String, LocalFavoriteBatchResult>{
+          'A 夹': batch(<LocalFavoriteRelationResult>[
+            relation('A 夹', '1', LocalFavoriteAddStatus.added),
+            relation('A 夹', '2', LocalFavoriteAddStatus.added),
+          ]),
+          'B 夹': batch(<LocalFavoriteRelationResult>[
+            relation('B 夹', '1', LocalFavoriteAddStatus.added),
+            relation('B 夹', '2', LocalFavoriteAddStatus.alreadyPresent),
+          ]),
+        },
+        comics: <FavoriteItem>[item('1'), item('2')],
+      );
+      expect(completed.addedRelations, 3);
+      expect(completed.alreadyPresentRelations, 1);
+      expect(completed.failedRelations, 0);
+      expect(completed.allCompleted, isTrue);
+      expect(buildLocalFolderCopySummary(completed, verb: '添加'),
+          '已添加 3 本到 2 个收藏夹（另有 1 本已存在）');
+      expect(buildLocalFolderCopySummary(completed),
+          '已复制 3 本到 2 个收藏夹（另有 1 本已存在）',
+          reason: '默认动词仍为「复制」，既有调用文案不回归');
+
+      final allPresent = LocalFolderCopyOutcome.single(
+        target: 'A 夹',
+        result: batch(<LocalFavoriteRelationResult>[
+          relation('A 夹', '1', LocalFavoriteAddStatus.alreadyPresent),
+        ]),
+        comics: <FavoriteItem>[item('1')],
+      );
+      expect(allPresent.allCompleted, isTrue,
+          reason: '全部已存在也算 allCompleted（与原 allCompleted 语义一致）');
+      expect(buildLocalFolderCopySummary(allPresent, verb: '添加'),
+          '「A 夹」中已有这 1 本');
+    });
+
+    test('整夹异常：failedRelations 按 comics 折算、allCompleted=false', () {
+      final outcome = LocalFolderCopyOutcome.multi(
+        selectedOnly: false,
+        targets: const <String>['A 夹', 'B 夹'],
+        results: <String, LocalFavoriteBatchResult>{
+          'A 夹': batch(<LocalFavoriteRelationResult>[
+            relation('A 夹', '1', LocalFavoriteAddStatus.added),
+          ]),
+        },
+        targetFailures:
+            const <String, String>{'B 夹': '无法创建「B 夹」：数据库忙'},
+        comics: <FavoriteItem>[item('1'), item('2')],
+      );
+      expect(outcome.failedRelations, 2,
+          reason: '整夹异常：该夹涉及的 2 本都计失败');
+      expect(outcome.allCompleted, isFalse);
+      expect(
+          buildLocalFolderCopySummary(outcome, verb: '添加'),
+          '添加完成：新增 1 本到 2 个收藏夹，已存在 0 本，失败 2 本。'
+          '原因示例：无法创建「B 夹」：数据库忙');
+    });
+
+    test('反馈状态口径：全部已存在为 existing（不是 partial）、失败/部分/成功', () {
+      LocalFolderCopyOutcome outcomeOf(List<LocalFavoriteRelationResult> rels) =>
+          LocalFolderCopyOutcome.multi(
+            selectedOnly: false,
+            targets: const <String>['A 夹'],
+            results: <String, LocalFavoriteBatchResult>{
+              'A 夹': batch(rels),
+            },
+            comics: <FavoriteItem>[item('1')],
+          );
+
+      expect(
+        localFolderCopyOutcomeStatus(outcomeOf(<LocalFavoriteRelationResult>[
+          relation('A 夹', '1', LocalFavoriteAddStatus.alreadyPresent),
+        ])),
+        OperationFeedbackStatus.existing,
+        reason: '全部已存在（含「有跳过条目」提示）是 existing，不能退化成 partial',
+      );
+      expect(
+        localFolderCopyOutcomeStatus(outcomeOf(<LocalFavoriteRelationResult>[
+          relation('A 夹', '1', LocalFavoriteAddStatus.failed, error: '磁盘已满'),
+        ])),
+        OperationFeedbackStatus.failed,
+      );
+      expect(
+        localFolderCopyOutcomeStatus(outcomeOf(<LocalFavoriteRelationResult>[
+          relation('A 夹', '1', LocalFavoriteAddStatus.added),
+          relation('A 夹', '2', LocalFavoriteAddStatus.failed, error: '磁盘已满'),
+        ])),
+        OperationFeedbackStatus.partial,
+      );
+      expect(
+        localFolderCopyOutcomeStatus(outcomeOf(<LocalFavoriteRelationResult>[
+          relation('A 夹', '1', LocalFavoriteAddStatus.added),
+        ])),
+        OperationFeedbackStatus.success,
       );
     });
   });

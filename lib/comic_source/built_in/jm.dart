@@ -103,8 +103,9 @@ final ComicSource jm = ComicSource.named(
       return Res(FavoriteInfoPatch(
         name: info.title,
         author: authors.isEmpty ? null : authors,
-        // 只写**列表口径**的分类标签。`info.tags` 是详情全量标签（可达数十条），
-        // 写进本地会把卡片填满并稀释搜索命中，因此不采用；
+        // 只写**列表口径**的分类标签（`FavoriteInfoPatch.tags` 的历史契约；
+        // 120 号起「收藏到本地」与「更新信息」的 tags 都改用
+        // `foundation/online_detail_tags.dart` 的详情全量，不从这里写详情全量）。
         // 接口未返回 category 时为空列表 → 传 null，保留本地原值。
         tags: info.categoryTags.isEmpty
             ? null

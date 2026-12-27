@@ -396,33 +396,57 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  /// 面板的列表在 800×600 测试视口下比手机矮：新建区在列表末尾，先滚到它。
+  Future<void> scrollToCreateFolderInput(WidgetTester tester) async {
+    await tester.scrollUntilVisible(
+      find.text('新建并选中'),
+      120,
+      scrollable: find
+          .descendant(
+            of: find.byType(BottomSheet),
+            matching: find.byType(Scrollable),
+          )
+          .first,
+    );
+    await tester.pumpAndSettle();
+  }
+
   testWidgets(
       'real menu two books two folders completes selection; cancel preserves it',
       (tester) async {
     final logic = await launch(tester);
     await openBatch(tester, logic);
+    expect(find.byType(BottomSheet), findsOneWidget,
+        reason: '2026-12-19 真机反馈后：已下载页复用本地收藏「复制到收藏夹」同一底部面板');
+    expect(find.byType(AlertDialog), findsNothing, reason: '旧单选圆圈对话框已替换');
+    await scrollToCreateFolderInput(tester);
     await tester.enterText(find.byType(TextField), 'Staged');
     await tester.tap(find.text('新建并选中'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('取消'));
+    // 新面板没有「取消」按钮：点遮罩关闭（与本地收藏复制面板同一交互）。
+    await tester.tapAt(const Offset(10, 10));
     await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsNothing);
     expect(logic.selecting, isTrue);
     expect(logic.selectedNum, 2);
     expect(manager.folderNames, isNot(contains('Staged')));
     await openBatch(tester, logic);
     await tester.tap(find.text('A'));
+    await tester.pump();
     await tester.tap(find.text('B'));
-    await tester.tap(find.text('添加到所选收藏夹'));
-    // 对话框提交现在要等真实持久完成：借 runAsync 推进，再有界 pump 到对话框关闭。
-    await until(tester, () => find.byType(AlertDialog).evaluate().isEmpty,
-        reason: '提交必须真实落盘后才关闭对话框');
+    await tester.pump();
+    await tester.tap(find.text('添加到 2 个收藏夹'));
+    // 面板提交现在要等真实持久完成：借 runAsync 推进，再有界 pump 到面板关闭。
+    await until(tester, () => find.byType(BottomSheet).evaluate().isEmpty,
+        reason: '提交必须真实落盘后才关闭面板');
     expect(logic.selecting, isFalse);
     expect(logic.selectedNum, 0);
     expect(logic.selected, everyElement(false));
     expect(find.byType(DownloadPage), findsOneWidget);
     expect(manager.getAllComics('A'), hasLength(2));
     expect(manager.getAllComics('B'), hasLength(2));
-    expect(find.text('已添加 2 本到本地收藏（2 个收藏夹）'), findsOneWidget);
+    expect(find.text('已添加 4 本到 2 个收藏夹'), findsOneWidget,
+        reason: '新汇总口径按关系数报入（2 个收藏夹 × 2 本 = 4）');
     expect(find.byType(SnackBar), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pumpAndSettle();
@@ -436,15 +460,17 @@ void main() {
         "CREATE TRIGGER reject BEFORE INSERT ON B WHEN NEW.target = '123' BEGIN SELECT RAISE(ABORT,'fixture failure'); END;");
     await openBatch(tester, logic);
     await tester.tap(find.text('A'));
+    await tester.pump();
     await tester.tap(find.text('B'));
-    await tester.tap(find.text('添加到所选收藏夹'));
+    await tester.pump();
+    await tester.tap(find.text('添加到 2 个收藏夹'));
     await until(
-        tester, () => find.textContaining('1 项失败').evaluate().isNotEmpty,
+        tester, () => find.textContaining('失败 1 本').evaluate().isNotEmpty,
         reason: '失败必须在真实落盘之后才回报');
     expect(logic.selecting, isTrue);
     expect(logic.selectedNum, 2);
     expect(logic.selected, everyElement(true));
-    expect(find.textContaining('1 项失败'), findsOneWidget);
+    expect(find.textContaining('失败 1 本'), findsOneWidget);
     expect(find.byType(SnackBar), findsNothing);
     expect(manager.getAllComics('A'), hasLength(2));
     expect(manager.getAllComics('B'), hasLength(1));
@@ -452,17 +478,21 @@ void main() {
     db.dispose();
     await openBatch(tester, logic);
     await tester.tap(find.text('A'));
+    await tester.pump();
     await tester.tap(find.text('B'));
-    await tester.tap(find.text('添加到所选收藏夹'));
-    await until(tester, () => find.byType(AlertDialog).evaluate().isEmpty,
-        reason: '重试必须真实落盘后才关闭对话框');
+    await tester.pump();
+    await tester.tap(find.text('添加到 2 个收藏夹'));
+    await until(tester, () => find.byType(BottomSheet).evaluate().isEmpty,
+        reason: '重试必须真实落盘后才关闭面板');
     expect(logic.selecting, isFalse);
     expect(manager.getAllComics('B'), hasLength(2));
     await openBatch(tester, logic);
     await tester.tap(find.text('A'));
+    await tester.pump();
     await tester.tap(find.text('B'));
-    await tester.tap(find.text('添加到所选收藏夹'));
-    await until(tester, () => find.byType(AlertDialog).evaluate().isEmpty,
+    await tester.pump();
+    await tester.tap(find.text('添加到 2 个收藏夹'));
+    await until(tester, () => find.byType(BottomSheet).evaluate().isEmpty,
         reason: '全部已存在也必须真正走完提交');
     expect(logic.selecting, isFalse);
     expect(logic.selectedNum, 0);
@@ -478,9 +508,10 @@ void main() {
     logic.selected[0] = true;
     logic.selectedNum = 1;
     await tester.tap(find.text('A'));
-    await tester.tap(find.text('添加到所选收藏夹'));
-    await until(tester, () => find.byType(AlertDialog).evaluate().isEmpty,
-        reason: '提交必须真实落盘后才关闭对话框');
+    await tester.pump();
+    await tester.tap(find.text('添加到 1 个收藏夹'));
+    await until(tester, () => find.byType(BottomSheet).evaluate().isEmpty,
+        reason: '提交必须真实落盘后才关闭面板');
     expect(manager.getAllComics('A'), hasLength(2));
     expect(logic.selecting, isTrue);
     expect(logic.selectedNum, 1);

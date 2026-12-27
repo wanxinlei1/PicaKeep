@@ -788,6 +788,10 @@ void main() {
     });
 
     setUp(() async {
+      // 重置跨页面实例保留的会话状态（夹 / 组 / 开合 / 网络源展开态）。
+      // 上一条用例停在展开态时若不清，下一条一挂载就会先还原成展开，
+      // 既有"折叠态/本地视图恒展开"类断言会被前序用例污染。
+      MainFavoritesPage.debugResetSession();
       final root = await Directory(p.join(
               workspace.path, 'case-${DateTime.now().microsecondsSinceEpoch}'))
           .create();

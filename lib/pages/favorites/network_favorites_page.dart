@@ -27,6 +27,8 @@ import 'package:picakeep/foundation/illust_cover_size.dart'
     show illustHeaderReadBytes;
 import 'package:picakeep/foundation/image_header_size.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/online_detail_backfill.dart';
+import 'package:picakeep/foundation/online_detail_tags.dart';
 import 'package:picakeep/foundation/local_library_illust_view.dart'
     show illustFallbackAspectRatio;
 import 'package:picakeep/foundation/pixiv_detail_session.dart';
@@ -51,10 +53,14 @@ import 'package:picakeep/pages/online_common/online_card_tag_labels.dart';
 import 'package:picakeep/pages/online_common/online_comic_list_item.dart';
 import 'package:picakeep/pages/online_common/online_waterfall_card.dart';
 import 'package:picakeep/pages/online_common/waterfall_columns.dart';
+// 118 号计划：在线条目 → 本地收藏的唯一构造 + 与本地收藏「复制到收藏夹」
+// 同一套的底部选择面板（2026-12-19 真机反馈后改用它）。
+import 'package:picakeep/pages/online_common/online_comic_favorite_item.dart';
 // 26 号计划 C2：网络收藏多选 → 导出清单。
 import 'package:picakeep/foundation/download_export/download_export_page.dart';
 import 'package:picakeep/foundation/download_export/download_export_preferences.dart';
 import 'package:picakeep/pages/favorites/favorite_export_adapter.dart';
+import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
 import 'package:picakeep/pages/favorites/local_favorites.dart'
     show translateOnlineTag;
 import 'package:picakeep/tools/tags_translation.dart';
@@ -217,6 +223,7 @@ class NetworkFavoriteWidget extends StatefulWidget {
     required this.source,
     required this.onExitSource,
     @visibleForTesting this.batchEntryBuilder,
+    @visibleForTesting this.onlineDetailTagsFetcher,
   });
 
   final ComicSource source;
@@ -228,6 +235,11 @@ class NetworkFavoriteWidget extends StatefulWidget {
   @visibleForTesting
   final NetworkFavoriteBatchEntryBuilder? batchEntryBuilder;
 
+  /// 120 号计划：详情全量 tags 的取数注入口（仅测试注入 fake；生产为 null →
+  /// 走真实网络）。只替换「每源网络取数」，分派与拍平在 `online_detail_tags.dart`。
+  @visibleForTesting
+  final OnlineDetailTagsFetcher? onlineDetailTagsFetcher;
+
   @override
   State<NetworkFavoriteWidget> createState() => _NetworkFavoriteWidgetState();
 }
@@ -236,10 +248,28 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
   final _batchDownloadSession = BatchDownloadSession();
   final _pendingBatchKeys = <String>{};
   final _batchRequestVersions = <String, int>{};
+
+  /// 多选 key → 选中时的条目快照。
+  ///
+  /// `BatchDownloadSession` 只存 key/title，不持有 `BaseComic`；翻页 /
+  /// `_rebuildItems` / 屏蔽过滤 / 循环加载都会重建 `_items`，所以批量「收藏到
+  /// 本地」按 key 取本快照，不反查 `_items`（否则会漏转已选条目）。
+  final _batchSelectedComics = <String, BaseComic>{};
+
   ComicSource? _batchContextSource;
   int? _batchContextGeneration;
   Object? _batchContextAccount;
   bool? _batchContextEnabled;
+
+  /// 本页主动弹出的「收藏到本地」面板 / 单条「转存本地」对话框打开期间为 true。
+  ///
+  /// 两者都是本页自己 push 的模态路由（`showLocalFolderCopySheet` 的
+  /// `showModalBottomSheet` / `_copyToLocal` 的 `showDialog`），打开期间
+  /// `ModalRoute.of(context)?.isCurrent` 会变成 false，但页面并没有离开。
+  /// [{_isBatchRequestCurrent}] 用它豁免路由判据，避免在飞 prepare 返回详情时被
+  /// 误判过期、`discardIfStale` 清掉已选（120 §13.14.9）。离页/切源/换夹仍由
+  /// 其它判据取消（TickerMode、session 活跃、待选 key、版本、来源、夹、账号）。
+  bool _localFavoriteOverlayOpen = false;
 
   // ── 文件夹层 ────────────────────────────────────────────────────────────────
   Map<String, String>? _folders;
@@ -355,7 +385,12 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
   }) =>
       mounted &&
       TickerMode.valuesOf(context).enabled &&
-      (ModalRoute.of(context)?.isCurrent ?? true) &&
+      // 120 §13.14.9：本页主动弹出的收藏面板 / 单条转存对话框会让本 route
+      // 暂时 isCurrent=false，但页面没有离开——期间豁免该判据，避免在飞
+      // prepare 晚到被判过期并 discardIfStale 清掉已选；其余判据仍生效，
+      // 真正离页、切源、换夹、取消选择仍会取消准备。
+      (_localFavoriteOverlayOpen ||
+          (ModalRoute.of(context)?.isCurrent ?? true)) &&
       _batchDownloadSession.isActive &&
       _pendingBatchKeys.contains(key) &&
       _batchRequestVersions[key] == requestVersion &&
@@ -376,6 +411,7 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
   void _cancelBatchSelection() {
     _cancelPendingBatchRequests();
     _batchDownloadSession.cancel();
+    _batchSelectedComics.clear();
   }
 
   Future<void> _toggleBatchSelection(BaseComic comic) async {
@@ -387,6 +423,7 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
         if (mounted) setState(() {});
       }
       _batchDownloadSession.remove(key);
+      _batchSelectedComics.remove(key);
       return;
     }
 
@@ -415,7 +452,10 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
             );
 
         void discardIfStale() {
-          if (sessionIsCurrent()) _batchDownloadSession.remove(key);
+          if (sessionIsCurrent()) {
+            _batchDownloadSession.remove(key);
+            _batchSelectedComics.remove(key);
+          }
         }
 
         try {
@@ -464,6 +504,9 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
         }
       },
     );
+    if (selected && _batchDownloadSession.contains(key)) {
+      _batchSelectedComics[key] = comic;
+    }
     if (!selected && mounted && _batchRequestVersions[key] == requestVersion) {
       setState(() => _pendingBatchKeys.remove(key));
     }
@@ -485,6 +528,9 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
 
   Future<void> _enqueueBatchSelection() async {
     final results = await _batchDownloadSession.enqueueAll(context: context);
+    // 成功/已存在项已移出会话；失败项仍在会话里，保留其快照供重试。
+    _batchSelectedComics.removeWhere(
+        (key, _) => !_batchDownloadSession.contains(key));
     if (!mounted || results.isEmpty) return;
     final added = results.where((result) => result.wasEnqueued).length;
     final existing = results.where((result) => result.alreadyPresent).length;
@@ -502,6 +548,137 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
       status: failed == 0
           ? OperationFeedbackStatus.success
           : OperationFeedbackStatus.failed,
+    );
+  }
+
+  /// 当前多选是否仍与提交时是同一批 key（集合相等）且会话仍活跃。
+  bool _isSameBatchSelection(List<String> submittedKeys) {
+    if (!_batchDownloadSession.isActive) return false;
+    final currentKeys = [
+      for (final s in _batchDownloadSession.selections) s.key
+    ];
+    return currentKeys.length == submittedKeys.length &&
+        submittedKeys.every(currentKeys.contains);
+  }
+
+  /// 把当前多选的网络收藏条目「收藏到本地」（118 号计划 §6.4；120 §13 免等待）。
+  ///
+  /// 按 `session.selections` 的顺序取 [_batchSelectedComics] 快照，经
+  /// [buildOnlineFavoriteItems] 统一构造与去重；**同步**弹出与本地收藏「复制到
+  /// 收藏夹」同一套底部面板（[showLocalFolderCopySheet] 写入模式：无来源夹 + 选中
+  /// 条目），面板写库（列表 tags）完成后返回 [LocalFolderCopyOutcome]。
+  ///
+  /// 120 §13（免等待）：面板之前不再 `await` 取详情，也不显示任何等待/进度提示；
+  /// 面板返回且 `outcome != null`（写库成功）后，**在 `if (!mounted) return;`
+  /// 之前**用 `unawaited` 启动后台静默补全（[backfillLocalFavoriteDetailTags]：
+  /// 对 added/alreadyPresent 关系把 tags 回写为详情全量；失败/空静默，不依赖
+  /// 页面）。提示走 [buildLocalFolderCopySummary] 与 [showLocalFolderCopyFeedback]
+  /// （`verb: '添加'`）。仅在 `outcome.allCompleted` 且提交后选择集合与提交时一致
+  /// 时退出多选态；取消或部分失败保留选择态。
+  Future<void> _collectSelectedToLocalFavorites() async {
+    // 118 既有并发保护：下载提交中不弹写库面板（保留的入口检查）。
+    if (_batchDownloadSession.isSubmitting) return;
+    final selections = _batchDownloadSession.selections;
+    if (selections.isEmpty) return;
+
+    final submittedKeys = [for (final s in selections) s.key];
+    final comics = <BaseComic>[];
+    final missingReasons = <String>[];
+    for (final selection in selections) {
+      final comic = _batchSelectedComics[selection.key];
+      if (comic == null) {
+        missingReasons.add('有选中条目已失效，请重新选择');
+        continue;
+      }
+      comics.add(comic);
+    }
+    // 去重（按 (type.key, target)）与「不支持/空 id」汇总都在纯函数里；
+    // 页面不各自再写一份循环。
+    final built =
+        buildOnlineFavoriteItems(source: widget.source, comics: comics);
+    final items = built.items;
+    final skippedReasons = [...missingReasons, ...built.skipReasons];
+    if (!mounted) return;
+    if (items.isEmpty) {
+      // 全部不能写：没有弹框可弹，直接提示（不写库、不退出选择态）。
+      _showBatchMessage(
+        skippedReasons.isEmpty
+            ? '请先选择要收藏的作品'
+            : '无法收藏到本地：${skippedReasons.toSet().join('；')}',
+        status: OperationFeedbackStatus.partial,
+      );
+      return;
+    }
+
+    // 点击时快照来源：后台补全用它的 sourceKey（不读之后可能已变的 widget.source）。
+    final sourceAtSubmit = widget.source;
+
+    LocalFolderCopyOutcome? outcome;
+    // 120 §13.14.9：面板是本页主动 push 的模态路由，打开期间
+    // `ModalRoute.isCurrent` 变 false；标出「本页主动弹层」让在飞 prepare
+    // 不被误判过期（见 [_isBatchRequestCurrent]）。`finally` 保证关闭/异常/
+    // 提前 return 都会复位。
+    _localFavoriteOverlayOpen = true;
+    try {
+      outcome = await showLocalFolderCopySheet(
+        context,
+        // 写库用列表 tags 的 items；详情全量由写库成功后后台补全回写。
+        comics: List<FavoriteItem>.unmodifiable(items),
+        verb: '添加',
+        multiSelect: true,
+        allowCreateFolder: true,
+        title: '添加到本地收藏',
+      );
+    } catch (_) {
+      if (mounted) {
+        _showBatchMessage('收藏到本地失败，请重试',
+            status: OperationFeedbackStatus.failed);
+      }
+      return;
+    } finally {
+      _localFavoriteOverlayOpen = false;
+    }
+    // ★ 后台补全必须在 `if (!mounted) return;` 之前启动：面板关闭瞬间页面可能已
+    // 卸载；补全不依赖 BuildContext，仍会把 tags 补成详情全量（120 §13 D10）。
+    // 只在写库成功（outcome != null）时启动；取消（null）不补。
+    if (outcome != null) {
+      unawaited(backfillLocalFavoriteDetailTags(
+        sourceKey: sourceAtSubmit.key,
+        relations: outcome.results.values.expand((r) => r.relations),
+        fetcher: widget.onlineDetailTagsFetcher,
+      ));
+    }
+    if (!mounted) return;
+
+    // 跳过原因只能放在面板**关闭后**提示：面板前调 showOperationFeedback 会
+    // 走同一 Overlay 且被模态遮罩盖住。
+    final skippedText = skippedReasons.isEmpty
+        ? null
+        : '未收藏 ${skippedReasons.length} 条：${skippedReasons.toSet().join('；')}';
+    if (outcome == null) {
+      // 取消（点遮罩 / 返回键 / 下拖）：面板未写库、不改选择态；只有存在被跳过的
+      // 条目时才提示原因（无跳过保持静默）。
+      if (skippedText != null) {
+        _showBatchMessage('已取消收藏；$skippedText',
+            status: OperationFeedbackStatus.partial);
+      }
+      return;
+    }
+
+    final sameSelection = _isSameBatchSelection(submittedKeys);
+    if (outcome.allCompleted && sameSelection) {
+      _cancelBatchSelection();
+    }
+    final summary = buildLocalFolderCopySummary(outcome, verb: '添加');
+    if (skippedText == null) {
+      showLocalFolderCopyFeedback(context, outcome, verb: '添加');
+      return;
+    }
+    // 有跳过：结果 + 跳过原因合成**一条**（同一 route 的 feedback host 会同时
+    // 保留多个胶囊，分两次提示会叠两条）；status 与无跳过时同口径，仅附加跳过。
+    _showBatchMessage(
+      '$summary；$skippedText',
+      status: localFolderCopyOutcomeStatus(outcome),
     );
   }
 
@@ -1150,90 +1327,117 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
   }
 
   Future<void> _copyToLocal(BuildContext parentCtx, BaseComic comic) async {
+    final sourceAtSubmit = widget.source;
+    // 118 号计划：统一构造（内置 6 源按真枚举；JS 写 `js:` 包装 + 原始 key 哈希）。
+    // 声明式/未知源只提示、不进对话框、不写库（不再回落到 picacg 错数据）。
+    final build =
+        buildOnlineFavoriteItem(source: sourceAtSubmit, comic: comic);
+    final item = build.item;
+    if (item == null) {
+      _showBatchMessage(build.reason ?? '该来源暂不支持收藏到本地',
+          status: OperationFeedbackStatus.failed);
+      return;
+    }
+    // 120 §13：立即弹对话框（写库用列表 tags 的 item）；详情全量由确认写库成功
+    // 后的后台静默补全回写（见下方 `addComic` 返回后）。
     // 这里只是"取夹名列表"，不是换根/显式刷新：用 ensureReady 等根租约后按需
     // 打开，避免在切根窗口里强行 init 把刚重开的句柄再关一次（generation 抖动）。
     await LocalFavoritesManager().ensureReady();
     if (!parentCtx.mounted) return;
+    if (!identical(widget.source, sourceAtSubmit)) return;
     final folders = LocalFavoritesManager().folderNames;
     String? folder = folders.isEmpty ? null : folders.first;
-    await showDialog<void>(
-      context: parentCtx,
-      builder: (dialogCtx) => StatefulBuilder(
-        builder: (context, setDialogState) => AlertDialog(
-          title: Text('转存本地'.tl),
-          content: folders.isEmpty
-              ? Text('请先创建本地收藏夹'.tl)
-              : DropdownButtonFormField<String>(
-                  initialValue: folder,
-                  decoration: const InputDecoration(
-                    labelText: '收藏夹',
-                    border: OutlineInputBorder(),
+    // 120 §13.14.9：单条转存对话框同样是本页主动 push 的模态路由，打开期间
+    // `ModalRoute.isCurrent` 变 false；标出「本页主动弹层」让在飞 prepare 不被
+    // 误判过期（见 [_isBatchRequestCurrent]）。`finally` 保证关闭/异常都复位。
+    _localFavoriteOverlayOpen = true;
+    try {
+      await showDialog<void>(
+        context: parentCtx,
+        builder: (dialogCtx) => StatefulBuilder(
+          builder: (context, setDialogState) => AlertDialog(
+            title: Text('转存本地'.tl),
+            content: folders.isEmpty
+                ? Text('请先创建本地收藏夹'.tl)
+                : DropdownButtonFormField<String>(
+                    initialValue: folder,
+                    decoration: const InputDecoration(
+                      labelText: '收藏夹',
+                      border: OutlineInputBorder(),
+                    ),
+                    items: [
+                      for (final name in folders)
+                        DropdownMenuItem(value: name, child: Text(name)),
+                    ],
+                    onChanged: (v) => setDialogState(() => folder = v),
                   ),
-                  items: [
-                    for (final name in folders)
-                      DropdownMenuItem(value: name, child: Text(name)),
-                  ],
-                  onChanged: (v) => setDialogState(() => folder = v),
-                ),
-          actions: [
-            TextButton(
-              onPressed: () => Navigator.pop(dialogCtx),
-              child: Text('取消'.tl),
-            ),
-            FilledButton(
-              onPressed: folder == null
-                  ? null
-                  : () async {
-                      final target = folder!;
-                      final item = FavoriteItem(
-                        target: comic.id,
-                        name: comic.title,
-                        coverPath: comic.cover,
-                        author: resolveSourceAuthors(
-                          source: widget.source.key,
-                          flatTags: comic.tags,
-                          fallbackAuthor: comic.subTitle,
-                        ).join(', '),
-                        type: _favoriteTypeForSource(widget.source.key),
-                        tags: comic.tags,
-                      );
-                      // 写库是持久完成 Future：先 await，再关对话框与提示。
-                      // 关掉对话框后只用 parentCtx（它还活着），不能用已销毁的
-                      // dialogCtx 弹提示，否则提示随对话框一起消失。
-                      LocalFavoriteAddStatus status;
-                      try {
-                        status = await LocalFavoritesManager()
-                            .addComic(target, item);
-                      } catch (_) {
-                        status = LocalFavoriteAddStatus.failed;
-                      }
-                      if (!parentCtx.mounted) return;
-                      Navigator.pop(dialogCtx);
-                      showOperationFeedback(
-                          parentCtx,
-                          status == LocalFavoriteAddStatus.failed
-                              ? '转存失败，请重试'
-                              : status == LocalFavoriteAddStatus.alreadyPresent
-                                  ? '已在本地收藏夹中'
-                                  : '已转存本地',
-                          kind: OperationFeedbackKind.localFavorite,
-                          // 042：只有「新增了一条本地收藏关系」才播填充；
-                          // 已存在（existing）与失败都不播，别把 existing 当取消。
-                          favoriteTarget: status == LocalFavoriteAddStatus.added
-                              ? true
-                              : null,
-                          status: status == LocalFavoriteAddStatus.failed
-                              ? OperationFeedbackStatus.failed
-                              : status == LocalFavoriteAddStatus.alreadyPresent
-                                  ? OperationFeedbackStatus.existing
-                                  : OperationFeedbackStatus.success);
-                    },
-              child: Text('确认'.tl),
-            ),
-          ],
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.pop(dialogCtx),
+                child: Text('取消'.tl),
+              ),
+              FilledButton(
+                onPressed: folder == null
+                    ? null
+                    : () async {
+                        final target = folder!;
+                        // 写库是持久完成 Future：先 await，再关对话框与提示。
+                        // 关掉对话框后只用 parentCtx（它还活着），不能用已销毁的
+                        // dialogCtx 弹提示，否则提示随对话框一起消失。
+                        LocalFavoriteAddStatus status;
+                        try {
+                          status = await LocalFavoritesManager()
+                              .addComic(target, item);
+                        } catch (_) {
+                          status = LocalFavoriteAddStatus.failed;
+                        }
+                        // ★ 写库成功后、`if (!parentCtx.mounted) return;` **之前**启动
+                        // 后台补全（120 §13 D10）：不依赖页面/Context，页面同时卸载
+                        // 也会把 tags 补成详情全量；failed（未写入）不补。
+                        if (status != LocalFavoriteAddStatus.failed) {
+                          unawaited(backfillLocalFavoriteDetailTags(
+                            sourceKey: sourceAtSubmit.key,
+                            relations: [
+                              LocalFavoriteRelationResult(
+                                target,
+                                item.target,
+                                item.type,
+                                status,
+                              ),
+                            ],
+                            fetcher: widget.onlineDetailTagsFetcher,
+                          ));
+                        }
+                        if (!parentCtx.mounted) return;
+                        Navigator.pop(dialogCtx);
+                        showOperationFeedback(
+                            parentCtx,
+                            status == LocalFavoriteAddStatus.failed
+                                ? '转存失败，请重试'
+                                : status == LocalFavoriteAddStatus.alreadyPresent
+                                    ? '已在本地收藏夹中'
+                                    : '已转存本地',
+                            kind: OperationFeedbackKind.localFavorite,
+                            // 042：只有「新增了一条本地收藏关系」才播填充；
+                            // 已存在（existing）与失败都不播，别把 existing 当取消。
+                            favoriteTarget: status == LocalFavoriteAddStatus.added
+                                ? true
+                                : null,
+                            status: status == LocalFavoriteAddStatus.failed
+                                ? OperationFeedbackStatus.failed
+                                : status == LocalFavoriteAddStatus.alreadyPresent
+                                    ? OperationFeedbackStatus.existing
+                                    : OperationFeedbackStatus.success);
+                      },
+                child: Text('确认'.tl),
+              ),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    } finally {
+      _localFavoriteOverlayOpen = false;
+    }
   }
 
   Future<void> _removeFavorite(BaseComic comic) async {
@@ -1728,6 +1932,7 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
           session: _batchDownloadSession,
           onCancel: _cancelBatchSelection,
           onDownload: _enqueueBatchSelection,
+          onAddToLocalFavorite: _collectSelectedToLocalFavorites,
           onExportManifest: _exportSelectedFavoritesManifest,
           // 53 号计划 C6：旧「正在准备/提交下载…」浮层由新的操作任务队列接管，
           // 关闭旧 binding 避免双通道同屏（与探索/搜索结果页同款）。
@@ -1841,6 +2046,7 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
           session: _batchDownloadSession,
           onCancel: _cancelBatchSelection,
           onDownload: _enqueueBatchSelection,
+          onAddToLocalFavorite: _collectSelectedToLocalFavorites,
           onExportManifest: _exportSelectedFavoritesManifest,
           // 53 号计划 C6：旧浮层由操作任务队列接管，关闭旧 binding 避免双通道。
           disableLegacyFeedback: true,
@@ -2084,20 +2290,6 @@ List<UntranslatedTagObservation> buildNetworkFavoritesTagObservations({
     ));
   }
   return result;
-}
-
-FavoriteType _favoriteTypeForSource(String? key) {
-  switch (key) {
-    case 'jm':
-      return FavoriteType.jm;
-    case 'ehentai':
-      return FavoriteType.ehentai;
-    case 'nhentai':
-      return FavoriteType.nhentai;
-    case 'picacg':
-    default:
-      return FavoriteType.picacg;
-  }
 }
 
 // ─────────────────────────────────────────────────────────────────────────────

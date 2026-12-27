@@ -1167,6 +1167,13 @@ class CustomDownloadedItem extends DownloadedItem {
 
   final String cover;
 
+  /// 上传者（JS 源详情 `JsComicDetail.uploader`；没有则空串）。
+  ///
+  /// 仅 JS 下载记录写入（`online_download_manager` 的 JS 分支 + 队列恢复），
+  /// 本地详情页据它显示「上传者」行（120 号计划）。旧记录缺该键 → `''`，
+  /// 与 EH 无上传者时一致（`add()` 会过滤空串，不显示空行）。
+  final String uploader;
+
   /// 作品宽度 / 高度（像素）。**可空**，缺失一律 `null`。
   ///
   /// 用途：列表按真实比例预排版（瀑布流按比例算高度），避免"先按占位比例渲染、
@@ -1203,6 +1210,7 @@ class CustomDownloadedItem extends DownloadedItem {
     this.height,
     this.pageCount,
     this.authorId,
+    this.uploader = '',
   });
 
   @override
@@ -1236,6 +1244,7 @@ class CustomDownloadedItem extends DownloadedItem {
         "height": height,
         "pageCount": pageCount,
         "authorId": authorId,
+        "uploader": uploader,
       };
 
   CustomDownloadedItem.fromJson(Map<String, dynamic> json)
@@ -1260,7 +1269,8 @@ class CustomDownloadedItem extends DownloadedItem {
         pageCount = _positivePageCount(json['pageCount']),
         authorId = json['authorId']?.toString().trim().isNotEmpty == true
             ? json['authorId'].toString().trim()
-            : null;
+            : null,
+        uploader = json['uploader']?.toString() ?? '';
 
   static int? _positivePageCount(Object? value) {
     final number = value is num ? value : num.tryParse(value?.toString() ?? '');

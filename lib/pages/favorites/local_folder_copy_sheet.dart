@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 
 import 'package:picakeep/components/animated_check_icon.dart';
 import 'package:picakeep/components/group_tab_bar.dart';
+import 'package:picakeep/components/operation_feedback.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 
@@ -19,6 +20,9 @@ import 'package:picakeep/foundation/local_favorites.dart';
 ///    [targetFailures] 里 —— 其余目标夹的结果照常保留（失败隔离，见面板提交逻辑）。
 /// 3. **只选目标**（更新信息，`selectionOnly: true`）：不写库，[results] /
 ///    [targetFailures] / [comics] 为空，只有 [targets]。
+/// 4. **无来源夹写入**（收藏到本地，`selectionOnly: false` + `sourceFolder: null`
+///    + 非空 `comics`）：结果口径同多目标写入（[targets] 全部目标、[results]
+///    逐夹真实结果、[targetFailures] 整夹异常）。
 class LocalFolderCopyOutcome {
   /// 单目标写入（复制 / 移动的既有路径）。
   LocalFolderCopyOutcome.single({
@@ -69,6 +73,32 @@ class LocalFolderCopyOutcome {
 
   /// 只选目标、没有写库。调用方据此区分"选择结果"和"写入结果"。
   final bool selectedOnly;
+
+  /// 跨目标夹累加的**新增关系数**（与 [buildLocalFolderCopySummary] 同口径）。
+  int get addedRelations =>
+      results.values.fold<int>(0, (sum, r) => sum + r.addedRelations);
+
+  /// 跨目标夹累加的**已存在关系数**。
+  int get alreadyPresentRelations =>
+      results.values.fold<int>(0, (sum, r) => sum + r.alreadyPresentRelations);
+
+  /// 跨目标夹累加的**失败关系数**；整夹写入抛异常时该夹涉及的 [comics] 条
+  /// 都算失败（与 [buildLocalFolderCopySummary] 同一口径）。
+  int get failedRelations =>
+      results.values.fold<int>(0, (sum, r) => sum + r.failedRelations) +
+      targetFailures.length * comics.length;
+
+  /// 是否全部完成（含「全部已存在」）：每个目标夹都有写入结果、没有逐关系
+  /// 失败、也没有整夹写入异常。只选模式恒为 false（没有写库）。
+  ///
+  /// 「收藏到本地」据此决定是否退出选择态（沿用 `LocalFavoriteBatchResult`
+  /// 的 `allCompleted` 语义）；部分失败 / 整夹异常保留选择态可重试。
+  bool get allCompleted =>
+      !selectedOnly &&
+      targets.isNotEmpty &&
+      results.length == targets.length &&
+      targetFailures.isEmpty &&
+      results.values.every((r) => r.failedRelations == 0);
 
   /// 旧调用方兼容：单目标写入模式下的唯一目标。
   ///
@@ -128,14 +158,30 @@ class LocalFolderTargetFolder {
 /// - 复制（多目标）：`multiSelect: true`，勾多个目标夹，确认后**逐夹串行**写入；
 /// - 更新信息（只选目标）：`multiSelect: true, selectionOnly: true`，勾选出的
 ///   收藏夹即时回传，**不写库** —— 更新流程要逐个夹开进度框，写入时机在调用方。
+/// - 无来源夹写入（收藏到本地，2026-12-19 起）：`sourceFolder: null` +
+///   非空 `comics` + `multiSelect: true`。在线条目不是从某个本地夹来的，没有
+///   「来源」夹可排除/标注；候选夹仍取组快照，行尾出 Checkbox、底栏按钮实时报
+///   勾选数，确认后由本面板逐夹串行写完再返回（与复制多目标同一套写入与失败
+///   隔离）。[verb] 传「添加」时文案读作「添加到 N 个收藏夹」。
+///
+/// [allowCreateFolder] 为 true 时面板列表末尾多一块「新收藏夹名称 + 新建并选中」
+/// （默认 false，既有复制 / 移动 / 更新信息调用零变化）；「收藏到本地」4 处传
+/// true。新建夹同在线详情页「本地」页签的口径：名字先记为「待新建」并自动勾选，
+/// 提交时才 `createFolder`（取消面板不会留下空夹）；已有同名夹直接切到它所在组
+/// 并选中，不重复创建。
 ///
 /// [comics] 为 null ⇒ **整夹**模式：写入 [sourceFolder] 的**全部**漫画；
 /// 传入列表 ⇒ 只写这一批（漫画多选栏的「移动 / 复制」用它）。
 ///
-/// [verb] 只影响写入模式的文案（底栏「复制到…」/「移动到…」）。
+/// [verb] 只影响写入模式的文案（底栏「复制到…」/「移动到…」/「添加到…」）。
+///
+/// [titleTrailing] 可选：标题行右侧的紧凑附加控件（124 §124.10 F3：「更新卡片
+/// 信息」弹窗把自动更新开关移到标题行，不再占底栏）。默认 null，标题行与既有
+/// 调用零变化；标题过长时自己省略，trailing 不被压缩。
 ///
 /// [sourceFolder] 只有写入模式需要（只选模式没有"来源"）；为 null 时按只选模式
-/// 处理（`selectionOnly` 必须为 true，否则断言失败）。
+/// 处理（`selectionOnly` 必须为 true），**或**在写入模式下配合非空 [comics]
+/// 作为「无来源夹的外部写入」。两者都不满足时断言失败。
 ///
 /// 返回 null = 用户取消（点遮罩 / 返回键 / 下拖关闭，零副作用）；否则返回
 /// [LocalFolderCopyOutcome]。写入模式返回时**写入已经完成** —— 本函数不会在
@@ -149,14 +195,17 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
   bool selectionOnly = false,
   String? title,
   String? hint,
+  Widget? titleTrailing,
   String Function(int selectedCount)? confirmLabelBuilder,
   List<LocalFolderTargetGroup> targetGroups = const <LocalFolderTargetGroup>[],
   List<LocalFolderTargetFolder> targetFolders =
       const <LocalFolderTargetFolder>[],
+  bool allowCreateFolder = false,
+  Widget? footer,
 }) {
   assert(
-    selectionOnly || sourceFolder != null,
-    '写入模式必须给出来源收藏夹（sourceFolder）',
+    selectionOnly || sourceFolder != null || comics != null,
+    '写入模式必须给出来源收藏夹（sourceFolder）或要写入的漫画（comics）',
   );
   assert(
     !selectionOnly || sourceFolder == null,
@@ -165,6 +214,10 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
   assert(
     selectionOnly || targetFolders.isEmpty,
     '只选模式的候选夹只在 selectionOnly 下使用',
+  );
+  assert(
+    !(selectionOnly && allowCreateFolder),
+    '只选模式不写库，不能开新建收藏夹（待建夹要到提交写入时才创建）',
   );
   return showModalBottomSheet<LocalFolderCopyOutcome>(
     context: context,
@@ -179,9 +232,12 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
       selectionOnly: selectionOnly,
       title: title,
       hint: hint,
+      titleTrailing: titleTrailing,
       confirmLabelBuilder: confirmLabelBuilder,
       targetGroups: targetGroups,
       targetFolders: targetFolders,
+      allowCreateFolder: allowCreateFolder,
+      footer: footer,
     ),
   );
 }
@@ -194,9 +250,16 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
 ///   那个夹的 [LocalFolderCopyOutcome.comics] 本全部计入失败数，并取第一条原因；
 /// - **单目标**时逐字保持改版前的四条文案（`_placeSelectedTo` 的复制分支一直用
 ///   这套话术，用户已经熟悉），多目标才换"复制到 N 个收藏夹"的汇总口径。
-String buildLocalFolderCopySummary(LocalFolderCopyOutcome outcome) {
+///
+/// [verb] 是文案里的写入动词；**默认「复制」逐字保持既有调用（复制 / 移动）的
+/// 文案不回归**，只有动词不同的调用才传（「收藏到本地」传「添加」→「已添加 N 本
+/// 到 N 个收藏夹」）。只改动词位置，不改计数口径。
+String buildLocalFolderCopySummary(
+  LocalFolderCopyOutcome outcome, {
+  String verb = '复制',
+}) {
   final targets = outcome.targets;
-  if (targets.isEmpty) return '没有可复制的目标收藏夹';
+  if (targets.isEmpty) return '没有可$verb的目标收藏夹';
 
   var added = 0;
   var already = 0;
@@ -229,15 +292,15 @@ String buildLocalFolderCopySummary(LocalFolderCopyOutcome outcome) {
   // ── 单目标：与改版前逐字一致 ──────────────────────────────────────────────
   if (targets.length == 1) {
     final target = targets.first;
-    if (failed > 0) return '有 $failed 本复制到「$target」失败，请重试';
+    if (failed > 0) return '有 $failed 本$verb到「$target」失败，请重试';
     if (already > 0 && added == 0) return '「$target」中已有这 $already 本';
-    if (added == 0) return '没有需要复制的新漫画';
-    return '已复制 $added 本到「$target」';
+    if (added == 0) return '没有需要$verb的新漫画';
+    return '已$verb $added 本到「$target」';
   }
 
   // ── 多目标：先说是哪几个夹，再报新增 / 已存在 / 失败 ─────────────────────
   if (failed > 0) {
-    final summary = '复制完成：新增 $added 本到 ${targets.length} 个收藏夹，'
+    final summary = '$verb完成：新增 $added 本到 ${targets.length} 个收藏夹，'
         '已存在 $already 本，失败 $failed 本';
     return firstError == null ? summary : '$summary。原因示例：$firstError';
   }
@@ -245,9 +308,60 @@ String buildLocalFolderCopySummary(LocalFolderCopyOutcome outcome) {
     return '选中的 ${targets.length} 个收藏夹里都已有这 $already 本';
   }
   if (already > 0) {
-    return '已复制 $added 本到 ${targets.length} 个收藏夹（另有 $already 本已存在）';
+    return '已$verb $added 本到 ${targets.length} 个收藏夹（另有 $already 本已存在）';
   }
-  return '已复制 $added 本到 ${targets.length} 个收藏夹';
+  return '已$verb $added 本到 ${targets.length} 个收藏夹';
+}
+
+/// 把写入模式的 [LocalFolderCopyOutcome] 汇总成**一条**操作反馈（不写库、
+/// 不改选择态，调用方在面板关闭后调用）。
+///
+/// 状态口径与 `showLocalFavoriteResultFeedback(batch: true)` 一致：有失败 →
+/// 有新增为 `partial`、否则 `failed`；全部已存在 → `existing`；其它 →
+/// `success`。`favoriteTarget` 只在确有新增关系时置 true（播填充动效）。
+///
+/// 只用于写入完成的结果（`outcome.selectedOnly` 为 false）；跳过条目的说明由
+/// 调用方另拼进同一条提示（避免同一 route 的 feedback host 叠两条）。
+///
+/// 「有跳过条目」时调用方仍用 [localFolderCopyOutcomeStatus] 取同一状态，别手工
+/// 另写一份分支（否则「全部已存在 + 有跳过」会被误报成 `partial`）。
+void showLocalFolderCopyFeedback(
+  BuildContext context,
+  LocalFolderCopyOutcome outcome, {
+  String verb = '复制',
+}) {
+  assert(!outcome.selectedOnly, '只选模式没有写入结果，不该按写入结果提示');
+  final added = outcome.addedRelations;
+  showOperationFeedback(
+    context,
+    buildLocalFolderCopySummary(outcome, verb: verb),
+    kind: OperationFeedbackKind.localFavorite,
+    status: localFolderCopyOutcomeStatus(outcome),
+    favoriteTarget: added > 0 ? true : null,
+  );
+}
+
+/// 写入结果的反馈**状态**口径（与 [showLocalFolderCopyFeedback] 同一判定）。
+///
+/// - 有失败：有新增为 [OperationFeedbackStatus.partial]，否则 `failed`；
+/// - 没有新增、但已有已存在项：`existing`（全部已存在）；
+/// - 其它：`success`。
+///
+/// 「有跳过条目」的调用方把跳过原因并入同一条提示时，**状态也走本函数**：
+/// 全部已存在仍是 `existing`，不能因为「有跳过」就退化成 `partial`。
+OperationFeedbackStatus localFolderCopyOutcomeStatus(
+    LocalFolderCopyOutcome outcome) {
+  final added = outcome.addedRelations;
+  final failed = outcome.failedRelations;
+  if (failed > 0) {
+    return added > 0
+        ? OperationFeedbackStatus.partial
+        : OperationFeedbackStatus.failed;
+  }
+  if (added == 0 && outcome.alreadyPresentRelations > 0) {
+    return OperationFeedbackStatus.existing;
+  }
+  return OperationFeedbackStatus.success;
 }
 
 class _LocalFolderCopySheet extends StatefulWidget {
@@ -259,12 +373,18 @@ class _LocalFolderCopySheet extends StatefulWidget {
     this.selectionOnly = false,
     this.title,
     this.hint,
+    this.titleTrailing,
     this.confirmLabelBuilder,
     this.targetGroups = const <LocalFolderTargetGroup>[],
     this.targetFolders = const <LocalFolderTargetFolder>[],
+    this.allowCreateFolder = false,
+    this.footer,
   });
 
-  /// 来源夹名：既用于读全集，也用于在列表里**禁用并标注「来源」**。只选模式为 null。
+  /// 来源夹名：既用于读全集，也用于在列表里**禁用并标注「来源」**。
+  ///
+  /// 只选模式为 null；写入模式也可以为 null（无来源夹的外部写入，例如在线条目
+  /// 收藏到本地）——此时必须传非空 [comics]。
   final String? sourceFolder;
 
   /// 要写入目标夹的漫画；null = 整夹（读 [sourceFolder] 的全集）。
@@ -291,6 +411,12 @@ class _LocalFolderCopySheet extends StatefulWidget {
   /// 标题下方说明文案；为空时按模式给默认文案。
   final String? hint;
 
+  /// 标题行右侧的附加控件（124 §124.10 F3）：与标题同一行、靠右；默认 null。
+  ///
+  /// 用 [Expanded] 包标题 + 尾随控件，标题过长时自己省略而不是把控件顶出屏；
+  /// 360dp 下「更新卡片信息」+「自动更新信息 [开关] ⓘ」实测能同行走完。
+  final Widget? titleTrailing;
+
   /// 多选 / 只选模式下底栏按钮文案生成器（入参 = 当前勾选数）。
   ///
   /// 例如更新信息传 `(n) => '更新选中的 $n 个'`；为空时用通用文案。
@@ -302,6 +428,17 @@ class _LocalFolderCopySheet extends StatefulWidget {
   /// 只选模式的候选夹；分组为空时平铺显示。
   final List<LocalFolderTargetFolder> targetFolders;
 
+  /// 是否在列表末尾提供「新收藏夹名称 + 新建并选中」（默认 false，既有调用零变化）。
+  final bool allowCreateFolder;
+
+  /// 可选底栏插槽（放在提交按钮上方、与底栏同宽同边距）。
+  ///
+  /// 保留为通用槽位。124 §124.2 曾用它放「更新卡片信息」弹窗底部的自动更新
+  /// 开关；§124.10 F3 按用户反馈把开关移到标题行（`titleTrailing`），更新信息
+  /// 弹窗不再使用它。其它调用方（复制 / 移动 / 添加到收藏）仍默认 null、布局
+  /// 零变化。
+  final Widget? footer;
+
   @override
   State<_LocalFolderCopySheet> createState() => _LocalFolderCopySheetState();
 }
@@ -312,15 +449,22 @@ class _FolderEntry {
     required this.name,
     required this.count,
     this.isSource = false,
+    this.pending = false,
   });
 
   final String name;
   final int count;
   final bool isSource;
+
+  /// 本次会话里「待新建」的夹（提交时才真正 createFolder）。
+  final bool pending;
 }
 
 class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   final LocalFavoritesManager _manager = LocalFavoritesManager();
+
+  /// 「新收藏夹名称」输入框（仅 [widget.allowCreateFolder] 时渲染）。
+  final TextEditingController _folderNameController = TextEditingController();
 
   LocalFavoriteGroupService get _groupService =>
       LocalFavoriteGroupService.instance;
@@ -342,6 +486,13 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   /// 夹名是与数据层一致的稳定身份（夹在组间移动后名字不变）。
   final Set<String> _selectedTargets = <String>{};
 
+  /// 本次会话「待新建」的夹 → 它要落进的组 id。
+  ///
+  /// 与在线详情页「本地」页签的 `_localPending` 同一模式：新建只暂存（列表里出
+  /// 「待新建」行并自动勾选），提交时才真正 `createFolder`；取消面板不建空夹。
+  /// value 为 `null` 表示旧 flat 语义（进默认组）。
+  final Map<String, String?> _pendingFolderGroups = <String, String?>{};
+
   /// 来源夹里的漫画总数（异步读一次，用于说明与按钮文案）。
   int? _sourceCount;
 
@@ -358,6 +509,12 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   bool get _selectionMode => widget.selectionOnly;
 
   bool get _multiSelection => widget.multiSelect;
+
+  @override
+  void dispose() {
+    _folderNameController.dispose();
+    super.dispose();
+  }
 
   @override
   void initState() {
@@ -444,7 +601,7 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
       ];
     }
     final source = widget.sourceFolder;
-    return <_FolderEntry>[
+    final entries = <_FolderEntry>[
       for (final folder in _groupService.foldersOf(groupId ?? ''))
         _FolderEntry(
           name: folder.folderName,
@@ -452,6 +609,14 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
           isSource: source != null && folder.folderName == source,
         ),
     ];
+    // 待新建的夹按记下的归属组显示（组快照还没认识它，但用户得看得见自己
+    // 刚输入的名字并看到勾选态）；已经建好的同名夹不再重复列。
+    for (final entry in _pendingFolderGroups.entries) {
+      if (entry.value != groupId) continue;
+      if (entries.any((folder) => folder.name == entry.key)) continue;
+      entries.add(_FolderEntry(name: entry.key, count: 0, pending: true));
+    }
+    return entries;
   }
 
   List<_FolderEntry> get _visibleFolders =>
@@ -536,6 +701,81 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
     });
   }
 
+  /// 当前组显示名（「将建在「X」分组」用）。
+  String get _effectiveGroupName {
+    final id = _effectiveGroupId;
+    for (final group in _groupService.groups) {
+      if (group.groupId == id) return group.displayName;
+    }
+    return '默认';
+  }
+
+  /// 「新建并选中」：输入的新收藏夹名记为待新建（归属当前组）并立即选中。
+  ///
+  /// 口径与在线详情页「本地」页签 / 旧批量选夹对话框一致：
+  /// - 空名 / 含英文双引号 → 就地报错（`_error`），不建夹；
+  /// - 已有同名夹 → 不重复建，切到它所在组并选中（多选追加；单选成为唯一目标）；
+  /// - 新名字 → 暂存 `_pendingFolderGroups`，行尾出「待新建」标签并自动勾选；
+  ///   提交前取消勾选则不建。
+  void _createFolderDraft() {
+    if (_busy) return;
+    final name = _folderNameController.text.trim();
+    if (name.isEmpty || name.contains('"')) {
+      setState(() => _error = name.isEmpty ? '请输入收藏夹名称' : '收藏夹名称不合法');
+      return;
+    }
+    setState(() {
+      _error = null;
+      final existingGroup = _groupService.groupIdOfFolder(name);
+      if (existingGroup != null) {
+        // 已经存在（可能在另一个组）：切过去，保证用户看得见选中态。
+        _userPickedGroup = true;
+        _selectedGroupId = existingGroup;
+      } else {
+        _pendingFolderGroups[name] = _effectiveGroupId;
+      }
+      if (_multiSelection) {
+        _selectedTargets.add(name);
+      } else {
+        _selectedTargets
+          ..clear()
+          ..add(name);
+      }
+      _folderNameController.clear();
+    });
+  }
+
+  /// 提交时把「待新建」的目标夹真正建出来（逐夹 await，创建失败记原因不抛）。
+  ///
+  /// 返回 `夹名 → 失败原因`；创建成功的从 `_pendingFolderGroups` 移除（之后重试
+  /// 不再重复创建，`foldersOf` 已是真实夹行），已存在同名夹直接当成功。
+  Future<Map<String, String>> _ensurePendingFolders(
+      List<String> targets) async {
+    final failures = <String, String>{};
+    var changed = false;
+    for (final target in targets) {
+      if (!_pendingFolderGroups.containsKey(target)) continue;
+      if (_manager.folderNames.contains(target)) {
+        _pendingFolderGroups.remove(target);
+        changed = true;
+        continue;
+      }
+      try {
+        await _manager.createFolder(
+          target,
+          FavoriteFolderCreateTarget.current,
+          _pendingFolderGroups[target],
+        );
+        _pendingFolderGroups.remove(target);
+        changed = true;
+      } catch (e) {
+        failures[target] = '无法创建「$target」：$e';
+      }
+    }
+    if (changed && mounted) setState(() {});
+    return failures;
+  }
+
   void _selectGroup(String groupId) {
     if (_busy || groupId == _effectiveGroupId) return;
     setState(() {
@@ -605,6 +845,16 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
         });
         return;
       }
+      // 新建夹：提交时先落库（创建失败留在面板显示原因，重试可再建）。
+      final creationFailures = await _ensurePendingFolders(<String>[target]);
+      if (creationFailures.isNotEmpty) {
+        if (!mounted) return;
+        setState(() {
+          _busy = false;
+          _error = creationFailures[target];
+        });
+        return;
+      }
       final result = await _manager.addComicsToFolders(
         <String>[target],
         comics,
@@ -661,9 +911,23 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
       }
       final results = <String, LocalFavoriteBatchResult>{};
       final failures = <String, String>{};
+      // 新建夹先落库；创建失败的夹计入 targetFailures、不再调 addComicsToFolders
+      // （夹不存在只会再抛一次），其余夹照常写入（失败隔离）。
+      final creationFailures = await _ensurePendingFolders(targets);
       var perTargetTotal = comics.length;
       var completedBase = 0;
       for (final target in targets) {
+        final creationError = creationFailures[target];
+        if (creationError != null) {
+          failures[target] = creationError;
+          completedBase += perTargetTotal;
+          if (mounted) {
+            setState(() {
+              _progress = (completedBase, perTargetTotal * targets.length);
+            });
+          }
+          continue;
+        }
         try {
           final result = await _manager.addComicsToFolders(
             <String>[target],
@@ -733,8 +997,10 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   }
 
   String get _headerHint {
+    final custom = widget.hint;
+    if (custom != null) return custom;
     if (_selectionMode) {
-      return widget.hint ?? (_multiSelection ? '可多选目标收藏夹' : '选择一个目标收藏夹');
+      return _multiSelection ? '可多选目标收藏夹' : '选择一个目标收藏夹';
     }
     final count = _sourceCount;
     final verb = widget.verb;
@@ -810,14 +1076,23 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
           ),
           const SizedBox(height: 4),
           Padding(
-            padding: const EdgeInsets.fromLTRB(20, 8, 20, 0),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _title,
-                style: theme.textTheme.titleMedium
-                    ?.copyWith(fontWeight: FontWeight.w600),
-              ),
+            // 标题行：标题占剩余宽度（放不下就省略），可选 trailing 靠右、不参与
+            // 压缩（124 §124.10 F3）。无 trailing 时与原「左对齐标题」完全一致。
+            padding: EdgeInsets.fromLTRB(
+                20, 8, widget.titleTrailing == null ? 20 : 8, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    _title,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                if (widget.titleTrailing != null) widget.titleTrailing!,
+              ],
             ),
           ),
           Padding(
@@ -863,6 +1138,11 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
             padding: const EdgeInsets.symmetric(horizontal: 16),
             child: Divider(height: 1, color: scheme.outlineVariant),
           ),
+          if (widget.footer != null)
+            Padding(
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+              child: widget.footer!,
+            ),
           SafeArea(
             top: false,
             // 底栏口径与收藏面板一致：左右 16、上 12、下 20，按钮自己 56 高。
@@ -881,41 +1161,132 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
     ThemeData theme,
     ColorScheme scheme,
   ) {
-    if (!_selectionMode && _groupService.groups.isEmpty) {
-      // 组快照还没就绪（或上下文受限）：不能伪装成"这个组一个夹都没有"。
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 24),
+    final groupUnavailable = !_selectionMode && _groupService.groups.isEmpty;
+    final folders = _visibleFolders;
+    final noCandidate = _selectionMode &&
+        widget.targetGroups.isEmpty &&
+        widget.targetFolders.isEmpty;
+    if (!widget.allowCreateFolder) {
+      // 既有调用（复制 / 移动 / 更新信息）：保持原样（Center 空态），零视觉回归。
+      if (groupUnavailable) {
+        // 组快照还没就绪（或上下文受限）：不能伪装成"这个组一个夹都没有"。
+        return Center(
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 24),
+            child: Text(
+              '收藏分组暂不可用，请稍后重试',
+              textAlign: TextAlign.center,
+              style: theme.textTheme.bodyMedium
+                  ?.copyWith(color: scheme.onSurfaceVariant),
+            ),
+          ),
+        );
+      }
+      if (folders.isEmpty) {
+        return Center(
           child: Text(
-            '收藏分组暂不可用，请稍后重试',
-            textAlign: TextAlign.center,
+            noCandidate ? '还没有收藏夹' : '这个分组还没有收藏夹',
             style: theme.textTheme.bodyMedium
                 ?.copyWith(color: scheme.onSurfaceVariant),
           ),
-        ),
+        );
+      }
+      return ListView(
+        controller: scrollController,
+        // 与收藏面板本地页签同一套列表内边距，行左边缘对齐。
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+        children: [
+          for (final folder in folders)
+            _buildFolderRow(folder: folder, theme: theme, scheme: scheme),
+        ],
       );
     }
-    final folders = _visibleFolders;
-    if (folders.isEmpty) {
-      final noCandidate = _selectionMode &&
-          widget.targetGroups.isEmpty &&
-          widget.targetFolders.isEmpty;
-      return Center(
+    // 允许新建收藏夹：空态 / 待新建行 / 新建区都放进同一个可滚动列表 —— 键盘
+    // 弹出、夹多或字号大时整块可滚，不会把固定列挤出 RenderFlex overflow（旧
+    // 批量选夹对话框也是把新建区放进 SingleChildScrollView 的同一考虑）。
+    return ListView(
+      controller: scrollController,
+      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
+      children: [
+        if (groupUnavailable)
+          _buildListHint('收藏分组暂不可用，请稍后重试', theme, scheme)
+        else if (folders.isEmpty)
+          _buildListHint(
+              noCandidate ? '还没有收藏夹' : '这个分组还没有收藏夹', theme, scheme)
+        else
+          for (final folder in folders)
+            _buildFolderRow(folder: folder, theme: theme, scheme: scheme),
+        _buildCreateFolderSection(theme, scheme),
+      ],
+    );
+  }
+
+  /// 列表里的空态/提示文案（仅 [widget.allowCreateFolder] 的列表用；既有调用保持
+  /// 原来的 Center 空态）。
+  Widget _buildListHint(String text, ThemeData theme, ColorScheme scheme) =>
+      Padding(
+        padding: const EdgeInsets.symmetric(vertical: 12),
         child: Text(
-          noCandidate ? '还没有收藏夹' : '这个分组还没有收藏夹',
+          text,
+          textAlign: TextAlign.center,
           style: theme.textTheme.bodyMedium
               ?.copyWith(color: scheme.onSurfaceVariant),
         ),
       );
-    }
-    return ListView(
-      controller: scrollController,
-      // 与收藏面板本地页签同一套列表内边距，行左边缘对齐。
-      padding: const EdgeInsets.fromLTRB(16, 4, 16, 4),
-      children: [
-        for (final folder in folders)
-          _buildFolderRow(folder: folder, theme: theme, scheme: scheme),
-      ],
+
+  /// 「新收藏夹名称 + 新建并选中」区（仅 [widget.allowCreateFolder] 时出现）。
+  ///
+  /// 与在线详情页「本地」页签同一套文案与口径；名字先暂存并自动勾选，提交时
+  /// 才真正建夹（[_ensurePendingFolders]）—— 取消面板不会留下空夹。
+  Widget _buildCreateFolderSection(ThemeData theme, ColorScheme scheme) {
+    final busy = _busy;
+    return Padding(
+      padding: const EdgeInsets.only(top: 8),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.stretch,
+        children: [
+          Divider(height: 1, color: scheme.outlineVariant),
+          const SizedBox(height: 10),
+          Text(
+            '新收藏夹名称',
+            style: theme.textTheme.labelMedium
+                ?.copyWith(color: scheme.onSurfaceVariant),
+          ),
+          const SizedBox(height: 6),
+          TextField(
+            controller: _folderNameController,
+            enabled: !busy,
+            textInputAction: TextInputAction.done,
+            onSubmitted: (_) => _createFolderDraft(),
+            decoration: InputDecoration(
+              hintText: '例如：2024 冬 新刊',
+              isDense: true,
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(10),
+              ),
+            ),
+          ),
+          const SizedBox(height: 6),
+          Row(
+            children: [
+              Expanded(
+                child: Text(
+                  '将建在「$_effectiveGroupName」分组',
+                  maxLines: 1,
+                  overflow: TextOverflow.ellipsis,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ),
+              TextButton.icon(
+                onPressed: busy ? null : _createFolderDraft,
+                icon: const Icon(Icons.create_new_folder_outlined),
+                label: const Text('新建并选中'),
+              ),
+            ],
+          ),
+        ],
+      ),
     );
   }
 
@@ -966,6 +1337,14 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
                 style: theme.textTheme.bodySmall
                     ?.copyWith(color: scheme.onSurfaceVariant),
               ),
+              if (folder.pending) ...[
+                const SizedBox(width: 8),
+                Text(
+                  '待新建',
+                  style: theme.textTheme.labelSmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
+                ),
+              ],
               if (folder.isSource) ...[
                 const SizedBox(width: 8),
                 Container(

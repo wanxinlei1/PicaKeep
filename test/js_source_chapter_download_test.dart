@@ -44,6 +44,14 @@ class _Paths extends PathProviderPlatform {
   Future<String?> getApplicationCachePath() async => p.join(root, 'cache');
 }
 
+/// 缺 `comic.loadEp` 的宿主：`hasPath` 一律 false（能力探测直接判缺）。
+class _NoLoadEpHost extends JsEngineHost {
+  _NoLoadEpHost() : super(sourceKey: _jsKey);
+
+  @override
+  bool hasPath(String globalName, String path) => false;
+}
+
 const String _jsKey = 'jstest';
 const String _sourceKey = 'custom_js_jstest';
 const String _sourceName = 'JS测试源';
@@ -145,7 +153,17 @@ void main() {
       ..clear()
       ..addAll(savedSettings);
     LogManager.recordingEnabled = savedRecording;
-    await workspace.delete(recursive: true);
+    // Windows 上任务收尾的异步落盘/数据库句柄可能尚未释放（errno=145 目录非空）；
+    // 有界重试，仍失败则留给系统临时目录清理——不把 OS 句柄时序当作用例失败。
+    for (var attempt = 0; attempt < 5; attempt++) {
+      try {
+        await workspace.delete(recursive: true);
+        break;
+      } on FileSystemException {
+        if (attempt == 4) break;
+        await Future<void>.delayed(const Duration(milliseconds: 100));
+      }
+    }
   });
 
   Future<void> waitUntil(bool Function() done) async {
@@ -490,5 +508,74 @@ void main() {
         reason: '已提交的第 1 章不得重新拉取图片列表');
     expect(writes, [p.join(root.path, 'JS Book', '2', '2.jpg')],
         reason: '只补缺失的那一页，已落盘的 2/1.jpg 直接复用');
+  });
+
+  test('多章 JS：chapterStatuses 识别已下载章；大写 jsKey 按 toLowerCase 命中、大小写候选不互串',
+      () async {
+    manager.pauseAll();
+    final detail = _book();
+    final recordId = OnlineDownloadManager.jsDownloadId(_sourceKey, 'work-7');
+    final result = await manager.enqueueJsSourceForTesting(
+      detail,
+      sourceKey: _sourceKey,
+      sourceName: _sourceName,
+      chapterIndexes: [0, 1],
+    );
+    expect(result.error, isFalse, reason: '${result.errorMessage}');
+    final task = manager.tasks.single;
+    manager.retry(task.id);
+    await waitTask(task);
+    expect(task.error, isNull, reason: '${task.error}');
+    expect(task.completed, isTrue);
+
+    // 同一作品、不同大小写的 sourceKey：候选 id 是原始 key 的哈希，不同。
+    final upperRecordId =
+        OnlineDownloadManager.jsDownloadId('custom_js_Jstest', detail.id);
+    expect(upperRecordId, isNot(recordId),
+        reason: 'js_<sha256> 用原始 sourceKey 哈希，大小写不同必须不同');
+
+    // sourceKey 走 _chapterSourceMatches 的 toLowerCase 比较：大写 key 仍能命中记录。
+    final matched = await manager.chapterStatuses(
+      sourceKey: 'custom_js_Jstest',
+      candidateIds: [recordId],
+      chapterCount: 2,
+    );
+    expect(matched, {
+      0: ChapterDownloadStatus.downloaded,
+      1: ChapterDownloadStatus.downloaded,
+    }, reason: '多章 JS 的两个已下载章都必须被 chapterStatuses 认出来');
+
+    // 换成大写 key 算出的候选 id（不同哈希）→ 查不到记录、任务也不匹配 → 空 map。
+    final crossed = await manager.chapterStatuses(
+      sourceKey: 'custom_js_Jstest',
+      candidateIds: [upperRecordId],
+      chapterCount: 2,
+    );
+    expect(crossed, isEmpty, reason: '大小写不同的候选 id 不得互相误命中');
+  });
+
+  test('缺 comic.loadEp 的源入队：文案不变且不落队列', () async {
+    manager.pauseAll();
+    final record = JsSourceRecord(
+      key: _jsKey,
+      name: _sourceName,
+      version: '1.0.0',
+      minAppVersion: '0.0.0',
+      url: '',
+      installedAt: DateTime.utc(2026),
+    );
+    JsSources.index[_jsKey] = record;
+    final runtime = JsSourceRuntime(
+      record: record,
+      host: _NoLoadEpHost(),
+      store: JsSourceStore(Directory(p.join(root.path, 'store'))),
+    );
+    final result = await manager.enqueueJsSource(runtime, _book());
+    expect(result.error, isTrue);
+    expect(result.errorMessage, '该源没有章节图片接口（comic.loadEp），无法下载',
+        reason: '共享 helper 的文案必须与 enqueueJsSource 原文逐字一致');
+    expect(manager.tasks, isEmpty);
+    expect(File(p.join(root.path, 'download_queue.json')).existsSync(), isFalse,
+        reason: '被拒绝的入队不应写队列文件');
   });
 }

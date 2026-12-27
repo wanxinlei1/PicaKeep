@@ -137,6 +137,8 @@ class BatchDownloadActionBar extends StatelessWidget {
     this.disableLegacyFeedback = false,
     this.onExportManifest,
     this.exportLabel = '导出清单',
+    this.onAddToLocalFavorite,
+    this.addToLocalFavoriteLabel = '收藏到本地',
   });
 
   final BatchDownloadSession session;
@@ -162,6 +164,18 @@ class BatchDownloadActionBar extends StatelessWidget {
   /// （与「已选 N 项」一致）。
   final String exportLabel;
 
+  /// 118 号计划：可选的「收藏到本地」入口（icon-only，无可见文字）。
+  ///
+  /// **默认 null = 整块不渲染**（探索 / 探索结果零变化）；只有网络收藏页的
+  /// 两个调用点与在线搜索结果页的一处传入。单条转存不走这个底栏。
+  /// 与 [onExportManifest] 刻意分开：导出与收藏的语义、可用条件、结果反馈不同，
+  /// 不能合成一个回调枚举。
+  final VoidCallback? onAddToLocalFavorite;
+
+  /// 「收藏到本地」入口的语义文案，只作为 tooltip 提供给读屏 / 长按说明；
+  /// 同样保持纯文本，不依赖 `.tl`（与 [exportLabel] 同口径）。
+  final String addToLocalFavoriteLabel;
+
   @override
   Widget build(BuildContext context) {
     final bar = AnimatedBuilder(
@@ -182,14 +196,43 @@ class BatchDownloadActionBar extends StatelessWidget {
                   padding: const EdgeInsets.symmetric(horizontal: 16),
                   child: Row(
                     children: [
-                      Text('已选 ${session.selectedCount} 项'),
-                      const Spacer(),
+                      // 118 号计划：计数是 Row 里唯一可收缩项（Expanded +
+                      // ellipsis）。新增收藏按钮后 390/360dp 要容纳「收藏 +
+                      // 导出 + 取消 + 下载」四个按钮，窄屏时先省略计数而不是
+                      // 挤压按钮或缩小可点区。
+                      Expanded(
+                        child: Text(
+                          '已选 ${session.selectedCount} 项',
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        ),
+                      ),
+                      // 118 号计划：可选的「收藏到本地」入口（仅网络收藏 2 处 +
+                      // 在线搜索 1 处传入）。2026-12-19 真机反馈：用户要求它在
+                      // 「导出清单」按钮的左边，故排在导出块之前。禁用条件只有
+                      // 「未选中 || 正在提交」：收藏只用列表字段，不依赖下载准备
+                      // 结果，故不因 `isPreparing`/`isResolvingSelection` 禁用；
+                      // `isSubmitting` 时禁用与导出同口径，避免与下载提交交错。
+                      if (onAddToLocalFavorite != null) ...[
+                        IconButton(
+                          tooltip: addToLocalFavoriteLabel,
+                          onPressed: session.selectedCount == 0 ||
+                                  session.isSubmitting
+                              ? null
+                              : onAddToLocalFavorite,
+                          icon: const Icon(Icons.bookmark_add_outlined),
+                        ),
+                        const SizedBox(width: 4),
+                      ],
                       // 26 号计划：可选导出入口（仅网络收藏页传入）。
                       // C5（icon-only 兜底）：F6 实测「图标 + 导出清单」文字版在
                       // 1 倍字号下 390dp 就溢出 30px，故入口只保留图标，完整语义
                       // 交给 tooltip（可达性），禁用条件照旧；间距由 8 收到 4
                       // （IconButton 自带内边距，8 会额外占宽）。
-                      // 布局顺序：已选计数 → Spacer → [导出] + 4 → 取消 → 8 → 下载。
+                      // 布局顺序（2026-12-19 真机反馈后）：已选计数（Expanded 可
+                      // 省略）→ [收藏到本地] + 4 → [导出] + 4 → 取消 → 8 → 下载。
+                      // 在线搜索页不传导出 → 已选 → [收藏到本地] + 4 → 取消 →
+                      // 8 → 下载。
                       if (onExportManifest != null) ...[
                         IconButton(
                           tooltip: exportLabel,

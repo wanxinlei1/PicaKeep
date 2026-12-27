@@ -17,6 +17,18 @@ class OperationFeedbackTicket {
   bool _settled = false;
   bool get isCurrent =>
       !_host.disposed && _host.current && (identityIsCurrent?.call() ?? true);
+
+  /// 仅更新等待中的文案（如「正在获取作品信息…（i/N）」的进度）；不结算、不改
+  /// 状态、不排保留计时。已结算、宿主已销毁、当前路由已不活跃或
+  /// `identityIsCurrent` 失效时忽略。
+  ///
+  /// 120 号计划 G4 S2 收尾：进度提示需要一个可反复更新且随时可撤下的提示通道，
+  /// 而不能复用 SnackBar 的 `ScaffoldFeatureController`（`close()` 只认队首）。
+  void update(String text) {
+    if (_settled) return;
+    if (!isCurrent) return;
+    _host.update(operationId, text);
+  }
   void finish(String text,
       {OperationFeedbackStatus status = OperationFeedbackStatus.success}) {
     if (_settled) return;
@@ -125,6 +137,17 @@ class _FeedbackHost {
       items.add(item);
       entry.markNeedsBuild();
     }
+  }
+
+  /// 等待中条目的文案原地更新（进度 i/N），不结算、不排保留计时。
+  void update(int id, String text) {
+    if (disposed) return;
+    final matches = items.where((item) => item.id == id);
+    if (matches.isEmpty) return;
+    final item = matches.first;
+    if (item.exiting || item.text == text) return;
+    item.text = text;
+    entry.markNeedsBuild();
   }
 
   void finish(int id, String text, OperationFeedbackStatus status) {
@@ -256,6 +279,7 @@ class _FeedbackHost {
             text: item.text,
             icon: glyph.empty,
             filledIcon: glyph.filled,
+            waiting: item.status == OperationFeedbackStatus.waiting,
             favoriteTarget: item.favoriteTarget,
             // 042：两种收藏用各自的实心色，在线玫红 / 本地珊瑚橙。
             glyphFillColor: item.kind == OperationFeedbackKind.localFavorite
@@ -339,6 +363,7 @@ class _FeedbackCapsule extends StatefulWidget {
     required this.text,
     required this.icon,
     required this.filledIcon,
+    required this.waiting,
     required this.favoriteTarget,
     required this.glyphFillColor,
     required this.failed,
@@ -355,6 +380,10 @@ class _FeedbackCapsule extends StatefulWidget {
 
   /// 041：实心态图标；`null` 表示这条提示不参与收藏填充动效。
   final IconData? filledIcon;
+
+  /// 120 号计划终审 should-3：是否仍处于等待态。等待态原地改文案（进度 i/N）
+  /// 只换字、不重播完成脉冲；进入终态（成功 / 失败 / 部分成功等）仍照旧重播。
+  final bool waiting;
 
   /// 041：收藏方向，决定动效分支（见 [FavoriteFillGlyph] 与 `_favoriteMotion`）。
   final bool? favoriteTarget;
@@ -456,12 +485,15 @@ class _FeedbackCapsuleState extends State<_FeedbackCapsule>
     if (widget.reducedMotion) {
       _entrance.value = 1;
       _completion.value = 1;
-    } else if (oldWidget.text != widget.text ||
-        oldWidget.icon != widget.icon ||
-        oldWidget.filledIcon != widget.filledIcon ||
-        oldWidget.favoriteTarget != widget.favoriteTarget ||
-        oldWidget.failed != widget.failed) {
+    } else if (!(oldWidget.waiting && widget.waiting) &&
+        (oldWidget.text != widget.text ||
+            oldWidget.icon != widget.icon ||
+            oldWidget.filledIcon != widget.filledIcon ||
+            oldWidget.favoriteTarget != widget.favoriteTarget ||
+            oldWidget.failed != widget.failed)) {
       // 041：「同文案但收藏方向变了」也必须重播，否则取消收藏只是图标硬切。
+      // 120 号计划终审 should-3：等待态原地改文案（进度 i/N）只换字、不播
+      // 160ms 完成脉冲；waiting → 终态仍按上面的字段变化照旧重播。
       _completion.forward(from: 0);
     }
     _syncExit();

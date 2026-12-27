@@ -84,6 +84,72 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
+  testWidgets('update 只原地改等待中文案：不结算、不排保留计时；cancel 后忽略（120 号 S2 收尾）',
+      (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      context = c;
+      return const Scaffold();
+    })));
+    final ticket = beginOperationFeedback(context, '正在获取作品信息…（0/2）',
+        kind: OperationFeedbackKind.localFavorite);
+    await tester.pump();
+    expect(find.text('正在获取作品信息…（0/2）'), findsOneWidget);
+
+    ticket.update('正在获取作品信息…（1/2）');
+    await tester.pump();
+    expect(find.text('正在获取作品信息…（0/2）'), findsNothing);
+    expect(find.text('正在获取作品信息…（1/2）'), findsOneWidget);
+
+    // 等待态不排保留计时：10s 后仍在（进度提示要一直显示到 enrich 结束）。
+    await tester.pump(const Duration(seconds: 10));
+    expect(find.text('正在获取作品信息…（1/2）'), findsOneWidget);
+
+    ticket.cancel();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    await tester.pump();
+    expect(find.textContaining('正在获取作品信息'), findsNothing);
+    // 已 cancel（settled）后 update 必须被忽略，不得复活已关闭的提示。
+    ticket.update('不应再显示');
+    await tester.pump();
+    expect(find.text('不应再显示'), findsNothing);
+
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('120 终审 should-3：等待态原地 update 只换文案、不重播缩放脉冲；进入终态仍重播',
+      (tester) async {
+    late BuildContext context;
+    await tester.pumpWidget(MaterialApp(home: Builder(builder: (c) {
+      context = c;
+      return const Scaffold();
+    })));
+    final ticket = beginOperationFeedback(context, '正在获取作品信息…（0/2）',
+        kind: OperationFeedbackKind.localFavorite);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(find.text('正在获取作品信息…（0/2）'), findsOneWidget);
+    expect(_completionScale(tester), 1.0,
+        reason: '等待态首帧静止（不进入完成脉冲）');
+
+    ticket.update('正在获取作品信息…（1/2）');
+    await tester.pump();
+    await tester.pump(favoriteFillDuration * .5);
+    expect(find.text('正在获取作品信息…（1/2）'), findsOneWidget);
+    expect(find.text('正在获取作品信息…（0/2）'), findsNothing);
+    expect(_completionScale(tester), 1.0,
+        reason: '等待态原地改文案只换字，不播 160ms 完成缩放脉冲');
+
+    // waiting → 终态仍按既有语义重播一次完成脉冲（排除的只是等待态原地更新）。
+    ticket.finish('已添加到本地收藏');
+    await tester.pump();
+    await tester.pump(favoriteFillDuration * .5);
+    expect(_completionScale(tester), greaterThan(1.0),
+        reason: '等待态进入终态仍重播一次完成脉冲');
+    await tester.pumpWidget(const SizedBox());
+  });
+
   testWidgets('capsule fades and slides in over 180ms instead of popping',
       (tester) async {
     late BuildContext context;
@@ -602,4 +668,14 @@ double _exitSizeFactor(WidgetTester tester) {
   expect(finder, findsOneWidget);
   // 045 第八轮：退出收缩改为不裁剪的 Align(widthFactor:)。
   return tester.widget<Align>(finder).widthFactor!;
+}
+
+/// 胶囊完成脉冲的当前缩放（`operation-feedback-completion-scale`）。
+///
+/// 静止（等待态 / 脉冲未启动）为 1.0；收藏路径脉冲峰值为 1.05、老路径为 1.1。
+double _completionScale(WidgetTester tester) {
+  final finder =
+      find.byKey(const ValueKey('operation-feedback-completion-scale'));
+  expect(finder, findsOneWidget);
+  return tester.widget<Transform>(finder).transform.getMaxScaleOnAxis();
 }

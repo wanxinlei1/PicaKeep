@@ -35,9 +35,12 @@ class FavoriteInfoPatch {
 
   /// **列表口径**的分类标签；拿不到就留 null（不要塞详情全量标签）。
   ///
-  /// 口径依据：本地收藏条目既可能来自"网络收藏转存"，也可能来自下载，两端要
-  /// 收敛成同一种卡片形态。详情接口的全量标签可达数十条，会填满卡片并稀释
-  /// 搜索命中（`FavoriteItem.tags` 被搜索、导出、AI 查询等 40+ 处消费）。
+  /// 2026-12-19（120 号）起「更新信息」写回本地收藏的 tags 已改为**详情全量**：
+  /// `updateLocalFavoritesCardInfo` 调 `foundation/online_detail_tags.dart` 的
+  /// `fetchOnlineDetailTags`（不再写本字段），旧取舍「详情全量会稀释本地搜索」
+  /// 已被用户否决（全源以详情页收藏为准，接受搜索命中变化）。
+  /// 本字段保留列表口径原样，只作 `FavoriteInfoPatch` 的既有契约（`isEmpty`
+  /// 判断等）；不要据此认为「更新信息」写回的是列表口径。详见 120 §3.3/§12。
   final List<String>? tags;
 
   /// 封面本地路径或 URL。

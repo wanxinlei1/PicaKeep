@@ -70,6 +70,10 @@ void main() {
   late List<List<String>> savedOrders;
 
   setUp(() {
+    // 展开态如今也会写进跨页面实例的会话（`_FavoritesPageSession`）：上一条用例
+    // 停在展开态时若不清，下一条一挂载就会先还原成展开。与组/夹会话状态同一
+    // 口径，每条用例都从确定的根状态开始。
+    MainFavoritesPage.debugResetSession();
     originalSources = List<ComicSource>.of(ComicSource.sources);
     originalSettings = List<String>.of(appdata.settings);
     savedOrders = <List<String>>[];
@@ -82,6 +86,7 @@ void main() {
   });
 
   tearDown(() {
+    MainFavoritesPage.debugResetSession();
     MainFavoritesPage.debugNetworkSourceOrderSaver = null;
     ComicSource.sources
       ..clear()
