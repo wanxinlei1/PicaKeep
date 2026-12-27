@@ -6,6 +6,29 @@ import '../cover_cache_guard.dart';
 import 'package:crypto/crypto.dart';
 import 'package:path/path.dart' as p;
 import 'image_disk_quota.dart';
+import '../pixiv_library_merge_gate.dart';
+
+export '../pixiv_library_merge_gate.dart';
+
+bool _pixivMergeDerivedKeyGuarded(DerivedImageKey key) {
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return false;
+  final roots = gate.guardedRoots;
+  if (roots.isEmpty) return false;
+  for (final raw in <String>[key.resourceId, key.sourceVersion]) {
+    final value = raw.trim();
+    if (value.isEmpty || !p.isAbsolute(value)) continue;
+    final normalized = p.normalize(p.absolute(value));
+    for (final root in roots) {
+      final normalizedRoot = p.normalize(p.absolute(root));
+      if (p.equals(normalizedRoot, normalized) ||
+          p.isWithin(normalizedRoot, normalized)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
 
 enum DerivedImageUsage { cover, preview, readerLevel, readerTile }
 
@@ -335,6 +358,10 @@ class DerivedImageStore {
     required int maximumBytes,
     required bool Function() canPublish,
   }) async {
+    if (_pixivMergeDerivedKeyGuarded(key)) {
+      // 合并期间不生成/发布属于源/目标根路径的派生图；权威源资料不动。
+      return null;
+    }
     if (_disposed ||
         maximumBytes <= 0 ||
         width <= 0 ||
@@ -443,6 +470,10 @@ class DerivedImageStore {
   /// Publishing and first paint never wait for a directory inventory.
   static void scheduleMaintenance(String publishedPath,
       {Future<void> Function(String publishedPath)? fallback}) {
+    if (PixivLibraryMergeGate.instance.isMergeActive) {
+      // 合并期间推迟派生缓存维护/清理，避免清扫到相关派生图。
+      return;
+    }
     final observer = publicationObserver ?? fallback;
     if (observer == null) return;
     final release = protectTemporaryPath(publishedPath);
@@ -458,6 +489,10 @@ class DerivedImageStore {
   }
 
   Future<void> clear() async {
+    if (PixivLibraryMergeGate.instance.isMergeActive) {
+      // 全局清理会碰到合并相关派生图：冻结期跳过（切根后由正常维护重建）。
+      return;
+    }
     _generation++;
     _touches.clear();
     await _deleteUnleased();

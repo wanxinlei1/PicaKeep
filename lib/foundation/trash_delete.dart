@@ -49,6 +49,17 @@ Future<void> _synchronizeTrashCoverOwnersTimed(String itemId) =>
     );
 
 extension TrashManagerDelete on TrashManager {
+  /// 删除/元数据写入前的合并闸门：来源 DB、原路径、目标路径任一落在合并
+  /// 源/目标根（含子路径）即抛 [PixivLibraryMergeBlocked]；无关项照常。
+  void _ensurePixivMergeAllowsTrashPaths(
+      String operation, Iterable<String?> paths) {
+    for (final raw in paths) {
+      final value = raw?.trim() ?? '';
+      if (value.isEmpty) continue;
+      PixivLibraryMergeGate.ensureWritersAllowed(value, operation: operation);
+    }
+  }
+
   Future<DeleteItemResult> deleteItem(DownloadedItem item) async {
     if (item is RemoteLibraryComicItem) {
       if (useTrashByDefault) {
@@ -96,6 +107,12 @@ extension TrashManagerDelete on TrashManager {
     if (target == null) {
       return DeleteItemResult.failure(deleteFailureLocalPathNotFound);
     }
+    _ensurePixivMergeAllowsTrashPaths('移入回收站', [
+      target.originalPath,
+      target.sourceDbPath,
+      item.fileSystemPath,
+      item.localCoverPath,
+    ]);
     final sourceDir = Directory(target.originalPath);
     print(
       '[PicaKeep][Trash] move local item to trash path=${target.originalPath} db=${target.sourceDbPath ?? ''} directory=${target.sourceDirectory ?? ''}',
@@ -288,6 +305,12 @@ extension TrashManagerDelete on TrashManager {
     if (target == null) {
       return deleteFailureLocalPathNotFound;
     }
+    _ensurePixivMergeAllowsTrashPaths('永久删除本地条目', [
+      target.originalPath,
+      target.sourceDbPath,
+      item.fileSystemPath,
+      item.localCoverPath,
+    ]);
     final sourceDbId = target.sourceDbId?.trim().isNotEmpty == true
         ? target.sourceDbId!.trim()
         : target.downloadDbId?.trim() ?? '';
@@ -405,6 +428,11 @@ extension TrashManagerDelete on TrashManager {
     final storedRecord = await LocalTrashStore.instance.find(recordId);
     if (storedRecord != null && storedRecord.state == localTrashStateTrashed) {
       final record = TrashItemRecord.fromLocalStore(storedRecord);
+      _ensurePixivMergeAllowsTrashPaths('永久删除回收站条目', [
+        record.originalPath,
+        record.trashedPath,
+        record.sourceDbPath,
+      ]);
       final release = await _preserveTrashCoverBeforeDelete(record);
       try {
         if (record.trashedPath.isNotEmpty) {
@@ -451,6 +479,11 @@ extension TrashManagerDelete on TrashManager {
     if (record == null) {
       return;
     }
+    _ensurePixivMergeAllowsTrashPaths('永久删除回收站条目', [
+      record.originalPath,
+      record.trashedPath,
+      record.sourceDbPath,
+    ]);
     final release = await _preserveTrashCoverBeforeDelete(record);
     try {
       if (record.trashedPath.isNotEmpty) {
@@ -560,6 +593,7 @@ extension TrashManagerDelete on TrashManager {
     if (dbPath.isEmpty || dbId.isEmpty) {
       return false;
     }
+    _ensurePixivMergeAllowsTrashPaths('更新来源下载记录元数据', [dbPath]);
     var rowFound = false;
     final ok = await _mutateSourceDbFile(
       dbPath,
@@ -596,6 +630,7 @@ extension TrashManagerDelete on TrashManager {
         (sourceDbId.isEmpty && sourceDirectory.isEmpty)) {
       return false;
     }
+    _ensurePixivMergeAllowsTrashPaths('删除来源下载记录', [sourceDbPath]);
     // 07 诊断 §7 第 5 条要求的耗时分解：整库读写（_mutateSourceDbFile 整体）。
     return _timeDeleteStage<bool>(
       'sourceDbMutate',
@@ -717,6 +752,7 @@ extension TrashManagerDelete on TrashManager {
     bool skipIfMissing = false,
     String perfItemId = '',
   }) async {
+    _ensurePixivMergeAllowsTrashPaths('写入来源下载库', [sourceDbPath]);
     final file = File(sourceDbPath);
 
     // ---- N4 快路径：源库可原地读写时走单事务，避免每删一本读写整库 3 次 ----

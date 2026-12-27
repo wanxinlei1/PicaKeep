@@ -36,6 +36,9 @@ extension LocalLibrarySettings on LocalLibraryManager {
 
   Future<void> setConfiguredLocalComicPaths(List<String> paths) async {
     final previous = configuredLocalComicPaths;
+    for (final path in <String>[...previous, ...paths]) {
+      _ensurePixivMergeLocalWriteAllowed(path, '配置本地漫画路径');
+    }
     appdata.settings[localComicPathsSettingIndex] =
         encodeLocalComicPathList(paths);
     await appdata.updateSettings();
@@ -76,6 +79,7 @@ extension LocalLibrarySettings on LocalLibraryManager {
     String path,
     bool enabled,
   ) async {
+    _ensurePixivMergeLocalWriteAllowed(path, '设置本地漫画目录壳模式');
     appdata.settings[localLibraryCollectionShellSettingIndex] =
         setLocalCollectionShellPathEnabled(
       appdata.settings[localLibraryCollectionShellSettingIndex],
@@ -93,6 +97,7 @@ extension LocalLibrarySettings on LocalLibraryManager {
       if (!source.isManagedDownload) {
         continue;
       }
+      if (_pixivMergeProtectsLocalPath(source.path)) continue;
       final cache = await _loadSourceCache(source);
       if (cache.clearNoCoverSentinels()) {
         await cache.save();

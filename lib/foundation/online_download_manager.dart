@@ -757,9 +757,11 @@ List<String> _jsChapterNames(JsComicDetail detail) {
 /// `resumeOne`，所以执行体这一层必须自己兜住，且文案要与用户已看到的完全一致。
 const String _magnetMissingSeedMessage = '磁力任务缺少种子信息';
 
-class OnlineDownloadManager {
+class OnlineDownloadManager implements PixivLibraryMergeQueueFence {
   OnlineDownloadManager._() : _jmFileRecombiner = null {
     PixivLibrary.hasPendingDownloads = hasPixivFolderTasks;
+    // 合并栅栏必须在单例创建时注册（未注册时 C 的 gate acquire fail-closed）。
+    PixivLibraryMergeGate.registerQueueFence(this);
     final notices = DownloadNotificationController.instance;
     notices.onNetworkChanged = handleDownloadNetworkChanged;
     notices.onBackgroundProtectionLost = () {
@@ -796,10 +798,12 @@ class OnlineDownloadManager {
             imageDio == null ? null : OnlineImageManager.forTesting(imageDio),
         _testDownloadRoot = downloadRoot,
         _chapterLoader = chapterLoader,
-        _chapterFileWriter = chapterFileWriter,
-        _chapterScanObserver = chapterScanObserver,
-        _noticeObserver = noticeObserver,
-        _jmFileRecombiner = jmRecombiner;
+    _chapterFileWriter = chapterFileWriter,
+    _chapterScanObserver = chapterScanObserver,
+    _noticeObserver = noticeObserver,
+        _jmFileRecombiner = jmRecombiner {
+    PixivLibraryMergeGate.registerQueueFence(this);
+  }
 
   Dio? _imageDio;
   OnlineImageManager? _coverImages;
@@ -901,6 +905,10 @@ class OnlineDownloadManager {
     required String from,
     required String to,
   }) async {
+    // Pixiv 库合并（active/journal）期间不再开始下载根迁移（M4）；既有
+    // committed 重写语义不变，只是额外早拒。admission 起即拒绝。
+    PixivLibraryMergeGate.ensureNoMergeInProgress(
+        operation: 'acquireDownloadMigration');
     if (_downloadMigrationLocked) {
       throw StateError('下载目录迁移正在进行，请等待当前迁移结束');
     }
@@ -953,6 +961,345 @@ class OnlineDownloadManager {
   /// `version` 可能在 `dispose()` 之后仍被在途 runner 通知。
   @visibleForTesting
   bool get isRunningForTesting => _running;
+
+  /// 仅测试用：把队列串行链复位为「当前 Zone 的已完成 Future」。
+  ///
+  /// 为什么需要：`_chapterEnqueueTail` / `_queueSaveTail` 存的是上一次入队的
+  /// Future，它绑定**创建时的 Zone**。`testWidgets` 每个用例独立创建 fake-async
+  /// Zone；跨用例复用同一个 `instance` 时，新用例 `.then` 到旧 Zone 完成的 Future
+  /// 上，回调被调度回已经结束的旧 Zone，永不执行——表现为后续入队永久排队。
+  /// 在用例收尾（真实 Zone）调用本方法后，下个用例的 `.then` 回调落在真实 Zone，
+  /// 由 `runAsync` 驱动即可推进。只复位串行链，不动任务与队列加载标志。
+  @visibleForTesting
+  void debugResetSerialChainsForTesting() {
+    _chapterEnqueueTail = Future<void>.value();
+    _queueSaveTail = Future<void>.value();
+    _queueLoading = null;
+  }
+
+  // ── Pixiv 库合并的两阶段队列栅栏（计划 126 §10.1 / §10.4）────────────────
+  //
+  // admission（门只在 M4/queue 侧）只阻断相关新入队/控制/调度；已经在飞的
+  // 队列加载、入队串行尾、队列保存尾照常收尾（期间不启用 hold 写拒绝）。
+  // 同步临界段重检无相关未完成任务/activeRun 后，才升级 hold 并按相关条目
+  // 快照锁定队列写入。**绝不 pauseAll、不主动保存队列、不改任何 task 状态**。
+
+  /// 本次两阶段栅栏的请求；非 null 即处于 admission。
+  PixivLibraryMergeFenceRequest? _pixivMergeFenceRequest;
+  bool _pixivMergeFenceHolding = false;
+
+  /// hold 时锁定的相关任务队列条目（id → 状态 + 序列化条目）。
+  Map<String, String>? _pixivMergeQueueSnapshot;
+
+  /// `_defaultOnlineDownloadRoot` 的同步缓存，供相关性判断（不额外做异步探活）。
+  String? _pixivMergeResolvedDefaultRoot;
+  String? _pixivMergeLibraryIdsKey;
+  Set<String> _pixivMergeLibraryIdsCache = const <String>{};
+
+  bool get _pixivMergeActive =>
+      _pixivMergeFenceRequest != null ||
+      PixivLibraryMergeGate.instance.isMergeActive;
+
+  Set<String> _pixivMergeGuardedRoots() {
+    final gate = PixivLibraryMergeGate.instance;
+    final roots = <String>{};
+    for (final root in gate.guardedRoots) {
+      final normalized = p.normalize(p.absolute(root));
+      if (normalized.isNotEmpty) roots.add(normalized);
+    }
+    final request = _pixivMergeFenceRequest;
+    if (request != null) {
+      roots
+        ..add(p.normalize(p.absolute(request.from)))
+        ..add(p.normalize(p.absolute(request.to)));
+    }
+    return roots;
+  }
+
+  bool _pixivMergePathWithin(String? rawPath, Set<String> roots) {
+    final value = rawPath?.trim() ?? '';
+    if (value.isEmpty) return false;
+    final normalized = p.normalize(p.absolute(value));
+    for (final root in roots) {
+      if (p.equals(root, normalized) ||
+          p.isWithin(root, normalized) ||
+          p.isWithin(normalized, root)) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// 与 C 的根相关性口径一致（含源/目标根的祖先路径、损坏/未安装保守处理），
+  /// 并额外覆盖 fence 自己的 admission 请求根（gate 尚未 hold 的窗口）。
+  bool _pixivMergePathRelated(String path) {
+    if (PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(path)) return true;
+    return _pixivMergePathWithin(path, _pixivMergeGuardedRoots());
+  }
+
+  Set<String> _pixivMergeLibraryIds(Set<String> roots) {
+    final key = (roots.toList()..sort()).join('\u0000');
+    if (_pixivMergeLibraryIdsKey == key) return _pixivMergeLibraryIdsCache;
+    final ids = <String>{};
+    for (final root in roots) {
+      try {
+        final library = PixivLibrary(root);
+        if (!library.registered) continue;
+        for (final folder in library.folders(includeInactive: true)) {
+          final id = folder.libraryId.trim();
+          if (id.isNotEmpty) ids.add(id);
+        }
+      } catch (_) {
+        // 库身份读不到时仍按根路径判定；不因为读失败放宽相关性。
+      }
+    }
+    _pixivMergeLibraryIdsKey = key;
+    _pixivMergeLibraryIdsCache = ids;
+    return ids;
+  }
+
+  /// 任务是否与本次 Pixiv 库合并相关：按目标根/libraryId/folder、章的
+  /// chapterRoot、根内暂存（`.pixiv_download_*` 在根内）判断；**不因共享
+  /// 全局 `download_queue.json` 判相关**。守卫未安装、journal 损坏或目标无法
+  /// 可靠解析时保守按相关处理。
+  bool _isPixivMergeRelevantTask(OnlineDownloadTask task) {
+    final gate = PixivLibraryMergeGate.instance;
+    if (!gate.isGuardInstalled) return true;
+    if (gate.hasCorruptJournal) return true;
+    final roots = _pixivMergeGuardedRoots();
+    if (roots.isEmpty) return false;
+    final chapterRoot = task.chapterRoot?.trim() ?? '';
+    if (chapterRoot.isNotEmpty && _pixivMergePathRelated(chapterRoot)) {
+      return true;
+    }
+    if (task.sourceKey == 'pixiv') {
+      final target = task.pixivTarget;
+      if (target == null) return true; // 旧任务没有目标：无法证明无关。
+      final rawRoot = target['root']?.trim() ?? '';
+      if (rawRoot.isEmpty) return true;
+      String resolved;
+      try {
+        resolved = resolvePixivLibraryRoot(rawRoot);
+      } catch (_) {
+        return true;
+      }
+      if (_pixivMergePathRelated(resolved)) return true;
+      final libraryId = target['libraryId']?.trim() ?? '';
+      if (libraryId.isNotEmpty &&
+          _pixivMergeLibraryIds(roots).contains(libraryId)) {
+        return true;
+      }
+      return false;
+    }
+    if (chapterRoot.isNotEmpty) return false;
+    // 尚未解析章目录的任务：按它实际会使用的通用下载根候选判定；候选与
+    // 被保护根完全不相交时才可认定无关（不能因全局队列文件判相关）。
+    final candidates = <String>{};
+    if (_testDownloadRoot != null) candidates.add(_testDownloadRoot!);
+    try {
+      final configured = effectiveConfiguredDownloadRoot(appdata.settings[22]);
+      if (configured.isNotEmpty) candidates.add(configured);
+    } catch (_) {
+      return true;
+    }
+    final cached = _pixivMergeResolvedDefaultRoot;
+    if (cached != null && cached.isNotEmpty) candidates.add(cached);
+    try {
+      candidates.add(p.join(App.dataPath, 'download'));
+    } catch (_) {}
+    if (candidates.isEmpty) return true;
+    for (final candidate in candidates) {
+      if (_pixivMergePathRelated(candidate)) return true;
+    }
+    return false;
+  }
+
+  /// 第一个相关且未完成的任务（含 active/paused/error/cancelled）。
+  OnlineDownloadTask? _pixivMergeBlockingTask() {
+    for (final task in _tasks.values) {
+      if (task.completed) continue;
+      if (_isPixivMergeRelevantTask(task)) return task;
+    }
+    final active = _activeTask;
+    if (active != null && _isPixivMergeRelevantTask(active)) return active;
+    return null;
+  }
+
+  PixivLibraryMergeBlocked _pixivMergeTaskBlocked(
+    OnlineDownloadTask? task, {
+    required String operation,
+  }) {
+    final title = task?.taskTitle ?? '';
+    return PixivLibraryMergeBlocked(
+      'Pixiv 库正在合并，请先完成或停止合并；此时不能$operation'
+      '${title.isEmpty ? '' : '（$title）'}',
+      operation: operation,
+      reason: 'merge-related-task',
+    );
+  }
+
+  /// 相关任务上的控制入口：命中即抛明确异常（不静默丢、不改任务状态）。
+  void _ensurePixivMergeTaskControl(
+      OnlineDownloadTask? task, String operation) {
+    if (!_pixivMergeActive || task == null) return;
+    if (!_isPixivMergeRelevantTask(task)) return;
+    throw _pixivMergeTaskBlocked(task, operation: operation);
+  }
+
+  Res<bool>? _pixivMergeBlockedEnqueue(OnlineDownloadTask task) {
+    if (!_pixivMergeActive) return null;
+    if (!_isPixivMergeRelevantTask(task)) return null;
+    return const Res<bool>.error(
+      'Pixiv 库正在合并，请先完成或停止合并后再添加相关下载',
+    );
+  }
+
+  /// 给 `_saveQueueNow` 用：相关任务的当前状态与序列化条目是否与 hold 时的
+  /// 锁定快照逐字节一致。无关条目可以变化（无关任务继续正常保存队列）。
+  Map<String, String> _pixivMergeQueueLockSnapshot() {
+    final snapshot = <String, String>{};
+    for (final task in _tasks.values) {
+      if (!_isPixivMergeRelevantTask(task)) continue;
+      final persisted = !task.completed && _shouldPersist(task);
+      snapshot[task.id] = jsonEncode({
+        'completed': task.completed,
+        'persisted': persisted,
+        if (persisted) 'entry': _queueEntryForTask(task),
+      });
+    }
+    return snapshot;
+  }
+
+  void _ensurePixivMergeQueueSnapshotUnchanged() {
+    if (!_pixivMergeFenceHolding) return;
+    final locked = _pixivMergeQueueSnapshot ?? const <String, String>{};
+    final current = _pixivMergeQueueLockSnapshot();
+    var same = locked.length == current.length;
+    if (same) {
+      for (final entry in locked.entries) {
+        if (current[entry.key] != entry.value) {
+          same = false;
+          break;
+        }
+      }
+    }
+    if (!same) {
+      throw const PixivLibraryMergeBlocked(
+        'Pixiv 库合并 hold 期间相关任务的队列条目/状态发生变化，拒绝保存下载队列',
+        reason: 'merge-queue-snapshot-changed',
+        operation: 'saveQueue',
+      );
+    }
+  }
+
+  /// 写下载队列/打开下载库前按根/相关任务判断；未命中则放行（普通任务照常）。
+  void _ensurePixivMergeWritableRoot(String rootPath, String operation) {
+    // 未安装/损坏/命中：由统一 gate 给出可识别异常（fail-closed）；admission
+    // 阶段照常放行既有写者收尾；无关根不受影响。
+    PixivLibraryMergeGate.ensureWritersAllowed(rootPath, operation: operation);
+  }
+
+  /// 合并 admission/hold/journal 下，路径是否命中本次相关根（含子路径）。
+  /// 用于新开始的控制动作（如 fixDirectoryNames），admission 起即拒绝。
+  bool _pixivMergePathBlocked(String path) {
+    final gate = PixivLibraryMergeGate.instance;
+    if (!gate.isGuardInstalled) return true;
+    if (!gate.isMergeActive) return false;
+    return _pixivMergePathRelated(path);
+  }
+
+  @override
+  Future<void> acquirePixivLibraryMergeFence(
+      PixivLibraryMergeFenceRequest request) async {
+    if (_pixivMergeFenceRequest != null) {
+      throw const PixivLibraryMergeBlocked(
+        '已存在进行中的 Pixiv 库合并队列栅栏，拒绝并发',
+        reason: 'merge-fence-active',
+        operation: 'acquirePixivLibraryMergeFence',
+      );
+    }
+    if (_downloadMigrationLocked) {
+      throw const PixivLibraryMergeBlocked(
+        '下载目录迁移正在进行，请先完成后再开始 Pixiv 库合并',
+        reason: 'download-migration-locked',
+        operation: 'acquirePixivLibraryMergeFence',
+      );
+    }
+    // 在任意 await 之前同步装 admission；并在同一个同步段拍下 tail 快照，
+    // 保证 admission 前已排队的入队/保存都在等待范围内。
+    final admissionLoading = _queueLoading;
+    final admissionEnqueueTail = _chapterEnqueueTail;
+    final admissionSaveTail = _queueSaveTail;
+    _pixivMergeFenceRequest = request;
+    _pixivMergeFenceHolding = false;
+    _pixivMergeQueueSnapshot = null;
+    try {
+      // (i) admission：同步检查相关 activeRun/未完成任务 → 立即中止、无副作用。
+      final blockedNow = _pixivMergeBlockingTask();
+      if (blockedNow != null) {
+        throw _pixivMergeTaskBlocked(blockedNow,
+            operation: '开始 Pixiv 库合并（存在相关未完成任务）');
+      }
+      // 只等待 admission 时已在飞的加载/入队尾/保存尾正常收尾。
+      if (admissionLoading != null) {
+        try {
+          await admissionLoading;
+        } catch (error) {
+          throw PixivLibraryMergeBlocked(
+            '下载队列加载失败，不能开始 Pixiv 库合并：$error',
+            reason: 'merge-queue-load-failed',
+            operation: 'acquirePixivLibraryMergeFence',
+          );
+        }
+      }
+      try {
+        await admissionEnqueueTail;
+      } catch (_) {
+        // 已排队入队自身报错不等于队列不可用；随后重检任务快照。
+      }
+      try {
+        await admissionSaveTail;
+      } catch (_) {}
+      // (ii) 以下到 hold 置位之间**不得 await**：同步重检与原子升级。
+      if (!identical(_pixivMergeFenceRequest, request)) {
+        throw const PixivLibraryMergeBlocked(
+          'Pixiv 库合并队列栅栏在等待队列尾期间被释放/替换',
+          reason: 'merge-fence-released',
+          operation: 'acquirePixivLibraryMergeFence',
+        );
+      }
+      final blockedAfter = _pixivMergeBlockingTask();
+      if (blockedAfter != null) {
+        throw _pixivMergeTaskBlocked(blockedAfter,
+            operation: '开始 Pixiv 库合并（等待尾后出现相关未完成任务）');
+      }
+      _pixivMergeQueueSnapshot = _pixivMergeQueueLockSnapshot();
+      _pixivMergeFenceHolding = true;
+    } catch (_) {
+      if (identical(_pixivMergeFenceRequest, request)) {
+        _pixivMergeFenceRequest = null;
+        _pixivMergeFenceHolding = false;
+        _pixivMergeQueueSnapshot = null;
+      }
+      rethrow;
+    }
+  }
+
+  @override
+  Future<void> releasePixivLibraryMergeFence(
+      PixivLibraryMergeFenceRequest request) async {
+    final current = _pixivMergeFenceRequest;
+    if (current == null) return;
+    if (current.from != request.from ||
+        current.to != request.to ||
+        current.resuming != request.resuming) {
+      return; // 不是本次栅栏：不误清其他持有者的状态。
+    }
+    // 只清自有 admission/hold 状态：不 pause、不保存队列、不改任务/target。
+    _pixivMergeFenceRequest = null;
+    _pixivMergeFenceHolding = false;
+    _pixivMergeQueueSnapshot = null;
+  }
 
   /// Returns the existing receipt when the selected single-work download is
   /// already queued or present in the current local-library indexes.
@@ -1218,6 +1565,7 @@ class OnlineDownloadManager {
   void cancel(String id) {
     final task = _tasks[id];
     if (task == null || task.completed || task.cancelled) return;
+    _ensurePixivMergeTaskControl(task, '取消相关下载任务');
     task.cancelled = true;
     if (task.isChapterTask) {
       task.chapterCancellationGeneration++;
@@ -1239,6 +1587,7 @@ class OnlineDownloadManager {
   void pauseOne(String id) {
     final task = _tasks[id];
     if (task == null || task.completed || task.cancelled || task.paused) return;
+    _ensurePixivMergeTaskControl(task, '暂停相关下载任务');
     _pauseTaskInner(task);
     unawaited(_saveQueue());
     _notify();
@@ -1266,8 +1615,19 @@ class OnlineDownloadManager {
 
   /// Disabling a source pauses unfinished work without deleting progress.
   void pauseSource(String key) {
-    for (final task in _tasks.values.toList()) {
-      if (task.sourceKey.toLowerCase() == key.toLowerCase()) pauseOne(task.id);
+    final matching = _tasks.values
+        .where((task) =>
+            task.sourceKey.toLowerCase() == key.toLowerCase() &&
+            !task.completed &&
+            !task.cancelled &&
+            !task.paused)
+        .toList();
+    // 先全部重检，避免暂停了一部分无关任务后才发现相关任务被拒。
+    for (final task in matching) {
+      _ensurePixivMergeTaskControl(task, '按来源暂停相关下载任务');
+    }
+    for (final task in matching) {
+      pauseOne(task.id);
     }
   }
 
@@ -1281,6 +1641,7 @@ class OnlineDownloadManager {
       return;
     }
     if (!_sourceEnabled(task.sourceKey)) return;
+    _ensurePixivMergeTaskControl(task, '继续相关下载任务');
     task.paused = false;
     if (task.isChapterTask && identical(_activeTask, task)) {
       task.chapterRestartAfterUnwind = true;
@@ -1293,6 +1654,9 @@ class OnlineDownloadManager {
   }
 
   void moveToFront(String id) {
+    final existing = _tasks[id];
+    if (existing == null) return;
+    _ensurePixivMergeTaskControl(existing, '调整相关下载任务顺序');
     final task = _tasks.remove(id);
     if (task == null) return;
     final reordered = <String, OnlineDownloadTask>{id: task, ..._tasks};
@@ -1306,11 +1670,21 @@ class OnlineDownloadManager {
 
   void cancelAll(List<String> ids) {
     for (final id in ids) {
+      final task = _tasks[id];
+      if (task == null || task.completed || task.cancelled) continue;
+      _ensurePixivMergeTaskControl(task, '批量取消相关下载任务');
+    }
+    for (final id in ids) {
       cancel(id);
     }
   }
 
   void removeAll(List<String> ids) {
+    for (final id in ids) {
+      final task = _tasks[id];
+      if (task == null) continue;
+      _ensurePixivMergeTaskControl(task, '移除相关下载任务');
+    }
     for (final id in ids) {
       final task = _tasks.remove(id);
       if (task != null && !task.completed) {
@@ -1333,6 +1707,10 @@ class OnlineDownloadManager {
   }
 
   void pauseAll() {
+    for (final task in _tasks.values) {
+      if (task.completed || task.cancelled || task.error != null) continue;
+      _ensurePixivMergeTaskControl(task, '暂停全部下载任务');
+    }
     _globalPaused = true;
     for (final task in _tasks.values) {
       if (!task.completed && !task.cancelled && task.error == null) {
@@ -1345,6 +1723,10 @@ class OnlineDownloadManager {
 
   void resumeAll() {
     if (_downloadMigrationLocked) return;
+    for (final task in _tasks.values) {
+      if (!task.paused) continue;
+      _ensurePixivMergeTaskControl(task, '继续全部下载任务');
+    }
     _globalPaused = false;
     for (final task in _tasks.values) {
       if (task.paused &&
@@ -1368,6 +1750,7 @@ class OnlineDownloadManager {
     if (_downloadMigrationLocked) return;
     final task = _tasks[id];
     if (task == null || task.completed) return;
+    _ensurePixivMergeTaskControl(task, '重试相关下载任务');
     task.error = null;
     if (task.isChapterTask && identical(_activeTask, task)) {
       task.chapterCancellationGeneration++;
@@ -1381,6 +1764,10 @@ class OnlineDownloadManager {
   }
 
   void clearFinished() {
+    for (final task in _tasks.values) {
+      if (!task.completed && !task.cancelled) continue;
+      _ensurePixivMergeTaskControl(task, '清理相关已完成下载任务');
+    }
     _tasks.removeWhere((_, t) => t.completed || t.cancelled);
     unawaited(_saveQueue());
     _notify();
@@ -1617,6 +2004,8 @@ class OnlineDownloadManager {
   Future<Res<bool>> _enqueueChapters(OnlineDownloadTask incoming,
       List<int>? selection, List<String> candidates) {
     if (_downloadMigrationLocked) return _migrationEnqueueRejected();
+    final mergeBlocked = _pixivMergeBlockedEnqueue(incoming);
+    if (mergeBlocked != null) return Future<Res<bool>>.value(mergeBlocked);
     final next = _chapterEnqueueTail.then((_) async {
       if (_downloadMigrationLocked) {
         return const Res<bool>.error('下载目录迁移正在进行，请完成后再添加下载');
@@ -1821,6 +2210,8 @@ class OnlineDownloadManager {
   Future<Res<bool>> _enqueueSingleGallery(OnlineDownloadTask task,
       {List<String>? completedCandidates}) {
     if (_downloadMigrationLocked) return _migrationEnqueueRejected();
+    final mergeBlocked = _pixivMergeBlockedEnqueue(task);
+    if (mergeBlocked != null) return Future<Res<bool>>.value(mergeBlocked);
     final next = _chapterEnqueueTail.then((_) async {
       if (_downloadMigrationLocked) {
         return const Res<bool>.error('下载目录迁移正在进行，请完成后再添加下载');
@@ -1858,9 +2249,16 @@ class OnlineDownloadManager {
   /// totalPages 先从详情页的 `pageCount` 预估，下载时以真实 pages 数为准。
   Future<Res<bool>> enqueuePixiv(PixivComicInfo comic, {PixivFolder? target}) {
     if (_downloadMigrationLocked) return _migrationEnqueueRejected();
+    if (_pixivMergeActive) {
+      // 目标未解析（默认当前根）时无法证明无关 → 按相关拒绝。
+      final probe = OnlineDownloadTask.pixiv(pixivInfo: comic);
+      if (target != null) probe.pixivTarget = target.toJson();
+      final mergeBlocked = _pixivMergeBlockedEnqueue(probe);
+      if (mergeBlocked != null) return Future<Res<bool>>.value(mergeBlocked);
+    }
     // Library initialization writes metadata before a task is persisted, so it
     // belongs to the same drain barrier as chapter and gallery enqueue work.
-    final next = _chapterEnqueueTail.then((_) {
+    final next = _chapterEnqueueTail.then((_) async {
       if (_downloadMigrationLocked) return _migrationEnqueueRejected();
       return _enqueuePixiv(comic, target: target);
     });
@@ -1871,7 +2269,11 @@ class OnlineDownloadManager {
   Future<Res<bool>> enqueuePixivForBatch(PixivComicInfo comic) async {
     await loadQueue(strict: true);
     if (_downloadMigrationLocked) return _migrationEnqueueRejected();
-    final next = _chapterEnqueueTail.then((_) {
+    if (_pixivMergeActive) {
+      return const Res<bool>.error(
+          'Pixiv 库正在合并，请先完成或停止合并后再添加相关下载');
+    }
+    final next = _chapterEnqueueTail.then((_) async {
       if (_downloadMigrationLocked) return _migrationEnqueueRejected();
       return _enqueuePixiv(comic, checkTargetAlreadyPresent: true);
     });
@@ -1976,9 +2378,40 @@ class OnlineDownloadManager {
   static String jsDownloadId(String prefixedSourceKey, String comicId) =>
       JsComicIdentity(prefixedSourceKey, comicId).downloadId;
 
+  /// 供多选「准备下载计划」复用同一章节口径：单本 = ['全部']，多章 = 详情/落库同名。
+  /// 与 [_jsChapterNames] 同源，不另写规则。
+  static List<String> jsDownloadChapterNames(JsComicDetail detail) =>
+      List<String>.unmodifiable(_jsChapterNames(detail));
+
+  /// JS 运行时现在能否入队下载；不能则返回用户可见原因（null = 可以）。
+  ///
+  /// 判据与文案与 [enqueueJsSource] 入队前的校验完全一致；多选准备计划阶段也
+  /// 用它，避免「先让用户选中、点下载才失败」。顺序即 `enqueueJsSource` 原来的
+  /// 三段校验顺序：安装索引 → 是否停用 → `comic.loadEp` 能力探测（引擎已释放时
+  /// `hasPath` 抛错，归为专用文案）。
+  static String? jsSourceDownloadBlockedReason(JsSourceRuntime runtime) {
+    if (JsSources.index[runtime.jsKey] == null) {
+      return 'JS 源未安装或已移除';
+    }
+    final source = ComicSource.find(runtime.prefixedSourceKey);
+    if (source != null && !source.isEnabled) {
+      return 'JS 源已停用，请先在来源设置里启用';
+    }
+    try {
+      if (!runtime.host.hasPath('__jsSource', 'comic.loadEp')) {
+        return '该源没有章节图片接口（comic.loadEp），无法下载';
+      }
+    } catch (_) {
+      // 引擎已释放（如页面长驻后源被卸载）：让用户重开详情页比抛未处理异常好。
+      return 'JS 源引擎已释放，请重开详情页后重试';
+    }
+    return null;
+  }
+
   /// 入队一个 JS 源作品（**有章节**，形态与声明式源一致）。
   ///
-  /// 入队前校验三件事，任何一件不满足都不落队列：
+  /// 入队前校验三件事，任何一件不满足都不落队列（判据集中在
+  /// [jsSourceDownloadBlockedReason]，多选准备阶段复用同一入口）：
   /// 1. 源仍在安装索引里（卸载后队列里的旧任务不重启）；
   /// 2. 源未被停用（停用的源下载必然失败，提前给明确反馈）；
   /// 3. 源实现了 `comic.loadEp`（没有它连第一章图片列表都拿不到）。
@@ -1989,21 +2422,8 @@ class OnlineDownloadManager {
   Future<Res<bool>> enqueueJsSource(
       JsSourceRuntime runtime, JsComicDetail detail,
       {List<int>? chapterIndexes}) async {
-    if (JsSources.index[runtime.jsKey] == null) {
-      return const Res.error('JS 源未安装或已移除');
-    }
-    final source = ComicSource.find(runtime.prefixedSourceKey);
-    if (source != null && !source.isEnabled) {
-      return const Res.error('JS 源已停用，请先在来源设置里启用');
-    }
-    try {
-      if (!runtime.host.hasPath('__jsSource', 'comic.loadEp')) {
-        return const Res.error('该源没有章节图片接口（comic.loadEp），无法下载');
-      }
-    } catch (_) {
-      // 引擎已释放（如页面长驻后源被卸载）：让用户重开详情页比抛未处理异常好。
-      return const Res.error('JS 源引擎已释放，请重开详情页后重试');
-    }
+    final blocked = jsSourceDownloadBlockedReason(runtime);
+    if (blocked != null) return Res.error(blocked);
     // 封面请求头预取：失败不影响下载（封面的失败值只是队列页破图）。
     var coverHeaders = const <String, String>{};
     if (detail.cover.isNotEmpty) {
@@ -2083,6 +2503,8 @@ class OnlineDownloadManager {
           // cancelled 仍未清除；这里必须挡掉，否则会白跑一轮（见
           // OnlineDownloadTask.acceptForMagnetResume）。
           !task.pendingMagnetCancel) {
+        // 合并 admission/hold/journal 期间只拦相关任务；无关普通任务照常。
+        if (_pixivMergeActive && _isPixivMergeRelevantTask(task)) continue;
         task.waitingForNetwork = false;
         _activeTask = task;
         // Install the drain signal before the runner can notify listeners.
@@ -2095,6 +2517,14 @@ class OnlineDownloadManager {
   }
 
   Future<void> _runTask(OnlineDownloadTask task) async {
+    // 防御：_scheduleNext 已在合并期间跳过相关任务；即使被其他路径直接
+    // 调用也不能在 hold/journal 下启动。只释放调度槽，不改任务状态。
+    if (_pixivMergeActive && _isPixivMergeRelevantTask(task)) {
+      if (identical(_activeTask, task)) _activeTask = null;
+      _running = false;
+      _scheduleNext();
+      return;
+    }
     // JM 任务进入真正的下载执行窗口：抬高重组调度器的「下载活跃」预算上限，
     // 避免阅读侧临时多开的那一路把下载的新页挤出预算；收尾在 `finally` 里置回。
     // 必须 try/finally 包住：声明式源分支可能提前 return、各分支都可能抛。
@@ -2485,6 +2915,8 @@ class OnlineDownloadManager {
           sourceName: task._jsSourceName ?? task.sourceKey,
           cover: comic.cover,
           comicId: comic.id,
+          // 120 号计划：JS 本地详情页「上传者」行的数据来源；详情未给 → 空串。
+          uploader: comic.uploader ?? '',
           chapters: {
             for (var i = 0; i < names.length; i++) '${i + 1}': names[i]
           },
@@ -2714,6 +3146,7 @@ class OnlineDownloadManager {
       if (!p.isWithin(p.normalize(task.chapterRoot!), p.normalize(root.path))) {
         throw const FormatException('章节下载目录超出下载根');
       }
+      _ensurePixivMergeWritableRoot(task.chapterRoot!, '章节下载写入');
       await root.create(recursive: true);
       checkRun();
       // Persist initialization/legacy migration state before any new work.
@@ -3692,6 +4125,7 @@ class OnlineDownloadManager {
       final folder =
           library.folder(saved['folderId']!, libraryId: saved['libraryId']);
       final downloadRoot = folder.path;
+      _ensurePixivMergeWritableRoot(downloadRoot, 'Pixiv 下载写入');
       _openDownloadDb(downloadRoot).dispose();
       if (library.find(folder.id, task.taskId) case final existing?) {
         await PixivLibrary.snapshotOf(existing.path);
@@ -4534,6 +4968,8 @@ class OnlineDownloadManager {
 
   Future<void> _saveQueueNow(bool requireSuccess) async {
     try {
+      // hold 时只允许无关条目变化：相关条目/状态必须与锁定快照逐字节一致。
+      _ensurePixivMergeQueueSnapshotUnchanged();
       final rootPath = await _defaultOnlineDownloadRoot();
       await Directory(rootPath).create(recursive: true);
       // 003：写盘过滤。
@@ -4551,102 +4987,7 @@ class OnlineDownloadManager {
       final persistedTasks = _tasks.values
           .where((t) => !t.completed && _shouldPersist(t))
           .toList();
-      final pending = persistedTasks.map((t) {
-        if (t.isDeclarative) {
-          return {
-            'sourceKey': t.sourceKey,
-            'taskType': 'declarative-v1',
-            'installationId': t._installationId,
-            'definitionRevision': t._definitionRevision,
-            'detail': t._declarativeDetail!.toJson(),
-            ..._chapterQueueFields(t),
-            'currentEp': t.currentEp,
-            'paused': t.paused
-          };
-        } else if (t.isJsSource) {
-          // JS 源：与 declarative-v1 同形态（快照 + 章节游标），但没有
-          // installationId / revision —— 源 key 即安装身份。
-          return {
-            'sourceKey': t.sourceKey,
-            'taskType': 'js-v1',
-            'sourceName': t._jsSourceName,
-            // 封面请求头随队列落盘：重启后队列页仍能显示防盗链源的封面。
-            // 只存展示必需的少量头部，见 [_jsQueueCoverHeaders]。
-            'coverHeaders': _jsQueueCoverHeaders(t._jsCoverHeaders),
-            'detail': _jsDetailToQueueJson(t.jsDetail),
-            ..._chapterQueueFields(t),
-            'currentEp': t.currentEp,
-            'paused': t.paused
-          };
-        } else if (t.sourceKey == 'jm') {
-          return {
-            'sourceKey': 'jm',
-            'jmJson': _jmComicInfoToQueueJson(t._jmInfo!),
-            'jmImageEncoding': t.jmImageEncoding.value,
-            'jmRecombineMemoryLimit': t.jmRecombineMemoryLimit.value,
-            ..._chapterQueueFields(t),
-            'currentEp': t.currentEp,
-            'paused': t.paused,
-          };
-        } else if (t.sourceKey == 'ehentai') {
-          return {
-            'sourceKey': 'ehentai',
-            'galleryJson': t._gallery!.toJson(),
-            'currentPage': t.currentPage,
-            'paused': t.paused,
-            'downloadType': t.downloadType,
-            // 磁力任务三字段（可空，向后兼容；旧版本忽略）。
-            'magnetUri': t.magnetUri,
-            'torrentInfoHash': t.torrentInfoHash,
-            'torrentName': t.torrentName,
-            // 003：无章节源的 `error` / `cancelled` 必须显式落盘。
-            // 它们不走 _chapterQueueFields（那条路径才写这两个字段），
-            // 过去因此完全丢失——重启后「出错」退化成「暂停」、
-            // 「被取消」干脆整条消失。
-            'error': t.error,
-            'cancelled': t.cancelled,
-          };
-        } else if (t.sourceKey == 'nhentai') {
-          return {
-            'sourceKey': 'nhentai',
-            'nhentaiJson': t._nhentaiComic!.toMap(),
-            'currentPage': t.currentPage,
-            'paused': t.paused,
-            'error': t.error,
-            'cancelled': t.cancelled,
-          };
-        } else if (t.sourceKey == 'pixiv') {
-          // Pixiv：无章节，只需页码游标。
-          return {
-            'sourceKey': 'pixiv',
-            'pixivJson': _pixivInfoToQueueJson(t._pixivInfo!),
-            'target': t.pixivTarget,
-            'baseName': t.pixivBaseName,
-            'operationId': t.pixivOperationId,
-            'currentPage': t.currentPage,
-            'paused': t.paused,
-            'error': t.error,
-            'cancelled': t.cancelled,
-          };
-        } else if (t.sourceKey == 'Komiic') {
-          // Komiic：有章节，需要章节游标（与 jm 同形态）。
-          return {
-            'sourceKey': 'Komiic',
-            'komiicJson': _komiicInfoToQueueJson(t._komiicInfo!),
-            ..._chapterQueueFields(t),
-            'currentEp': t.currentEp,
-            'paused': t.paused,
-          };
-        } else {
-          return {
-            'sourceKey': 'picacg',
-            'comicJson': t._comic!.toQueueJson(),
-            ..._chapterQueueFields(t),
-            'currentEp': t.currentEp,
-            'paused': t.paused,
-          };
-        }
-      }).toList();
+      final pending = persistedTasks.map(_queueEntryForTask).toList();
       final json = jsonEncode(pending);
       final path = _queueFilePath(rootPath);
       final tmp = File('$path.tmp');
@@ -4660,6 +5001,104 @@ class OnlineDownloadManager {
     }
   }
 
+  Map<String, dynamic> _queueEntryForTask(OnlineDownloadTask t) {
+      if (t.isDeclarative) {
+        return {
+          'sourceKey': t.sourceKey,
+          'taskType': 'declarative-v1',
+          'installationId': t._installationId,
+          'definitionRevision': t._definitionRevision,
+          'detail': t._declarativeDetail!.toJson(),
+          ..._chapterQueueFields(t),
+          'currentEp': t.currentEp,
+          'paused': t.paused
+        };
+      } else if (t.isJsSource) {
+        // JS 源：与 declarative-v1 同形态（快照 + 章节游标），但没有
+        // installationId / revision —— 源 key 即安装身份。
+        return {
+          'sourceKey': t.sourceKey,
+          'taskType': 'js-v1',
+          'sourceName': t._jsSourceName,
+          // 封面请求头随队列落盘：重启后队列页仍能显示防盗链源的封面。
+          // 只存展示必需的少量头部，见 [_jsQueueCoverHeaders]。
+          'coverHeaders': _jsQueueCoverHeaders(t._jsCoverHeaders),
+          'detail': _jsDetailToQueueJson(t.jsDetail),
+          ..._chapterQueueFields(t),
+          'currentEp': t.currentEp,
+          'paused': t.paused
+        };
+      } else if (t.sourceKey == 'jm') {
+        return {
+          'sourceKey': 'jm',
+          'jmJson': _jmComicInfoToQueueJson(t._jmInfo!),
+          'jmImageEncoding': t.jmImageEncoding.value,
+          'jmRecombineMemoryLimit': t.jmRecombineMemoryLimit.value,
+          ..._chapterQueueFields(t),
+          'currentEp': t.currentEp,
+          'paused': t.paused,
+        };
+      } else if (t.sourceKey == 'ehentai') {
+        return {
+          'sourceKey': 'ehentai',
+          'galleryJson': t._gallery!.toJson(),
+          'currentPage': t.currentPage,
+          'paused': t.paused,
+          'downloadType': t.downloadType,
+          // 磁力任务三字段（可空，向后兼容；旧版本忽略）。
+          'magnetUri': t.magnetUri,
+          'torrentInfoHash': t.torrentInfoHash,
+          'torrentName': t.torrentName,
+          // 003：无章节源的 `error` / `cancelled` 必须显式落盘。
+          // 它们不走 _chapterQueueFields（那条路径才写这两个字段），
+          // 过去因此完全丢失——重启后「出错」退化成「暂停」、
+          // 「被取消」干脆整条消失。
+          'error': t.error,
+          'cancelled': t.cancelled,
+        };
+      } else if (t.sourceKey == 'nhentai') {
+        return {
+          'sourceKey': 'nhentai',
+          'nhentaiJson': t._nhentaiComic!.toMap(),
+          'currentPage': t.currentPage,
+          'paused': t.paused,
+          'error': t.error,
+          'cancelled': t.cancelled,
+        };
+      } else if (t.sourceKey == 'pixiv') {
+        // Pixiv：无章节，只需页码游标。
+        return {
+          'sourceKey': 'pixiv',
+          'pixivJson': _pixivInfoToQueueJson(t._pixivInfo!),
+          'target': t.pixivTarget,
+          'baseName': t.pixivBaseName,
+          'operationId': t.pixivOperationId,
+          'currentPage': t.currentPage,
+          'paused': t.paused,
+          'error': t.error,
+          'cancelled': t.cancelled,
+        };
+      } else if (t.sourceKey == 'Komiic') {
+        // Komiic：有章节，需要章节游标（与 jm 同形态）。
+        return {
+          'sourceKey': 'Komiic',
+          'komiicJson': _komiicInfoToQueueJson(t._komiicInfo!),
+          ..._chapterQueueFields(t),
+          'currentEp': t.currentEp,
+          'paused': t.paused,
+        };
+      } else {
+        return {
+          'sourceKey': 'picacg',
+          'comicJson': t._comic!.toQueueJson(),
+          ..._chapterQueueFields(t),
+          'currentEp': t.currentEp,
+          'paused': t.paused,
+        };
+      }
+
+  }
+
   /// 003：任务是否参与写盘。
   ///
   /// `completed` 由调用方先过滤（见 `_saveQueueNow`）。这里只回答
@@ -4670,21 +5109,31 @@ class OnlineDownloadManager {
 
   Future<void> _publishQueueCoverOwners(
           String path, Iterable<OnlineDownloadTask> tasks,
-          {bool failed = false, bool missing = false}) =>
-      synchronizeOnlineDownloadCoverOwners(
-          path,
-          tasks.map((task) => (
-                sourceKey: task.sourceKey,
-                workId: task.isDeclarative
-                    ? task._declarativeDetail!.id
-                    : task.isJsSource
-                        ? task.jsDetail.id
-                        : task.taskId,
-                ownerId: task.id,
-                installationId: task._installationId,
-              )),
-          failed: failed,
-          missing: missing);
+          {bool failed = false, bool missing = false}) async {
+    if (_pixivMergeActive) {
+      try {
+        PixivLibraryMergeGate.ensureWritersAllowed(path,
+            operation: 'publishQueueCoverOwners');
+      } on PixivLibraryMergeBlocked {
+        // 合并期间不发布/不删既有队列封面 owner 记录；读取照常。
+        return;
+      }
+    }
+    await synchronizeOnlineDownloadCoverOwners(
+        path,
+        tasks.map((task) => (
+              sourceKey: task.sourceKey,
+              workId: task.isDeclarative
+                  ? task._declarativeDetail!.id
+                  : task.isJsSource
+                      ? task.jsDetail.id
+                      : task.taskId,
+              ownerId: task.id,
+              installationId: task._installationId,
+            )),
+        failed: failed,
+        missing: missing);
+  }
 
   Map<String, dynamic> _chapterQueueFields(OnlineDownloadTask task) => {
         'chapterIndexes': task.requestedChapters,
@@ -5074,6 +5523,7 @@ class OnlineDownloadManager {
   /// "用户填了一个当前不可写的路径"不至于把下载整个卡死：会落到主根并在日志留痕。
   Future<String> _resolveOnlineDownloadRoot({String? overrideRoot}) async {
     if (_testDownloadRoot != null) {
+      _ensurePixivMergeWritableRoot(_testDownloadRoot!, '解析在线下载根');
       await Directory(_testDownloadRoot!).create(recursive: true);
       _openDownloadDb(_testDownloadRoot!).dispose();
       return _testDownloadRoot!;
@@ -5089,6 +5539,8 @@ class OnlineDownloadManager {
     ];
     Object? lastError;
     for (final root in candidates.toSet()) {
+      // 被合并冻结的根不得借“回退到可用根”被重定向：直接中止（不 fallback）。
+      _ensurePixivMergeWritableRoot(root, '解析在线下载根');
       try {
         await Directory(root).create(recursive: true);
         _openDownloadDb(root).dispose();
@@ -5112,7 +5564,9 @@ class OnlineDownloadManager {
 
   Future<String> _defaultOnlineDownloadRoot() async {
     if (_testDownloadRoot != null) return _testDownloadRoot!;
-    return defaultDownloadRoot();
+    final root = await defaultDownloadRoot();
+    _pixivMergeResolvedDefaultRoot = root;
+    return root;
   }
 
   /// 所有参与"已下载"读取的在线下载根。
@@ -5163,6 +5617,7 @@ class OnlineDownloadManager {
     Map<int, int>? chapterPageCounts,
     Map<int, int>? chapterPageBytes,
   }) async {
+    _ensurePixivMergeWritableRoot(rootPath, '写入下载记录');
     final db = _openDownloadDb(rootPath);
     try {
       db.execute('''
@@ -5250,6 +5705,7 @@ class OnlineDownloadManager {
         'title': detail.title,
         'subTitle': detail.subTitle,
         'cover': detail.cover,
+        'uploader': detail.uploader,
         'tags': detail.tags,
         'chapters': {
           for (final entry in detail.chapters.entries) entry.key: entry.value,
@@ -5270,11 +5726,15 @@ class OnlineDownloadManager {
       }
     }
     final rawTags = json['tags'];
+    final rawUploader = text(json['uploader']);
     return JsComicDetail(
       id: text(json['id']),
       title: text(json['title']),
       subTitle: text(json['subTitle']),
       cover: text(json['cover']),
+      // 旧队列 JSON 没有 uploader 键：空串视同缺失（`JsComicDetail.uploader`
+      // 的语义与 `jsDetailFromMap` 一致：空串 → null），下载记录写 ''。
+      uploader: rawUploader.isEmpty ? null : rawUploader,
       tags: rawTags is List ? [for (final tag in rawTags) '$tag'] : const [],
       chapters: chapters,
     );
@@ -5423,6 +5883,16 @@ class OnlineDownloadManager {
   Future<({int fixed, int failed, int skipped})> fixDirectoryNames() async {
     int fixed = 0, failed = 0, skipped = 0;
     final roots = await _effectiveDownloadRoots();
+    for (final root in roots) {
+      if (_pixivMergePathBlocked(root)) {
+        throw PixivLibraryMergeBlocked(
+          'Pixiv 库正在合并，暂不能修复相关下载根的文件名：$root',
+          path: root,
+          operation: 'fixDirectoryNames',
+          reason: 'merge-related-root',
+        );
+      }
+    }
 
     for (final root in roots) {
       final dbPath = '$root${Platform.pathSeparator}download.db';
@@ -5988,6 +6458,9 @@ class OnlineDownloadedCustom extends CustomDownloadedItem {
     super.pageCount,
     super.authorId,
     super.installationId,
+    // 120 号计划 G4 S7：父类 `CustomDownloadedItem.uploader` 必须一并转发，
+    // 否则已下载列表回读经本包装后会把 JS 下载记录上传者丢成 ''。
+    super.uploader,
   });
 
   factory OnlineDownloadedCustom.fromCustomDownloadedItem(
@@ -6014,6 +6487,7 @@ class OnlineDownloadedCustom extends CustomDownloadedItem {
       pageCount: item.pageCount,
       authorId: item.authorId,
       installationId: item.installationId,
+      uploader: item.uploader,
     )
       ..time = item.time
       ..directory = directoryName;

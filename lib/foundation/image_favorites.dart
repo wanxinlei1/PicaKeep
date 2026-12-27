@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:picakeep/foundation/state_controller.dart';
 
@@ -29,6 +30,21 @@ class ImageFavoriteManager {
 
   static String _favoriteKey(String id, int ep, int page) => '$id::$ep::$page';
 
+  /// image_favorites 与 history 同处 history.db：历史合并的备份/重映射阶段
+  /// 不得并发写这张表，否则备份快照/事务会读到漂移数据。同步写入口无法
+  /// await 屏障，只能在 armed/writerHeld/draining/journal pending 时拒绝。
+  static void _ensureWritableForHistoryDb() {
+    final barrier = HistoryWriteBarrier.instance;
+    if (barrier.isBusy || barrier.isMergePending) {
+      throw const HistoryWriteBlocked(
+        'Pixiv 库合并/历史写屏障进行中，暂时不能修改图片收藏；请完成或恢复合并后再试',
+        operation: 'image-favorites',
+      );
+    }
+    // 合并完成后 barrier idle 时，冷启动只读句柄要按需升级为可写。
+    HistoryManager().ensureWritableForDirectWrite();
+  }
+
   static ImageFavorite _fromRow(Row row) {
     return ImageFavorite(
       row["id"] as String,
@@ -55,6 +71,7 @@ class ImageFavoriteManager {
   static void notifyImported() => _notifyUpdated();
 
   static void add(ImageFavorite favorite) {
+    _ensureWritableForHistoryDb();
     _db.execute(
       """
       insert into image_favorites(id, title, cover, ep, page, other)
@@ -88,6 +105,7 @@ class ImageFavoriteManager {
   }
 
   static void delete(ImageFavorite favorite) {
+    _ensureWritableForHistoryDb();
     for (final db in _dbs) {
       db.execute(
         """

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
 import 'package:picakeep/foundation/pixiv_library.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -20,14 +21,15 @@ void main() {
     }
   });
   setUp(() async {
-    PixivLibrary.rootWriteBlocked = null;
+    PixivLibraryMergeGate.installTestAllowGuard();
     PixivLibrary.hasPendingDownloads = null;
     workspace = await Directory.systemTemp.createTemp('pk48_journals_');
     library = PixivLibrary(p.join(workspace.path, 'library'));
     await library.initialize();
   });
   tearDown(() async {
-    PixivLibrary.rootWriteBlocked = null;
+    PixivLibraryMergeGate.installTestAllowGuard();
+    expect(PixivLibrary.rootWriteBlocked, isNotNull);
     PixivLibrary.hasPendingDownloads = null;
     await workspace.delete(recursive: true);
   });
@@ -369,8 +371,12 @@ void main() {
     expect((await library.maintain()).deferredReason, 'download-queue');
     PixivLibrary.hasPendingDownloads = null;
     PixivLibrary.rootWriteBlocked = (_) => true;
-    expect((await library.maintain()).deferredReason, 'root-migration');
-    PixivLibrary.rootWriteBlocked = null;
+    try {
+      expect((await library.maintain()).deferredReason, 'root-migration');
+    } finally {
+      PixivLibraryMergeGate.installTestAllowGuard();
+    }
+    expect(PixivLibrary.rootWriteBlocked, isNotNull);
     expect(rows(), before);
     expect((await library.maintain()).compacted, 1);
   });

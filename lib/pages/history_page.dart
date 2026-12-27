@@ -8,6 +8,7 @@ import 'package:picakeep/components/components.dart';
 import 'package:picakeep/components/layout.dart';
 import 'package:picakeep/components/scrollable.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/trash.dart';
 import 'package:picakeep/pages/history_open.dart';
 import 'package:picakeep/tools/translations.dart';
@@ -86,6 +87,12 @@ class _HistoryPageState extends State<HistoryPage> {
     });
   }
 
+  void _showHistoryWriteBlocked(HistoryWriteBlocked error) {
+    if (!mounted) return;
+    ScaffoldMessenger.maybeOf(context)
+        ?.showSnackBar(SnackBar(content: Text(error.message)));
+  }
+
   String _typeLabel(History item) {
     if (item.type == HistoryType.localAlbum ||
         item.target.startsWith('local_album::')) {
@@ -153,12 +160,17 @@ class _HistoryPageState extends State<HistoryPage> {
           ),
           TextButton(
             onPressed: () {
-              HistoryManager().clearHistory();
+              Navigator.of(dialogContext).pop();
+              try {
+                HistoryManager().clearHistory();
+              } on HistoryWriteBlocked catch (error) {
+                _showHistoryWriteBlocked(error);
+                return;
+              }
               setState(() {
                 comics.clear();
                 results.clear();
               });
-              Navigator.of(dialogContext).pop();
             },
             child: Text("清除".tl),
           ),
@@ -227,7 +239,12 @@ class _HistoryPageState extends State<HistoryPage> {
     if (toRemove.isEmpty) {
       return;
     }
-    HistoryManager().removeMany(toRemove);
+    try {
+      HistoryManager().removeMany(toRemove);
+    } on HistoryWriteBlocked catch (error) {
+      _showHistoryWriteBlocked(error);
+      return;
+    }
     _exitSelectMode();
     _refreshAfterDelete();
   }

@@ -24,6 +24,28 @@ extension ServerAppUtil on PicaKeepAdminServer {
   bool _isManagedRootId(String rootId) =>
       rootId == 'current_download' || rootId == 'original_download';
 
+  /// 服务器管理动作在文件移动/删除/恢复或清空**之前**的 Pixiv 库合并闸门。
+  ///
+  /// * 命中 hold/journal 的源/目标根（含子路径）→ [PixivLibraryMergeBlocked]；
+  /// * admission 阶段（gate 尚未 hold）也拒绝**相关根**上的新管理动作；
+  /// * 无关根照常；guard 未安装时由 `ensureWritersAllowed` fail-closed。
+  void _ensureServerPixivMergeWriteAllowed(
+      String operation, Iterable<String?> paths) {
+    for (final raw in paths) {
+      final value = raw?.trim() ?? '';
+      if (value.isEmpty) continue;
+      PixivLibraryMergeGate.ensureWritersAllowed(value, operation: operation);
+      if (PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(value)) {
+        throw PixivLibraryMergeBlocked(
+          'Pixiv 库正在合并，暂不能执行 $operation：$value',
+          path: value,
+          operation: operation,
+          reason: 'merge-related-root',
+        );
+      }
+    }
+  }
+
   String? _managedRootPathForRootId(String rootId) {
     final currentConfig = _config;
     if (currentConfig == null) {
@@ -144,6 +166,18 @@ extension ServerAppUtil on PicaKeepAdminServer {
     final rootPath = _managedRootPathForRootId(item.rootId);
     if (rootPath == null || rootPath.isEmpty) {
       return;
+    }
+    // Pixiv 库合并 admission/hold/journal 下，命中源/目标根的下载库行删除
+    // 在打开 DB 前拒绝（异常向调用方传播，不静默删行）。
+    PixivLibraryMergeGate.ensureWritersAllowed(
+      rootPath,
+      operation: '_deleteManagedDownloadDbRow',
+    );
+    if (item.path.trim().isNotEmpty) {
+      PixivLibraryMergeGate.ensureWritersAllowed(
+        item.path,
+        operation: '_deleteManagedDownloadDbRow',
+      );
     }
     final dbFile = File('$rootPath${Platform.pathSeparator}download.db');
     if (!dbFile.existsSync()) {

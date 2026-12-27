@@ -4,6 +4,9 @@ part of 'local_library.dart';
 ///
 /// 迁移会留下三类**非作品**名字，扫描器不能把它们列成作品：
 /// 1. `*.__picakeep_partial__` —— M1/M4 的复制暂存（半成品，不是完整副本）；
+///    以及超长名字用的短暂存 `.pk_partial_<8位哈希>`（同一条 `isMigrationPartialName`
+///    口径；T5 搬一条的 copy 路径也会用这两个暂存名，遗漏短前缀会让复制窗口里
+///    的暂存目录在无库的目录回退模式下被列成作品）；
 /// 2. `*.conflict_<13 位毫秒>[_N]` —— M1/M4 的冲突隔离副本（用户旧内容，
 ///    但要由用户自己判断，不自动删也不当成作品）；
 /// 3. `*.pixiv_pending_<uuid>` —— M2 的临时目录（`'$to.pixiv_pending_<uuid>'`）。
@@ -23,11 +26,48 @@ final RegExp _pixivPendingArtifactPattern =
 
 bool _isMigrationArtifactName(String name) =>
     name.endsWith(kDownloadMigrationPartialSuffix) ||
+    name.startsWith(kDownloadMigrationShortPartialPrefix) ||
     _conflictArtifactPattern.hasMatch(name) ||
     _pixivPendingArtifactPattern.hasMatch(name);
 
+/// 写回后的下载行（json 带 `sourceKey` + `comicId`）→ 收藏侧「写回身份」别名。
+///
+/// venera 暂存行主键是 `venera_<sha1>`、匹配写回不改 `id`，收藏侧的候选下载 id
+/// 都是真实下载 id 形态，故命中不了。把 [favoriteDownloadWritebackKey] 生成的
+/// 关联键挂进 `aliases`，`findCachedByCandidates` 即可命中（89 §14.17）。
+/// 写回前 `sourceKey=venera_import` / `comicId` 为空 → 不生成；非 venera 行也
+/// 可能命中（同一键语义对所有「json 带 sourceKey+comicId」的下载行成立）。
+List<String> _favoriteWritebackAliases(DownloadedItem item) {
+  final json = item.toJson();
+  final sourceKey = json['sourceKey']?.toString().trim() ?? '';
+  final comicId = json['comicId']?.toString().trim() ?? '';
+  if (sourceKey.isEmpty || comicId.isEmpty) return const <String>[];
+  final key = favoriteDownloadWritebackKey(sourceKey, comicId);
+  return key.isEmpty ? const <String>[] : <String>[key];
+}
+
 extension LocalLibraryScan on LocalLibraryManager {
   Future<void> _refreshInternal() async {
+    final gate = PixivLibraryMergeGate.instance;
+    if (!gate.isGuardInstalled) {
+      await _refreshInternalNow();
+      return;
+    }
+    final barrier = PixivLibraryMergeBarrier.instance;
+    final full = await barrier.runShared<bool>(() async {
+      await _refreshInternalNow();
+      return true;
+    });
+    if (full == true) return;
+    // 合并 pending 且无活跃 writer：只扫描未被合并的其它来源；源/目标根由
+    // `_buildSources` 过滤。若有 writer 再次进入会等待其完成，不发布半结果。
+    await barrier.runShared<bool>(() async {
+      await _refreshInternalNow();
+      return true;
+    }, skipIfMergePending: false);
+  }
+
+  Future<void> _refreshInternalNow() async {
     _loaded = false;
     _items.clear();
     _storageEntries.clear();
@@ -90,9 +130,32 @@ extension LocalLibraryScan on LocalLibraryManager {
   }
 
   Future<int> rescan() async {
+    final gate = PixivLibraryMergeGate.instance;
+    var count = 0;
+    if (!gate.isGuardInstalled) {
+      count = await _rescanNow();
+    } else {
+      final barrier = PixivLibraryMergeBarrier.instance;
+      final full = await barrier.runShared<int>(_rescanNow);
+      if (full != null) {
+        count = full;
+      } else {
+        count = await barrier.runShared<int>(_rescanNow,
+                skipIfMergePending: false) ??
+            0;
+      }
+    }
+    await refresh();
+    return count;
+  }
+
+  Future<int> _rescanNow() async {
     final sources = await _buildSources();
     var count = 0;
     for (final source in sources) {
+      // 已进入 barrier reader 的扫描必须正常收尾（writer 等待 reader 退出）；
+      // 合并 pending 时新扫描的 `_buildSources` 已过滤掉被保护的根。
+      if (!_pixivMergeAllowsInFlightReader(source.path)) continue;
       final sourceLooksLikeDownload = source.isManagedDownload ||
           await _isDownloadDirectoryAsync(source.path);
       if (!sourceLooksLikeDownload) {
@@ -116,7 +179,6 @@ extension LocalLibraryScan on LocalLibraryManager {
         count += await _rescanManagedDownloadSourceInBackground(source.path);
       }
     }
-    await refresh();
     return count;
   }
 
@@ -282,6 +344,11 @@ extension LocalLibraryScan on LocalLibraryManager {
       sources.removeWhere((source) => p.equals(source.path, cleaningFrom));
     }
 
+    // 合并 pending（含 stopped/失败）时源/目标根退出扫描来源；其它来源照常。
+    if (PixivLibraryMergeGate.instance.isMergeActive) {
+      sources.removeWhere((source) => _pixivMergeProtectsLocalPath(source.path));
+    }
+
     return sources;
   }
 
@@ -289,6 +356,9 @@ extension LocalLibraryScan on LocalLibraryManager {
     LocalLibrarySource source, {
     bool trustStorageFromDatabase = false,
   }) async {
+    if (!_pixivMergeAllowsInFlightReader(source.path)) {
+      return const <LocalLibraryComicItem>[];
+    }
     final dbPath = _joinPath(source.path, 'download.db');
     final dbBytes = await _readFileBytes(dbPath);
     if (dbBytes == null || dbBytes.isEmpty) {
@@ -428,7 +498,11 @@ extension LocalLibraryScan on LocalLibraryManager {
               localCoverPath: localStorageExists ? cachedItem?.coverPath : null,
               localStorageExists: localStorageExists,
               canDelete: false,
-              aliases: [rawId, itemDirectory],
+              aliases: [
+                rawId,
+                itemDirectory,
+                ..._favoriteWritebackAliases(baseItem),
+              ],
               favoriteTarget: _favoriteTargetForDownloaded(baseItem, rawId),
               comicSize: baseItem.comicSize,
               sourceDbPath: dbPath,
@@ -462,6 +536,9 @@ extension LocalLibraryScan on LocalLibraryManager {
   Future<List<LocalLibraryComicItem>> _loadDirectoryOnlyDownloadSourceMetadata(
     LocalLibrarySource source,
   ) async {
+    if (!_pixivMergeAllowsInFlightReader(source.path)) {
+      return const <LocalLibraryComicItem>[];
+    }
     if (await _shouldTreatAsSingleAlbumSource(source.path)) {
       final item = await _buildSingleAlbumItem(source);
       if (item == null) {
@@ -520,6 +597,7 @@ extension LocalLibraryScan on LocalLibraryManager {
   }
 
   Future<void> _scanDownloadSource(LocalLibrarySource source) async {
+    if (!_pixivMergeAllowsInFlightReader(source.path)) return;
     final dbPath = _joinPath(source.path, 'download.db');
     final dbBytes = await _readFileBytes(dbPath);
     if (dbBytes == null || dbBytes.isEmpty) {
@@ -663,7 +741,11 @@ extension LocalLibraryScan on LocalLibraryManager {
           localCoverPath: localStorageExists ? cachedItem?.coverPath : null,
           localStorageExists: localStorageExists,
           canDelete: false,
-          aliases: [rawId, itemDirectory],
+          aliases: [
+            rawId,
+            itemDirectory,
+            ..._favoriteWritebackAliases(baseItem),
+          ],
           favoriteTarget: _favoriteTargetForDownloaded(baseItem, rawId),
           comicSize: sizeMb,
           sourceDbPath: dbPath,

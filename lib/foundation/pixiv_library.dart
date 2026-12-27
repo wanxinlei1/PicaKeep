@@ -128,10 +128,31 @@ class PixivLibrary {
   static Future<void> Function(String from, String? to)? onFolderStorageChanged;
   static bool Function(String root)? rootWriteBlocked;
 
+  /// 由 `PixivLibraryMergeGate` 安装的 merge 写守卫；抛出可识别异常。
+  /// 业务入口不得直接赋值，测试通过 gate 的 reset/install API 管理。
+  static void Function(String root)? pixivLibraryMergeWriteGuard;
+
+  /// 由 gate 安装的不可伪造 merge-owner 能力校验（能力, root）。
+  static bool Function(Object? capability, String root)?
+      pixivLibraryMergeOwnerValidator;
+
   bool get hasActiveWrites => _leases.any((key) => key.startsWith('$root::'));
 
+  /// 未安装 provider 即拒绝（生产 fail-closed）：null 不再是“允许”。
+  void _ensureRootWriteGuardInstalled() {
+    if (rootWriteBlocked == null) {
+      throw StateError('Pixiv 根写屏障未安装，拒绝写入');
+    }
+  }
+
+  void _checkPixivMergeWritable() {
+    pixivLibraryMergeWriteGuard?.call(root);
+  }
+
   void _checkRootWritable() {
-    if (rootWriteBlocked?.call(root) == true) {
+    _ensureRootWriteGuardInstalled();
+    _checkPixivMergeWritable();
+    if (rootWriteBlocked!(root)) {
       throw StateError('下载根迁移未完成，请先继续迁移再写入此位置');
     }
   }
@@ -224,16 +245,78 @@ class PixivLibrary {
 
   Future<T> exclusive<T>(Future<T> Function() action,
       {bool allowRootMigration = false, bool maintainAfter = true}) async {
+    _ensureRootWriteGuardInstalled();
     final previous = _locks[root] ?? Future<void>.value();
     final done = Completer<void>();
     _locks[root] = done.future;
     await previous;
     try {
-      if (!allowRootMigration) _checkRootWritable();
+      if (!allowRootMigration) {
+        _checkRootWritable();
+      } else {
+        // allowRootMigration 只绕过 M2：provider 必须仍已安装，merge 守卫
+        // 必须仍通过。维护入口用 allowRootMigration+maintainAfter:false 进入
+        // 后再由 `_maintainWhenIdle` 检查组合 provider 返回 deferred；在
+        // merge 已阻断时直接返回相同的 deferred 结果，避免把它变成异常。
+        try {
+          _checkPixivMergeWritable();
+        } catch (_) {
+          if (!maintainAfter && T == PixivMaintenanceResult) {
+            return const PixivMaintenanceResult(deferredReason: 'root-migration')
+                as T;
+          }
+          rethrow;
+        }
+      }
       return await action();
     } finally {
       // Never change database bytes under a root migration's snapshot.
-      if (!allowRootMigration && maintainAfter) _maintainWhenIdle();
+      if (!allowRootMigration && maintainAfter) {
+        // Do not run maintenance when (a) merge became active while this
+        // action ran or (b) the provider disappeared; its own provider check
+        // only covers hold/journal, not the merge admission phase.
+        var mergeAllowsMaintenance = true;
+        try {
+          _ensureRootWriteGuardInstalled();
+          _checkPixivMergeWritable();
+        } catch (_) {
+          mergeAllowsMaintenance = false;
+        }
+        if (mergeAllowsMaintenance) _maintainWhenIdle();
+      }
+      done.complete();
+      if (identical(_locks[root], done.future)) _locks.remove(root);
+    }
+  }
+
+  /// Merge 核心专用根独占入口（计划 126 §10.1）：
+  /// * 校验 gate 颁发的不可伪造 capability（仅本次 source/target + 当前租约）；
+  /// * 与普通 `exclusive` 共用同一 root 队列，仍互斥；
+  /// * 不调用公共写入口的 M2/merge 守卫（调用方已在 gate hold 下），不触发
+  ///   `_maintainWhenIdle`。**不要在 action 内再调用会取同一 root 锁的公开
+  ///   PixivLibrary 方法**（如 `initialize`/`createFolder`），否则会等待自身；
+  ///   请用 `openDownloads` 与既有事务/底层原语完成写入。
+  Future<T> exclusiveAsMergeOwner<T>(
+    Object? capability,
+    Future<T> Function() action,
+  ) async {
+    _ensureRootWriteGuardInstalled();
+    final validate = pixivLibraryMergeOwnerValidator;
+    bool allowed() => validate != null && validate(capability, root);
+    if (!allowed()) {
+      throw StateError('没有本次 Pixiv 库合并的有效根独占能力，拒绝写入');
+    }
+    final previous = _locks[root] ?? Future<void>.value();
+    final done = Completer<void>();
+    _locks[root] = done.future;
+    await previous;
+    try {
+      // 等待 root 锁期间租约可能已释放；锁内必须重验。
+      if (!allowed()) {
+        throw StateError('Pixiv 库合并租约已释放，拒绝继续写入');
+      }
+      return await action();
+    } finally {
       done.complete();
       if (identical(_locks[root], done.future)) _locks.remove(root);
     }

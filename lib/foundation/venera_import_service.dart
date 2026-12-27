@@ -13,6 +13,7 @@ import 'package:picakeep/foundation/image_favorites.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/foundation/log.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/source_type_index.dart';
 import 'package:picakeep/foundation/user_data_transfer_venera.dart';
 import 'package:picakeep/foundation/venera_download_list.dart';
@@ -835,6 +836,15 @@ class VeneraImportService {
   ///
   /// ⚠️ 包内 `time` **早于**本机时保留本机行：用户在本仓读过更新的进度，
   /// 不能被一个旧包回退。
+  ///
+  /// 历史屏障（计划 126 §10.5 追补）：整批自定义 upsert 是历史表的直接
+  /// SQL 写入，必须在 `runPreArmOperation` 许可内执行，不能绕过屏障。
+  /// - barrier idle 且无 journal：本次导入计入在飞操作，随后
+  ///   `acquireMergeWriter` 会等它结束再备份，不会并发写；
+  /// - armed/writerHeld/draining/journal pending：直接失败（HistoryWriteBlocked，
+  ///   由 `_runEcosystem` 记 warning），不排队、不写任何行；
+  /// - 已完成的旧→新 alias 在事务内调用 `resolveWriteTarget` 传递解析，写入
+  ///   最终 newTarget；冲突/未处理旧 target 会拒绝整批并回滚。
   static Future<void> _importHistories(
     VeneraPackage package,
     List<String> details,
@@ -844,7 +854,18 @@ class VeneraImportService {
       details.add('跳过历史（包里没有阅读历史）');
       return;
     }
+    await HistoryWriteBarrier.instance.runPreArmOperation<void>(() async {
+      HistoryManager().ensureWritableForDirectWrite();
+      await _importHistoriesInBarrier(package, details, warnings);
+    });
+  }
 
+  /// 真正执行 Venera 历史 upsert；只在 `_importHistories` 的屏障许可内调用。
+  static Future<void> _importHistoriesInBarrier(
+    VeneraPackage package,
+    List<String> details,
+    List<String> warnings,
+  ) async {
     final db = HistoryManager().database;
     var inserted = 0;
     var updated = 0;
@@ -885,9 +906,12 @@ class VeneraImportService {
         }
 
         final readEpisode = _normalizeReadEpisode(row.readEpisode);
+        // 已完成合并留下的 alias 必须传递解析到最终 target：既不更新/新建
+        // 旧 target 孤儿行，也不因旧包 target 与最终行不同而误判成新行。
+        final target = HistoryWriteBarrier.instance.resolveWriteTarget(row.id);
         final existing = db.select(
           'SELECT time, readEpisode FROM history WHERE target = ?',
-          <Object?>[row.id],
+          <Object?>[target],
         );
 
         if (existing.isEmpty) {
@@ -895,7 +919,7 @@ class VeneraImportService {
             'INSERT INTO history(target, title, subtitle, cover, time, type, '
             'ep, page, readEpisode, max_page) VALUES(?,?,?,?,?,?,?,?,?,?)',
             <Object?>[
-              row.id,
+              target,
               row.title,
               row.subtitle,
               row.cover,
@@ -938,7 +962,7 @@ class VeneraImportService {
             // 包内没有有效 max_page 时传 null，交给 COALESCE 保留本机值 —
             // 绝不用 NULL 覆盖用户已有的 max_page。
             row.maxPage > 0 ? row.maxPage : null,
-            row.id,
+            target,
           ],
         );
         updated++;
@@ -1008,6 +1032,11 @@ class VeneraImportService {
   ///
   /// `REPLACE` 会把用户在本仓已收藏的同位置图片的 `cover`（真实图片路径）
   /// 覆盖成空串，等于毁掉用户的本地引用。`IGNORE` 只补缺失行。
+  ///
+  /// 该表与历史表同在 history.db，合并历史阶段不得并发写它：整批写入包在
+  /// `runPreArmOperation` 里（idle 时计入在飞，writer 会等；busy/journal
+  /// pending 时拒绝），不在这里等待屏障以免同步导入接口悬挂/死锁。
+  /// image_favorites.id 不参与历史 target alias 映射（计划 §9 只映射 history）。
   static Future<void> _importImageFavorites(
     VeneraPackage package,
     List<String> details,
@@ -1017,7 +1046,18 @@ class VeneraImportService {
       details.add('跳过图片收藏（包里没有）');
       return;
     }
+    await HistoryWriteBarrier.instance.runPreArmOperation<void>(() async {
+      HistoryManager().ensureWritableForDirectWrite();
+      await _importImageFavoritesInBarrier(package, details, warnings);
+    });
+  }
 
+  /// 真正执行 Venera 图片收藏的批量 `INSERT OR IGNORE`；只在许可内调用。
+  static Future<void> _importImageFavoritesInBarrier(
+    VeneraPackage package,
+    List<String> details,
+    List<String> warnings,
+  ) async {
     final db = HistoryManager().database;
     final before = _countImageFavorites(db);
     var attempted = 0;

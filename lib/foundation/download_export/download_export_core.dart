@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import '../archive/archive_errors.dart';
 import '../archive/archive_models.dart';
 import '../archive/archive_reading_service.dart';
+import '../pixiv_library_merge_gate.dart';
 import '../privileged_storage_access.dart';
 import 'download_export_formatter.dart';
 import 'download_export_models.dart';
@@ -13,6 +14,13 @@ import 'download_export_paths.dart';
 
 typedef DownloadExportProgressCallback = void Function(
     DownloadExportProgress progress);
+
+/// 可选能力：交付 sink 若在写入前能确定目标路径，就实现它让 Pixiv 库合并
+/// 的写闸门先拒绝源/目标根内的交付目标。旧 sink 契约保持不变；平台系统
+/// 对话框只在 deliver 内才知道最终路径，无法在本文检查。
+abstract interface class DownloadExportPathAwareArtifactSink {
+  Iterable<String> get deliveryTargetPaths;
+}
 
 class DownloadExportSourceException implements Exception {
   const DownloadExportSourceException(this.message);
@@ -385,6 +393,54 @@ class DownloadExportUnsupportedSource extends DownloadExportContentSource {
 class DownloadExportService {
   const DownloadExportService();
 
+  static Iterable<String> _pixivMergeSourcePaths(
+      DownloadExportContentSource source) sync* {
+    if (source is DownloadExportSingleFileSource) {
+      yield source.filePath;
+    } else if (source is DownloadExportDirectorySource) {
+      yield source.rootPath;
+      for (final files in source.episodeFiles.values) {
+        yield* files;
+      }
+    } else if (source is DownloadExportArchiveSource) {
+      yield source.archivePath;
+    }
+  }
+
+  static void _ensurePixivMergeExportPath(String path, String operation) {
+    final value = path.trim();
+    if (value.isEmpty ||
+        value.startsWith('archive:') ||
+        value.contains('://')) {
+      return;
+    }
+    PixivLibraryMergeGate.ensureWritersAllowed(value, operation: operation);
+  }
+
+  /// 导出源、临时工作区与已知交付目标都在写盘前经过合并闸门；命中即抛
+  /// [PixivLibraryMergeBlocked]，由 exportAndDeliver 的 catch 转成 failure。
+  static void _ensurePixivMergeExportAllowed(
+    List<DownloadExportRequest> requests,
+    DownloadExportArtifactSink sink,
+    Directory? tempRoot,
+  ) {
+    for (final request in requests) {
+      for (final path in _pixivMergeSourcePaths(request.source)) {
+        _ensurePixivMergeExportPath(path, '导出相关源资料');
+      }
+    }
+    _ensurePixivMergeExportPath(
+        tempRoot?.path ?? Directory.systemTemp.path, '创建导出临时工作区');
+    final aware = sink is DownloadExportPathAwareArtifactSink
+        ? sink as DownloadExportPathAwareArtifactSink
+        : null;
+    if (aware != null) {
+      for (final path in aware.deliveryTargetPaths) {
+        _ensurePixivMergeExportPath(path, '交付导出文件');
+      }
+    }
+  }
+
   /// Builds the exact manifest text shared by text delivery, clipboard
   /// copying and the manifest embedded in a content ZIP.
   Future<String> buildManifestText({
@@ -466,6 +522,7 @@ class DownloadExportService {
     Directory? workspace;
     File? artifactFile;
     try {
+      _ensurePixivMergeExportAllowed(requests, sink, tempRoot);
       final root = tempRoot ?? Directory.systemTemp;
       workspace = await Directory(
         '${root.path}${Platform.pathSeparator}picakeep_export_${DateTime.now().microsecondsSinceEpoch}',
@@ -635,6 +692,10 @@ class DownloadExportService {
           var sourceFileIndex = 0;
           for (final sourceFile in sourceFiles) {
             token.throwIfCancelled();
+            if (sourceFile is _LocalDownloadExportFile) {
+              _ensurePixivMergeExportPath(
+                  sourceFile.sourcePath, '读取导出源文件');
+            }
             final relativePath = DownloadExportPathTools.uniqueRelativePath(
               '$rootName/${sourceFile.relativePath}',
               usedZipPaths,

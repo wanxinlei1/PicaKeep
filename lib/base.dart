@@ -3,6 +3,7 @@ import 'package:picakeep/foundation/pixiv_library.dart';
 
 import 'dart:async';
 import 'dart:convert';
+import 'package:flutter/material.dart' show ScaffoldMessenger, SnackBar, Text;
 import 'package:picakeep/foundation/query_collections.dart';
 import 'dart:io';
 
@@ -32,6 +33,7 @@ import 'foundation/reader_background.dart';
 import 'foundation/reader_image_quality.dart';
 import 'foundation/history.dart';
 import 'foundation/history_open_mode.dart';
+import 'foundation/pixiv_library_merge_history_barrier.dart';
 import 'foundation/image_loader/jm_image_recombine.dart';
 import 'foundation/local_favorite_group_service.dart';
 import 'foundation/operation_queue_notification_settings.dart';
@@ -281,8 +283,8 @@ class Appdata {
     '0', //190 aiAutoDownloadEnabled AI 自动下载（0=关闭=工具不暴露给 AI；1=允许 AI 自行入队；原 149）
     '0', //191 请求中文 AI 思考（request Chinese AI reasoning；独立于 thinking/display；原 174）
     '1', //192 aiToolRunFold AI 工具与思考折叠显示（1=折叠成一条；0=逐条显示；空串视同开，见 foundation/ai/ai_settings.dart，112 计划 2026-12-14 从预留转正）
-    '', //193 预留：AI 段（阶段二预留，owner 见 057 登记表）
-    '', //194 预留：AI 段（阶段二预留，owner 见 057 登记表）
+    '0', //193 aiCapabilityJsSource AI 能力：使用 JS 自定源（0=关 默认/1=开），见 foundation/ai/ai_settings.dart（127 计划 2026-12-27 从 AI 段预留转正）
+    '[]', //194 aiJsSourceKeys 给 AI 使用的 JS 源 sourceKey JSON 数组（如 ["custom_js_wnacg"]），见 foundation/ai/ai_js_sources.dart（127 计划 2026-12-27 从 AI 段预留转正）
     '', //195 预留：AI 段（阶段二预留，owner 见 057 登记表）
     '', //196 预留：AI 段（阶段二预留，owner 见 057 登记表）
     '', //197 预留：AI 段（阶段二预留，owner 见 057 登记表）
@@ -1087,6 +1089,20 @@ class Appdata {
       );
       return false;
     }
+    if (json["history"] != null) {
+      try {
+        // 先检查历史写入闸门，避免设置已经在线修改后才发现历史导入被拒。
+        history.ensureImportAllowed();
+      } on HistoryWriteBlocked catch (error) {
+        LogManager.addLog(
+          LogLevel.warning,
+          'Appdata.readDataFromJson',
+          '阅读历史导入被拒：${error.message}',
+        );
+        _showHistoryWriteBlocked(error);
+        return false;
+      }
+    }
     try {
       // 守卫已保证是 233 项、全 String、226 为当前章；这里不再做 toString
       // 猜值（与迁移模块的磁盘判读口径一致）。
@@ -1235,7 +1251,18 @@ class Appdata {
         firstUse[i] = newFirstUse[i];
       }
       if (json["history"] != null) {
-        history.readDataFromJson(json["history"]);
+        try {
+          history.readDataFromJson(json["history"]);
+        } on HistoryWriteBlocked catch (error) {
+          LogManager.addLog(
+            LogLevel.warning,
+            'Appdata.readDataFromJson',
+            '阅读历史导入被拒：${error.message}',
+          );
+          _showHistoryWriteBlocked(error);
+          readData();
+          return false;
+        }
       }
       blockingKeyword = Set<String>.from(
               ((json["blockingKeywords"] ?? []) + blockingKeyword) as List)
@@ -1375,6 +1402,20 @@ Appdata _createAppdata() {
 
 var appdata = _createAppdata();
 
+/// 历史写被合并写屏障拒绝时的统一用户提示。base 层没有 BuildContext，
+/// 用应用的根 navigator 找当前 ScaffoldMessenger；拿不到界面时仍写日志。
+void _showHistoryWriteBlocked(HistoryWriteBlocked error) {
+  LogManager.addLog(
+    LogLevel.warning,
+    'HistoryWriteBlocked',
+    error.message,
+  );
+  final context = App.navigatorKey.currentContext;
+  if (context == null) return;
+  ScaffoldMessenger.maybeOf(context)
+      ?.showSnackBar(SnackBar(content: Text(error.message)));
+}
+
 class ReaderSettings {
   int readerType = 0;
   int readerDirection = 0;
@@ -1388,6 +1429,12 @@ Future<void> eraseCache({List<String>? types, bool onlyExpired = false}) =>
     io_tools.eraseCache();
 
 Future<void> clearAppdata() async {
+  try {
+    HistoryWriteBarrier.instance.ensureDeletesAllowed();
+  } on HistoryWriteBlocked catch (error) {
+    _showHistoryWriteBlocked(error);
+    rethrow;
+  }
   // 06：组服务先冻结结构写入、恢复 pending，再依序清 legacy 与组上下文；
   // 设置重置在同一冻结窗口内执行。错误向上传播，不承诺跨库失败可以整体回滚。
   await LocalFavoriteGroupService.instance.runAppdataReset(
@@ -1402,7 +1449,12 @@ Future<void> clearAppdata() async {
           if (await settingsFile.exists()) {
             await settingsFile.delete();
           }
-          appdata.history.clearHistory();
+          try {
+            appdata.history.clearHistory();
+          } on HistoryWriteBlocked catch (error) {
+            _showHistoryWriteBlocked(error);
+            rethrow;
+          }
           appdata = _createAppdata();
           await appdata.readData(resetToken: resetToken);
           await eraseCache();

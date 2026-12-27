@@ -23,11 +23,15 @@ import 'archive/archive_reading_service.dart';
 import 'download_model.dart';
 import 'cover_local_owners.dart';
 import 'cover_cache.dart';
+import 'cover_identity.dart';
 import 'cover_lifecycle_store.dart';
 import 'cover_owner_bindings.dart';
 import 'directory_size_reader.dart';
 import 'download_author_resolver.dart';
-import 'download_directory_migration.dart' show kDownloadMigrationPartialSuffix;
+import 'download_directory_migration.dart'
+    show
+        kDownloadMigrationPartialSuffix,
+        kDownloadMigrationShortPartialPrefix;
 import 'download_migration_controller.dart'
     show downloadMigrationOnVerifiedMove;
 import 'download_root.dart';
@@ -45,6 +49,7 @@ import 'pixiv_download_root.dart';
 import 'pixiv_download_naming.dart' show pixivDownloadDirSettingIndex;
 import 'pixiv_library.dart';
 import 'pixiv_library_locations.dart';
+import 'pixiv_library_merge_gate.dart';
 import 'venera_import_marker.dart';
 import 'image_pipeline/image_background_notifications.dart';
 import 'image_pipeline/reader_page_source.dart';
@@ -58,6 +63,43 @@ part 'local_library_static.dart';
 part 'local_library_cover_owners.dart';
 
 const _localTrashDirectoryName = '.picakeep_trash';
+
+/// 路径是否落在 Pixiv 库合并（admission/hold/journal）保护的源/目标根内。
+/// 仅用于派生缓存/扫描发布：这些不是权威用户资料，未安装 guard 时不作额外
+/// 阻断；权威写入口仍由 `PixivLibraryMergeGate.ensureWritersAllowed` fail-closed。
+bool _pixivMergeProtectsLocalPath(String path) {
+  final value = path.trim();
+  if (value.isEmpty) return false;
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return false;
+  final normalized = p.normalize(p.absolute(value));
+  // 与 C gate 的根相关性口径一致（含祖先路径、损坏 journal 保守处理）。
+  if (PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(normalized)) {
+    return true;
+  }
+  if (gate.isBlocked(normalized)) return true;
+  return false;
+}
+
+void _ensurePixivMergeLocalWriteAllowed(String path, String operation) {
+  if (!_pixivMergeProtectsLocalPath(path)) return;
+  throw PixivLibraryMergeBlocked(
+    'Pixiv 库合并进行中，暂不写入/发布相关本地库资料：$path',
+    path: path,
+    operation: operation,
+    reason: 'merge-related-local-scope',
+  );
+}
+
+/// 在飞 barrier reader（扫描/封面同步）里的写调用要正常收尾：merge writer
+/// 会等待 reader 全部退出；若这里抛错等于打断既有 reader。新开始的扫描/
+/// 封面同步入口已被 runShared 拒绝，不会到达此处的写路径。
+bool _pixivMergeAllowsInFlightReader(String path) {
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return true;
+  if (!_pixivMergeProtectsLocalPath(path)) return true;
+  return PixivLibraryMergeBarrier.instance.hasActiveReader;
+}
 
 enum LocalLibrarySourceKind {
   currentDownload,
@@ -965,6 +1007,7 @@ class LocalLibraryManager {
   Future<int> clearAllNoCoverSentinels() async {
     var cleared = 0;
     for (final source in await _buildSources()) {
+      if (_pixivMergeProtectsLocalPath(source.path)) continue;
       final cache = await _loadSourceCache(source);
       if (cache.clearNoCoverSentinels()) {
         await cache.save();
@@ -1014,6 +1057,10 @@ class LocalLibraryManager {
     LocalLibrarySource source,
     Uint8List dbBytes,
   ) async {
+    // 冻结期不写源/目标根的扫描快照（调用方也已在屏障外等待/跳过）。
+    if (!_pixivMergeAllowsInFlightReader(source.path)) {
+      _ensurePixivMergeLocalWriteAllowed(source.path, '_writeDatabaseSnapshot');
+    }
     final root = await _localCacheRoot();
     final dbDir = Directory(_joinPath(root.path, 'db'));
     await dbDir.create(recursive: true);
@@ -1092,6 +1139,7 @@ class LocalLibraryManager {
     if (source == null) {
       return;
     }
+    if (_pixivMergeProtectsLocalPath(source.path)) return;
 
     final cache = await _loadSourceCache(source);
     cache.setItem(
@@ -1195,6 +1243,7 @@ class LocalLibraryManager {
     LocalLibraryComicItem item,
     String coverPath,
   ) async {
+    if (_pixivMergeProtectsLocalPath(item.fileSystemPath ?? '')) return;
     // 调用方已重新核实来源可读；同路径无需为每张新卡读解整份来源索引。
     // 强制刷新会重读元数据并创建新条目，换路径及新来源仍走下方读写。
     // 不能比较会被解析回写的 localCoverPath，否则保存失败后无法再次补写。
@@ -1567,6 +1616,8 @@ class LocalLibraryManager {
       String source, String key, bool Function() canContinue,
       {String? cacheFingerprint}) async {
     if (!canContinue()) return null;
+    // 冻结期跳过源/目标根的封面暂存（不写、不发布缓存）。
+    if (_pixivMergeProtectsLocalPath(source)) return null;
     final sourceFingerprint =
         await LocalCoverCache.fingerprintForAsync(File(source));
     // 下载副本仍沿用产物版本；另行核对实际图片，不能只靠目录时间戳判断变化。

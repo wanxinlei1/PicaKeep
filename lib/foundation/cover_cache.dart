@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:path/path.dart' as p;
@@ -9,11 +10,114 @@ import 'app.dart';
 import 'cover_cache_guard.dart';
 import 'cover_identity.dart';
 import 'cover_lifecycle_store.dart';
+import 'cover_owner_bindings.dart' show coverOwnerDatabaseScope;
 import 'local_cover_cache.dart';
 import 'image_loader/stream_image_provider.dart';
 import 'image_pipeline/derived_image_store.dart';
 import 'image_pipeline/image_disk_quota.dart';
 import 'log.dart';
+import 'pixiv_library.dart';
+
+/// 本次合并（lease 含 admission/hold，或持久 journal）保护的封面 owner
+/// scope：源/目标根与其中每个（含非活动）folder 路径的 scope 哈希。
+Set<String> pixivLibraryMergeGuardedCoverScopes() {
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return const <String>{};
+  final roots = gate.guardedRoots;
+  if (roots.isEmpty) return const <String>{};
+  final scopes = <String>{};
+  for (final root in roots) {
+    scopes.add(coverOwnerDatabaseScope(root));
+    try {
+      final library = PixivLibrary(root);
+      if (!library.registered) continue;
+      for (final folder in library.folders(includeInactive: true)) {
+        scopes.add(coverOwnerDatabaseScope(folder.path));
+      }
+    } catch (_) {
+      // 读不到 folder 列表时至少根 scope 仍受保护。
+    }
+  }
+  return scopes;
+}
+
+bool _pixivMergeSourceIdGuarded(String sourceId) {
+  const prefix = 'local:';
+  if (!sourceId.startsWith(prefix)) return false;
+  final rest = sourceId.substring(prefix.length);
+  final separator = rest.indexOf(':');
+  if (separator <= 0) return false;
+  final scope = rest.substring(0, separator);
+  return pixivLibraryMergeGuardedCoverScopes().contains(scope);
+}
+
+bool _pixivMergeAnyGuardedRootCoversPath(String path) {
+  final value = path.trim();
+  if (value.isEmpty) return false;
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return false;
+  final normalized = p.normalize(p.absolute(value));
+  return PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(normalized) ||
+      gate.isBlocked(normalized);
+}
+
+CoverIdentity? _coverIdentityFromWorkKey(String key) {
+  try {
+    final raw = jsonDecode(key);
+    if (raw is List) {
+      if (raw.length == 2 && raw[0] == 'local' && raw[1] is String) {
+        return CoverIdentity.local(raw[1] as String);
+      }
+      if (raw.length == 4 &&
+          raw[0] == 'source' &&
+          raw[1] is String &&
+          raw[3] is String) {
+        return CoverIdentity.fromSource(raw[1] as String, raw[3] as String,
+            installationId: raw[2] is String ? raw[2] as String : null);
+      }
+    }
+  } catch (_) {}
+  return null;
+}
+
+Future<bool> _pixivMergeCoverIdentityGuarded(
+    CoverLifecycleStore store, CoverIdentity identity) async {
+  final scopes = pixivLibraryMergeGuardedCoverScopes();
+  if (scopes.isEmpty) return false;
+  try {
+    final work = await store.inspect(identity);
+    if (work == null) return false;
+    if (work.references.any((reference) => scopes.contains(reference.scope))) {
+      return true;
+    }
+    for (final source in work.sources) {
+      if (_pixivMergeAnyGuardedRootCoversPath(source.locator)) return true;
+    }
+    return false;
+  } catch (_) {
+    // 无法确认归属时宁可跳过缓存写/删，也不触碰可能属于合并的资料。
+    return true;
+  }
+}
+
+Future<bool> _pixivMergeCoverEntityGuarded(
+    CoverLifecycleStore store, String key) async {
+  if (pixivLibraryMergeGuardedCoverScopes().isEmpty) return false;
+  try {
+    final record = await store.inspectEntity(key);
+    if (record == null) return false;
+    for (final workKey in record.workKeys) {
+      final identity = _coverIdentityFromWorkKey(workKey);
+      if (identity != null &&
+          await _pixivMergeCoverIdentityGuarded(store, identity)) {
+        return true;
+      }
+    }
+    return false;
+  } catch (_) {
+    return true;
+  }
+}
 
 /// 专用传输复用账本的发布凭证；加入者继承生产者的代际，不能在下载结束
 /// 后重新申请权限。这里只适配正式文件发布，不接管传输或磁盘配额。
@@ -576,6 +680,11 @@ class CoverCache {
       CoverIdentity identity,
       {required String sourceId}) async {
     final store = await _store();
+    if (_pixivMergeSourceIdGuarded(sourceId) ||
+        await _pixivMergeCoverIdentityGuarded(store, identity)) {
+      // 合并冻结期不写/不发布该 scope 的派生缓存（读取仍可继续）。
+      return (_) async {};
+    }
     final barrier =
         await store.captureLocalDerivativeBarrier(identity, sourceId);
     final source = barrier?.source;
@@ -601,6 +710,11 @@ class CoverCache {
       prepareLocalDerivativePublisher(CoverIdentity identity,
           {required String sourceId}) async {
     final store = await _store();
+    if (_pixivMergeSourceIdGuarded(sourceId) ||
+        await _pixivMergeCoverIdentityGuarded(store, identity)) {
+      // 不执行 publish 回调、不写缓存记录；保留旧封面可用。
+      return (path, publish) async {};
+    }
     final barrier =
         await store.captureLocalDerivativeBarrier(identity, sourceId);
     final source = barrier?.source;
@@ -629,6 +743,11 @@ class CoverCache {
   Future<Future<void> Function()> preserveBeforeDelete(CoverIdentity identity,
       {required String coverPath}) async {
     final store = await _store();
+    if (_pixivMergeAnyGuardedRootCoversPath(coverPath) ||
+        await _pixivMergeCoverIdentityGuarded(store, identity)) {
+      // 合并期间跳过保护性复制/写缓存；调用方删除入口本身也已受限。
+      return () async {};
+    }
     final work = await store.inspect(identity);
     final needsCopy = !await store.isRecoveryComplete() ||
         (work?.references.any((reference) =>
@@ -776,8 +895,9 @@ class CoverCache {
           CoverEntityDeletionReason reason,
           {bool unclaimedOnly = false,
           int? expectedGeneration,
-          String? expectedPath}) =>
-      store.mutateEntity(key, (mutation) async {
+          String? expectedPath}) async {
+    if (await _pixivMergeCoverEntityGuarded(store, key)) return false;
+    return store.mutateEntity(key, (mutation) async {
         final record = mutation.record;
         if (record == null ||
             (expectedGeneration != null &&
@@ -817,6 +937,7 @@ class CoverCache {
         }
         return true;
       });
+  }
 
   Future<bool> _safeParents(String path) async {
     // 旧版本地生成目录在升级时会登记到 legacyLocalRoots。已由账本接管的

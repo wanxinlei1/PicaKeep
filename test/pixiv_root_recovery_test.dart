@@ -12,6 +12,7 @@ import 'package:picakeep/foundation/local_trash_store.dart';
 import 'package:picakeep/foundation/migration_task.dart';
 import 'package:picakeep/foundation/pixiv_library.dart';
 import 'package:picakeep/foundation/pixiv_library_locations.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:sqlite3/open.dart';
 
 import 'support/cover_lifecycle_fixture.dart';
@@ -67,7 +68,8 @@ void main() {
     }
   });
   tearDownAll(() async {
-    PixivLibrary.rootWriteBlocked = null;
+    PixivLibraryMergeGate.installTestAllowGuard();
+    expect(PixivLibrary.rootWriteBlocked, isNotNull);
     await closeCoverLifecycleFixture();
     LocalTrashStore.instance.dispose();
     PathProviderPlatform.instance = provider;

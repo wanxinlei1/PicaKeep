@@ -40,6 +40,7 @@ import 'package:picakeep/base.dart';
 import 'package:picakeep/tools/keep_screen_on.dart';
 import 'package:picakeep/foundation/image_manager.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
 import 'package:picakeep/foundation/reader_image_quality.dart';
 import 'package:picakeep/foundation/log.dart';

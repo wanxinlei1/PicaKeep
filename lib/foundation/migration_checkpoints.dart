@@ -19,6 +19,9 @@ import 'package:picakeep/foundation/pixiv_download_naming.dart';
 import 'package:picakeep/foundation/pixiv_download_root.dart';
 import 'package:picakeep/foundation/pixiv_library.dart';
 import 'package:picakeep/foundation/pixiv_library_locations.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_models.dart'
+    show kPixivLibraryMergeTaskKind;
 
 /// 注册 M1/M2/M3 的 Checkpoint（幂等：`registerCheckpoint` 按 kind 覆盖）。
 ///
@@ -34,7 +37,34 @@ void registerMigrationCheckpoints() {
         await appdata.updateSettings();
       },
     ))
-    ..registerCheckpoint(const _LivePixivBatchCheckpoint());
+    ..registerCheckpoint(const _LivePixivBatchCheckpoint())
+    // 启动安装已注册同一个实现；这里幂等重注册，保证只读设置后入口仍在。
+    ..registerCheckpoint(const PixivLibraryMergeCheckpoint());
+}
+
+/// Pixiv 库合并的 checkpoint：`hasPending` 只读 journal 文件状态（包括损坏/
+/// 不支持版本，均不自动修复）；`resume` 只调用 gate 里由 D 注册的显式恢复
+/// 处理器，未注册时抛出明确错误，绝不静默成功，也绝不自动开始恢复。
+class PixivLibraryMergeCheckpoint implements MigrationCheckpoint {
+  const PixivLibraryMergeCheckpoint();
+
+  @override
+  String get kind => kPixivLibraryMergeTaskKind;
+
+  @override
+  Future<bool> hasPending() async =>
+      PixivLibraryMergeGate.instance.hasBlockingJournal;
+
+  @override
+  Future<void> resume() async {
+    final handler = PixivLibraryMergeGate.registeredResumeHandler;
+    if (handler == null) {
+      throw StateError(
+        'Pixiv 库合并恢复处理器尚未注册，无法继续未完成的合并（未执行任何写入或删除）',
+      );
+    }
+    await handler();
+  }
 }
 
 /// M3 的 live checkpoint：**每次现取** `PixivLibrary`，不缓存根。

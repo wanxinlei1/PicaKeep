@@ -18,8 +18,12 @@ library;
 import 'dart:async';
 
 import 'package:picakeep/foundation/migration_task.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 
 Future<void> testExecutable(FutureOr<void> Function() testMain) async {
   MigrationTaskController.debugUiCoalesceMsOverride = 0;
+  // 显式测试 allow guard：只让既有单测的根写照旧；merge/journal 判断仍生效。
+  // 生产不调用此 API，未安装 provider 时 PixivLibrary 根写 fail-closed。
+  PixivLibraryMergeGate.installTestAllowGuard();
   await testMain();
 }

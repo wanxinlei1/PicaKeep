@@ -9,6 +9,7 @@ import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
 import 'package:picakeep/foundation/image_favorites.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/remote_library_data_source.dart';
 import 'package:picakeep/foundation/service_data_source.dart';
 import 'package:picakeep/pages/image_favorites_open.dart';
@@ -101,6 +102,28 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 126：图片收藏与历史共用 history.db，合并/写屏障期间同步写入会被拒。
+  /// 这里只把拒绝原因给用户看，不绕过屏障、不吞其它异常。
+  void _showImageFavoriteWriteBlocked(BuildContext context, HistoryWriteBlocked e) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey('image-favorite-history-write-blocked'),
+        title: const Text('暂时不能修改图片收藏'),
+        content: Text(
+          'Pixiv 库合并/历史写屏障进行中，暂时不能修改图片收藏。'
+          '请完成或恢复合并后再试。\n\n${e.message}',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _setView(_ImageFavoritesView nextView) async {
@@ -278,8 +301,18 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
                               );
                             }
                             return ImageFavoriteTile(localImages[index], () {
-                              ImageFavoriteManager.delete(localImages[index]);
-                              controller.update();
+                              try {
+                                ImageFavoriteManager.delete(localImages[index]);
+                                controller.update();
+                              } on HistoryWriteBlocked catch (e) {
+                                // 删除确认框的 onDelete 后面紧接 Navigator.pop；
+                                // 排到下一帧再弹提示，避免新提示被它顺手弹掉。
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted && context.mounted) {
+                                    _showImageFavoriteWriteBlocked(context, e);
+                                  }
+                                });
+                              }
                             });
                           },
                         ),

@@ -1,5 +1,38 @@
 part of 'local_library.dart';
 
+/// 合并核心（merge-owner）登记目标封面 owner 的严格结果。
+///
+/// 与旧的 void `registerDownloadedCover`（吞异常、只做 best-effort 同步）
+/// 独立：这里返回成功/失败与原因，调用方据此决定该项 failed、源不删、不切根。
+class LocalCoverRegistrationResult {
+  const LocalCoverRegistrationResult._({
+    required this.ok,
+    this.reason,
+    this.workPath,
+    this.identity,
+  });
+
+  factory LocalCoverRegistrationResult.failure(
+    String reason, {
+    String? workPath,
+    CoverIdentity? identity,
+  }) =>
+      LocalCoverRegistrationResult._(
+          ok: false, reason: reason, workPath: workPath, identity: identity);
+
+  factory LocalCoverRegistrationResult.success({
+    required String workPath,
+    required CoverIdentity identity,
+  }) =>
+      LocalCoverRegistrationResult._(
+          ok: true, workPath: workPath, identity: identity);
+
+  final bool ok;
+  final String? reason;
+  final String? workPath;
+  final CoverIdentity? identity;
+}
+
 /// 关联恢复独立于列表的数据源模式、隐藏过滤与分页。
 extension LocalLibraryCoverOwners on LocalLibraryManager {
   /// 仅供已经验证完成的根迁移调用，不能用在复制或暂时失去权限时。
@@ -11,6 +44,9 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
     try {
       final workPath =
           p.isAbsolute(directory) ? directory : p.join(rootPath, directory);
+      // 合并 admission/hold/journal 下源/目标根的公共登记跳过（不改 owner）。
+      // 已在飞的 barrier reader（全根封面同步）须正常收尾，由 writer 等待。
+      if (!_pixivMergeAllowsInFlightReader(workPath)) return;
       final identity =
           downloadedCoverIdentity(item) ?? localCoverIdentityForPath(workPath);
       // N2：本进程已登记过同一 workPath 的来源 ⇒ 跳过解压包索引 / 开文件探测。
@@ -48,9 +84,79 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
     }
   }
 
+  /// merge-owner 专用：严格登记并读回核验，返回可判定结果。
+  ///
+  /// 不走公共 `runShared`（merge writer 内不可重入），也不被 hold 写闸门拦截；
+  /// 仅由持有本次 gate lease 的合并核心在发布目标封面时调用。
+  Future<LocalCoverRegistrationResult> registerDownloadedCoverForMerge(
+    DownloadedItem item, {
+    required String rootPath,
+    required String directory,
+  }) async {
+    final workPath =
+        p.isAbsolute(directory) ? directory : p.join(rootPath, directory);
+    final identity =
+        downloadedCoverIdentity(item) ?? localCoverIdentityForPath(workPath);
+    try {
+      if (isLocalCoverSourceRegistered(identity, workPath)) {
+        return LocalCoverRegistrationResult.success(
+            workPath: workPath, identity: identity);
+      }
+      String? cover;
+      if (isArchivePath(workPath)) {
+        final index = await ArchiveReadingService.instance.getIndex(workPath);
+        final entry = pickArchiveCoverEntry(index);
+        if (entry != null && !index.isEncrypted) {
+          cover = await ArchiveReadingService.instance
+              .extractCoverToCache(workPath, entry);
+        }
+      } else if (_isVisibleImagePath(workPath)) {
+        cover = workPath;
+      } else {
+        cover = await _resolveNamedCoverPath(workPath);
+      }
+      if (cover == null ||
+          await _probeCoverSource(cover, () => true) !=
+              _CoverSourceReadability.readable) {
+        return LocalCoverRegistrationResult.failure(
+          '封面来源不可读',
+          workPath: workPath,
+          identity: identity,
+        );
+      }
+      await registerLocalCoverSource(identity, workPath, cover);
+      if (!isLocalCoverSourceRegistered(identity, workPath)) {
+        return LocalCoverRegistrationResult.failure(
+          '封面登记后读回不存在',
+          workPath: workPath,
+          identity: identity,
+        );
+      }
+      return LocalCoverRegistrationResult.success(
+          workPath: workPath, identity: identity);
+    } catch (error) {
+      return LocalCoverRegistrationResult.failure(
+        '封面登记失败：${error.runtimeType}',
+        workPath: workPath,
+        identity: identity,
+      );
+    }
+  }
+
   Future<void> synchronizeTrashCoverOwners() async {
-    final store = await CoverLifecycleStore.forCurrentRoot();
-    await _synchronizeTrashCoverOwners(store);
+    final gate = PixivLibraryMergeGate.instance;
+    if (!gate.isGuardInstalled) {
+      final store = await CoverLifecycleStore.forCurrentRoot();
+      await _synchronizeTrashCoverOwners(store);
+      return;
+    }
+    final ran =
+        await PixivLibraryMergeBarrier.instance.runShared<bool>(() async {
+      final store = await CoverLifecycleStore.forCurrentRoot();
+      await _synchronizeTrashCoverOwners(store);
+      return true;
+    });
+    if (ran != true) return; // 合并 pending 期间不发布半结果。
   }
 
   Future<void> synchronizeCoverOwners() {
@@ -66,6 +172,22 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
   }
 
   Future<void> _synchronizeCoverOwners() async {
+    final gate = PixivLibraryMergeGate.instance;
+    if (!gate.isGuardInstalled) {
+      await _synchronizeCoverOwnersNow();
+      return;
+    }
+    // writer 活跃时等待其结束；若结束后 journal 仍在（停止/失败）则返回
+    // null，不写、不发布部分 owner 关联。
+    final ran =
+        await PixivLibraryMergeBarrier.instance.runShared<bool>(() async {
+      await _synchronizeCoverOwnersNow();
+      return true;
+    });
+    if (ran != true) return;
+  }
+
+  Future<void> _synchronizeCoverOwnersNow() async {
     PixivLibrary.beforeFolderPurge = preserveDownloadRootCovers;
     PixivLibrary.onFolderStorageChanged = _rebindDownloadRootCovers;
     downloadMigrationOnVerifiedMove = _rebindDownloadRootCovers;
@@ -133,6 +255,9 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
   /// 只有设置已经成功移除的根可退休；读取失败和 UI 隐藏不能调用此入口。
   Future<void> _retireConfiguredCoverRoots(
       Iterable<String> removedRoots) async {
+    for (final path in removedRoots) {
+      _ensurePixivMergeLocalWriteAllowed(path, '_retireConfiguredCoverRoots');
+    }
     // 先排空可能持有旧设置快照的扫描，防止退休后迟到发布旧关联。
     final active = _coverOwnerSynchronization;
     if (active != null) await active;
@@ -162,6 +287,7 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
 
   Future<Future<void> Function()> preserveDownloadRootCovers(
       String rootPath) async {
+    _ensurePixivMergeLocalWriteAllowed(rootPath, 'preserveDownloadRootCovers');
     final db =
         sqlite3.open(p.join(rootPath, 'download.db'), mode: OpenMode.readOnly);
     final releases = <Future<void> Function()>[];
@@ -209,6 +335,13 @@ extension LocalLibraryCoverOwners on LocalLibraryManager {
   }
 
   Future<void> _rebindDownloadRootCovers(String from, String? to) async {
+    if (_pixivMergeProtectsLocalPath(from) ||
+        (to != null && _pixivMergeProtectsLocalPath(to))) {
+      // 合并期间不 retire/不改源或目标 owner scope；不相干根照常。
+      LogManager.addLog(LogLevel.warning, 'CoverLifecycle',
+          'Pixiv 库合并期间跳过下载根封面重绑定');
+      return;
+    }
     try {
       if (to != null) {
         relocateLocalCoverIdentities(from, to);

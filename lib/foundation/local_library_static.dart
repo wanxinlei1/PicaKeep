@@ -94,6 +94,9 @@ Future<int> _rescanManagedDownloadSourceInBackground(String rootPath) {
 }
 
 Future<int> _rescanManagedDownloadSource(String rootPath) async {
+  // 合并 admission/hold/journal 期间不在源/目标根补录（不 insert or replace，
+  // 也不为了补录创建 download.db）；其它根照常。
+  if (_pixivMergeProtectsLocalPath(rootPath)) return 0;
   final root = Directory(rootPath);
   if (!root.existsSync()) {
     return 0;

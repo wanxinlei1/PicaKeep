@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,7 @@ import 'log.dart';
 import 'local_library.dart';
 import 'migration_task.dart';
 import 'pixiv_library.dart';
+import 'pixiv_library_merge_gate.dart';
 import 'windows_rename_retry.dart';
 
 /// M2 在迁移任务壳里的链路标识（074 P2）。
@@ -105,6 +107,11 @@ String resolvePixivLibraryRoot(String path) {
 }
 
 void rememberPixivLibrary(String path) {
+  // 合并进行中禁止改 roots；显式 remember 才是把 destination 从
+  // residualRoots 移除的唯一用户动作（在任何读取/保存之前先拒绝）。
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+    operation: 'rememberPixivLibrary',
+  );
   PixivLibrary.onFolderRenamed = LocalTrashStore.instance.relocatePaths;
   final data = _read();
   final roots = List<String>.from(data['roots'] as List);
@@ -122,6 +129,14 @@ void rememberPixivLibrary(String path) {
   }
   if (!roots.any((r) => p.equals(r, resolved))) roots.add(resolved);
   data['roots'] = roots;
+  final rawResidual = data['residualRoots'];
+  if (rawResidual is List) {
+    data['residualRoots'] = <String>[
+      for (final value in rawResidual)
+        if (value is String && value.trim().isNotEmpty)
+          if (!_samePixivLocation(value, resolved)) value,
+    ];
+  }
   _save(data);
 }
 
@@ -134,7 +149,9 @@ List<String> pixivLibraryRoots(String current) => {
 File get _rootJournal => File(p.join(App.dataPath, 'pixiv_root_move.json'));
 
 void _configureWriteBarrier() {
-  PixivLibrary.rootWriteBlocked = (path) {
+  // 与 gate 的持久 merge 判断**合取**，不是覆盖：gate 负责在 startup 安装
+  // provider 并在每次 combine 后重发。未安装启动 guard 时 gate 保持 null。
+  PixivLibraryMergeGate.composeRootWriteBarrier((path) {
     if (!_rootJournal.existsSync()) return false;
     try {
       final data = jsonDecode(_rootJournal.readAsStringSync()) as Map;
@@ -145,7 +162,347 @@ void _configureWriteBarrier() {
     } catch (_) {
       return true; // An unreadable operation journal is not permission to write.
     }
+  });
+}
+
+/// 当前 `redirects` 的只读快照（不修改 locations；给预检/测试/合并记录用）。
+Map<String, String> redirectsSnapshot() {
+  final raw = _read()['redirects'];
+  if (raw is! Map) return const <String, String>{};
+  return <String, String>{
+    for (final entry in raw.entries)
+      if (entry.key is String && entry.value is String)
+        entry.key as String: entry.value as String,
   };
+}
+
+/// locations 中持久化的残留源根快照（规范绝对路径；不触发写入）。
+List<String> residualPixivRootsSnapshot() {
+  final raw = _read()['residualRoots'];
+  if (raw is! List) return const <String>[];
+  return <String>[
+    for (final value in raw)
+      if (value is String && value.trim().isNotEmpty)
+        p.normalize(p.absolute(value)),
+  ];
+}
+
+/// `path` 是否等于或位于任一 residualRoot 内（候选源根即据此退出 M1）。
+/// 按规范绝对路径 + 真实路径比较；不把 residual 外的无关路径算进去。
+bool isResidualPixivRoot(String path) {
+  final raw = _read()['residualRoots'];
+  if (raw is! List) return false;
+  for (final value in raw) {
+    if (value is String &&
+        value.trim().isNotEmpty &&
+        _isSameOrInsidePixivPath(path, value)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+String _pixivLocationIdentity(String path) {
+  final normalized = p.normalize(p.absolute(path));
+  try {
+    return p.normalize(File(normalized).resolveSymbolicLinksSync());
+  } catch (_) {
+    return normalized;
+  }
+}
+
+bool _samePixivLocation(String a, String b) {
+  final normalizedA = p.normalize(p.absolute(a));
+  final normalizedB = p.normalize(p.absolute(b));
+  if (p.equals(normalizedA, normalizedB)) return true;
+  return p.equals(
+    _pixivLocationIdentity(normalizedA),
+    _pixivLocationIdentity(normalizedB),
+  );
+}
+
+bool _isSameOrInsidePixivPath(String candidate, String parent) {
+  final normalizedCandidate = p.normalize(p.absolute(candidate));
+  final normalizedParent = p.normalize(p.absolute(parent));
+  if (p.equals(normalizedParent, normalizedCandidate) ||
+      p.isWithin(normalizedParent, normalizedCandidate)) {
+    return true;
+  }
+  final realCandidate = _pixivLocationIdentity(normalizedCandidate);
+  final realParent = _pixivLocationIdentity(normalizedParent);
+  return p.equals(realParent, realCandidate) ||
+      p.isWithin(realParent, realCandidate);
+}
+
+String _resolveWithRedirects(
+  Map<String, String> redirects,
+  String path,
+) {
+  final normalized = <String, String>{};
+  for (final entry in redirects.entries) {
+    normalized[p.normalize(p.absolute(entry.key))] = entry.value;
+  }
+  var resolved = p.normalize(p.absolute(path));
+  final seen = <String>{};
+  while (seen.add(resolved)) {
+    String? next;
+    for (final entry in normalized.entries) {
+      if (p.equals(entry.key, resolved)) {
+        next = entry.value;
+        break;
+      }
+    }
+    if (next == null) break;
+    resolved = p.normalize(p.absolute(next));
+  }
+  return resolved;
+}
+
+String? _registeredPixivLibraryId(String root) {
+  final library = PixivLibrary(p.normalize(p.absolute(root)));
+  if (!library.registered) return null;
+  return library.folder('root').libraryId;
+}
+
+/// `applyPixivMergeRootCutover` 写入后的只读结果摘要（journal/报告可存）。
+class PixivMergeRootCutoverResult {
+  const PixivMergeRootCutoverResult({
+    required this.sourceRoot,
+    required this.targetRoot,
+    required this.roots,
+    required this.redirects,
+    required this.residualRoots,
+  });
+
+  final String sourceRoot;
+  final String targetRoot;
+  final List<String> roots;
+  final Map<String, String> redirects;
+  final List<String> residualRoots;
+
+  Map<String, Object?> toJson() => <String, Object?>{
+        'sourceRoot': sourceRoot,
+        'targetRoot': targetRoot,
+        'roots': roots,
+        'redirects': redirects,
+        'residualRoots': residualRoots,
+      };
+}
+
+/// 合并核心的切根 locations 提交（计划 126 §8.4）。只能由当前 gate lease
+/// （hold）调用：先验证源/目标/roots/redirects/库身份，再一次原子写
+/// `pixiv_library_locations.json`（roots 去源加目标、仅移除源相关 redirect、
+/// 追加 residualRoots，**绝不新增 from→to redirect**）。
+///
+/// 成功写入后若提供 [applySettings]，按顺序调用它写 `settings[146]`（D 的
+/// 回调可在此之前写入 journal `cutoverLocationsWritten`）；回调抛错时
+/// locations 已写、不回滚，由 D 保留 journal 按恢复流程重写 settings。
+///
+/// 发现 target 是 redirect key、target 解析不到自身、其它 root/redirect 指向
+/// target 或携带 targetLibraryId、源目标同 libraryId 等阻塞项时在写盘前抛
+/// `StateError`，不静默删其它副本/别名。
+Future<PixivMergeRootCutoverResult> applyPixivMergeRootCutover({
+  required PixivLibraryMergeLease lease,
+  required String sourceRoot,
+  required String targetRoot,
+  required String targetLibraryId,
+  FutureOr<void> Function(String targetRoot)? applySettings,
+}) async {
+  PixivLibraryMergeGate.validateCutoverLease(
+    lease,
+    sourceRoot: sourceRoot,
+    targetRoot: targetRoot,
+  );
+  final source = p.normalize(p.absolute(sourceRoot));
+  final target = p.normalize(p.absolute(targetRoot));
+  if (p.equals(source, target)) {
+    throw StateError('合并切根的源根与目标根相同，拒绝写入');
+  }
+  final data = _read();
+  final rawRoots = data['roots'];
+  if (rawRoots is! List) {
+    throw StateError('pixiv_library_locations.json 的 roots 不是列表，拒绝切根');
+  }
+  final roots = <String>[];
+  for (final entry in rawRoots) {
+    if (entry is! String) {
+      throw StateError('pixiv_library_locations.json 的 roots 含非字符串条目，拒绝切根');
+    }
+    roots.add(entry);
+  }
+  final rawRedirects = data['redirects'];
+  if (rawRedirects is! Map) {
+    throw StateError('pixiv_library_locations.json 的 redirects 不是对象，拒绝切根');
+  }
+  final redirects = <String, String>{};
+  for (final entry in rawRedirects.entries) {
+    if (entry.key is! String || entry.value is! String) {
+      throw StateError('pixiv_library_locations.json 的 redirects 含非法条目，拒绝切根');
+    }
+    redirects[entry.key as String] = entry.value as String;
+  }
+  final rawResidual = data['residualRoots'];
+  final residual = <String>[];
+  if (rawResidual != null) {
+    if (rawResidual is! List) {
+      throw StateError(
+          'pixiv_library_locations.json 的 residualRoots 不是列表，拒绝切根');
+    }
+    for (final entry in rawResidual) {
+      if (entry is! String) {
+        throw StateError(
+            'pixiv_library_locations.json 的 residualRoots 含非字符串条目，拒绝切根');
+      }
+      residual.add(entry);
+    }
+  }
+
+  // target 不能是任何 redirect key（不论值指向哪里）；也不能被解析到别处。
+  for (final key in redirects.keys) {
+    if (p.equals(p.normalize(p.absolute(key)), target)) {
+      throw StateError('目标根当前是 redirects 的 key，拒绝切根：$target');
+    }
+  }
+  final resolvedTarget = resolvePixivLibraryRoot(target);
+  if (!p.equals(p.normalize(p.absolute(resolvedTarget)), target)) {
+    throw StateError(
+      '目标根未能解析到自身（可能被 redirect 指向别处），拒绝切根：$target -> $resolvedTarget',
+    );
+  }
+  final targetLibrary = PixivLibrary(target);
+  if (!targetLibrary.registered) {
+    throw StateError('目标根不是已注册的 Pixiv 库，拒绝切根：$target');
+  }
+  final actualTargetLibraryId = targetLibrary.folder('root').libraryId;
+  if (actualTargetLibraryId != targetLibraryId) {
+    throw StateError('目标 Pixiv 库身份与预期不一致，拒绝切根：$target');
+  }
+  final sourceLibrary = PixivLibrary(source);
+  if (!sourceLibrary.registered) {
+    throw StateError('源根不是已注册的 Pixiv 库，拒绝切根：$source');
+  }
+  final actualSourceLibraryId = sourceLibrary.folder('root').libraryId;
+  if (actualSourceLibraryId == targetLibraryId) {
+    throw StateError('源根与目标根是同一 Pixiv 库身份（不同目录），拒绝切根');
+  }
+
+  // roots：只删除解析到源根的条目与 target 的重复项；任何其它指向 target
+  // 的路径/同 libraryId 副本都停止，不静默删除。
+  final keptRoots = <String>[];
+  for (final rawRoot in roots) {
+    final candidate = p.normalize(p.absolute(rawRoot));
+    final resolved = _resolveWithRedirects(
+      redirects,
+      candidate,
+    );
+    final sourceRelated =
+        p.equals(candidate, source) || _samePixivLocation(resolved, source);
+    if (sourceRelated) continue;
+    final isTargetLexical = p.equals(candidate, target);
+    if (!isTargetLexical &&
+        (p.equals(resolved, target) ||
+            _samePixivLocation(candidate, target) ||
+            _samePixivLocation(resolved, target))) {
+      throw StateError(
+        'roots 中存在除目标自身外仍指向目标根的条目，拒绝切根：$rawRoot -> $resolved',
+      );
+    }
+    if (!isTargetLexical) {
+      final libraryId = _registeredPixivLibraryId(candidate);
+      if (libraryId != null && libraryId == targetLibraryId) {
+        throw StateError(
+          'roots 中存在与目标同 libraryId 的其它目录，拒绝切根：$rawRoot',
+        );
+      }
+      keptRoots.add(rawRoot);
+    }
+  }
+  final rootsNew = <String>[...keptRoots, target];
+
+  // redirects：只删“key 本身/解析到源根，或 value 本身/解析到源根”的项；
+  // 其余必须保留，且删除后不得存在任何指向目标的其它 key/value。
+  final retainedRedirects = <String, String>{};
+  for (final entry in redirects.entries) {
+    final key = entry.key;
+    final value = entry.value;
+    final keySourceRelated = p.equals(
+          p.normalize(p.absolute(key)),
+          source,
+        ) ||
+        _samePixivLocation(
+          _resolveWithRedirects(redirects, key),
+          source,
+        );
+    final valueSourceRelated = p.equals(
+          p.normalize(p.absolute(value)),
+          source,
+        ) ||
+        _samePixivLocation(
+          _resolveWithRedirects(redirects, value),
+          source,
+        );
+    if (keySourceRelated || valueSourceRelated) continue;
+    retainedRedirects[key] = value;
+  }
+  final redirectsNew = <String, String>{};
+  for (final entry in retainedRedirects.entries) {
+    final originalResolved = _resolveWithRedirects(redirects, entry.key);
+    final resolvedAfterRemoval =
+        _resolveWithRedirects(retainedRedirects, entry.key);
+    if (p.equals(originalResolved, resolvedAfterRemoval)) {
+      redirectsNew[entry.key] = entry.value;
+    } else {
+      // 保留项原链经过被删的 source 相关中转项：按规范化后的最终解析值
+      // 展开保留该无关 alias，不留下悬空 redirect，也不静默丢弃映射。
+      // 展开后若指向目标根，下方“其它 redirect 指向目标”检查会保守拒绝切根。
+      redirectsNew[entry.key] = p.normalize(p.absolute(originalResolved));
+    }
+  }
+  for (final entry in redirectsNew.entries) {
+    final key = entry.key;
+    final value = entry.value;
+    final keyResolved = _resolveWithRedirects(redirectsNew, key);
+    final valueResolved = _resolveWithRedirects(redirectsNew, value);
+    if (p.equals(p.normalize(p.absolute(key)), target) ||
+        _samePixivLocation(keyResolved, target) ||
+        _samePixivLocation(valueResolved, target)) {
+      throw StateError(
+        '删除源相关 redirect 后仍有条目指向目标根，拒绝切根：$key -> $value',
+      );
+    }
+  }
+  // 删除源相关 redirect 后再确认保留 roots 不因解析链变化而指向目标。
+  for (final rawRoot in keptRoots) {
+    final resolved = _resolveWithRedirects(
+      redirectsNew,
+      rawRoot,
+    );
+    if (p.equals(p.normalize(p.absolute(rawRoot)), target) ||
+        _samePixivLocation(resolved, target)) {
+      throw StateError('roots 中的条目在清理 redirect 后指向目标根，拒绝切根：$rawRoot');
+    }
+  }
+
+  final residualNew = <String>[...residual];
+  if (!residualNew.any((entry) => _samePixivLocation(entry, source))) {
+    residualNew.add(source);
+  }
+  final updated = Map<String, dynamic>.from(data)
+    ..['roots'] = rootsNew
+    ..['redirects'] = redirectsNew
+    ..['residualRoots'] = residualNew;
+  _save(updated);
+  final result = PixivMergeRootCutoverResult(
+    sourceRoot: source,
+    targetRoot: target,
+    roots: List<String>.unmodifiable(rootsNew),
+    redirects: Map<String, String>.unmodifiable(redirectsNew),
+    residualRoots: List<String>.unmodifiable(residualNew),
+  );
+  if (applySettings != null) {
+    await applySettings(target);
+  }
+  return result;
 }
 
 void _saveRootJournal(File file, Map<String, dynamic> data) {
@@ -177,6 +534,9 @@ void _validateRootMove(String from, String to) {
 
 Future<void> relocatePixivLibrary(String from, String to,
     {void Function(String stage)? afterStage}) async {
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+    operation: 'relocatePixivLibrary',
+  );
   _configureWriteBarrier();
   from = p.normalize(p.absolute(resolvePixivLibraryRoot(from)));
   to = p.normalize(p.absolute(to));
@@ -309,6 +669,9 @@ bool get hasPendingPixivRootMove => _rootJournal.existsSync();
 
 Future<void> resumePixivRootMove(
     {void Function(String stage)? afterStage}) async {
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+    operation: 'resumePixivRootMove',
+  );
   _configureWriteBarrier();
   if (!_rootJournal.existsSync()) return;
   final data = Map<String, dynamic>.from(

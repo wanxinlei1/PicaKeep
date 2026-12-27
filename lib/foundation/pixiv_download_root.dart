@@ -94,6 +94,12 @@ List<String> pixivRelocationSourceRoots() {
   if (current.isNotEmpty) {
     roots.add(current);
   }
-  roots.removeWhere((root) => root.trim().isEmpty || root == target);
+  roots.removeWhere(
+    (root) =>
+        root.trim().isEmpty ||
+        root == target ||
+        // 合并成功切根后源根退出归位候选；仅显式 rememberPixivLibrary 才除名。
+        isResidualPixivRoot(root),
+  );
   return roots.toList();
 }

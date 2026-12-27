@@ -194,6 +194,11 @@ extension ToolBar on ComicReadingPage {
                                 showToast(message: "已取消图片收藏".tl);
                               }
                             }
+                          } on HistoryWriteBlocked catch (e) {
+                            // 126：图片收藏与历史共用 history.db；合并/写屏障
+                            // 期间拒绝写入时给可读提示，不绕过屏障、不吞其它异常。
+                            showToast(
+                                message: '暂时不能修改图片收藏：${e.message}');
                           } catch (e) {
                             showToast(message: e.toString());
                           }

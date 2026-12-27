@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import '../base.dart';
 import 'android_application_id.dart';
@@ -15,6 +16,9 @@ import 'download_root.dart';
 import 'local_library_settings.dart';
 import 'local_trash_store.dart';
 import 'log.dart';
+import 'pixiv_library_merge_gate.dart';
+
+export 'pixiv_library_merge_gate.dart';
 
 // 下载根决策（默认根 / Windows POSIX 守卫）与 DownloadManager 同源；
 // 对已 import 本文件的设置页等调用方一并导出，避免第二份规则。
@@ -198,8 +202,32 @@ class _DownloadManagerLifecycle
 /// 调用方保证顺序：先 `to -> from` 整体 rename，再调本函数，最后 `init()`。
 /// 反了就会在已经被搬走的目标上新建空库。
 Future<void> _persistDownloadRootSetting(String path) async {
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+      operation: '_persistDownloadRootSetting');
   appdata.settings[22] = path;
   await appdata.updateSettings();
+}
+
+/// 旧下载库（`DownloadManager`，非 Pixiv 根库）写入口的统一闸门：
+/// 同时按下载根与具体条目路径判定，命中合并源/目标根（含子路径）即抛
+/// [PixivLibraryMergeBlocked]；无关根照常。未安装 guard 时由 gate fail-closed。
+void _ensureDownloadWriteAllowed({
+  required String? rootPath,
+  String? directory,
+  required String operation,
+}) {
+  final root = rootPath?.trim() ?? '';
+  final dir = directory?.trim() ?? '';
+  if (root.isEmpty && dir.isEmpty) {
+    throw StateError('下载写屏障缺少根路径，拒绝写入：$operation');
+  }
+  if (root.isNotEmpty) {
+    PixivLibraryMergeGate.ensureWritersAllowed(root, operation: operation);
+  }
+  if (dir.isNotEmpty) {
+    final target = p.isAbsolute(dir) || root.isEmpty ? dir : p.join(root, dir);
+    PixivLibraryMergeGate.ensureWritersAllowed(target, operation: operation);
+  }
 }
 
 /// 085 B5 的崩溃自愈读点：委托迁移文件里的实现（marker 语义集中维护）。
@@ -506,6 +534,8 @@ class DownloadManager with _DownloadDb {
   Future<void> deletePermanentlyByIds(List<String> ids) async {
     for (var id in ids) {
       final directory = getDirectory(id);
+      _ensureDownloadWriteAllowed(
+          rootPath: path, directory: directory, operation: 'deletePermanentlyByIds');
       final item = await getComicOrNull(id);
       final identity = item == null
           ? null
@@ -567,6 +597,8 @@ class DownloadManager with _DownloadDb {
     DateTime? time,
     int? rowId,
   ]) {
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: 'upsertDbRecordOnly');
     if (rowId != null && rowId > 0) {
       _db!.execute('''
         insert or replace into download(
@@ -597,6 +629,11 @@ class DownloadManager with _DownloadDb {
 
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
     try {
+      // 公共删除入口在任何文件/DB 副作用前拒绝合并相关根；错误走既有返回串。
+      _ensureDownloadWriteAllowed(
+          rootPath: path,
+          directory: getDirectory(comic.id),
+          operation: 'deleteEpisode');
       if (comic.downloadedEps.length == 1) {
         return "Delete Error: only one downloaded episode";
       }
@@ -995,6 +1032,8 @@ abstract mixin class _DownloadDb {
           '[PicaKeep] _addToDb: Skipping invalid data (empty id or directory)');
       return;
     }
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: '_addToDb');
     _db!.execute('''
       insert or replace into download
       values (?,?,?,?,?,?,?)
@@ -1070,6 +1109,9 @@ abstract mixin class _DownloadDb {
       downloadRowPriority(id, directory);
 
   void _deleteFromDb(String id) {
+    final directory = _db == null ? null : getDirectory(id);
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: '_deleteFromDb');
     _db!.execute('''
       delete from download
       where id = ?

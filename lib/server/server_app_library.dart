@@ -156,6 +156,7 @@ extension ServerAppLibrary on PicaKeepAdminServer {
       if (rootPath == null || rootPath.trim().isEmpty) {
         return _jsonResponse({'error': 'root path not found'}, statusCode: 404);
       }
+      _ensureServerPixivMergeWriteAllowed('移入回收站', [item.path, rootPath]);
       final entry =
           await _trashStore.moveItemToTrash(item: item, rootPath: rootPath);
       await _deleteManagedDownloadDbRow(item);
@@ -242,6 +243,7 @@ extension ServerAppLibrary on PicaKeepAdminServer {
     }
 
     if (segments.length == 4 && request.method == 'DELETE') {
+      _ensureServerPixivMergeWriteAllowed('直接删除', [item.path, rootPath]);
       final dir = Directory(item.path);
       if (dir.existsSync()) {
         await dir.delete(recursive: true);

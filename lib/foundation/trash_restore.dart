@@ -29,6 +29,11 @@ extension TrashManagerRestore on TrashManager {
     if (!record.isLocal) {
       throw StateError('remote trash restore is not ready');
     }
+    _ensurePixivMergeAllowsTrashPaths('从回收站恢复条目', [
+      record.originalPath,
+      record.trashedPath,
+      record.sourceDbPath,
+    ]);
 
     final trashedDir = Directory(record.trashedPath);
     final trashedExists = await _resolveLocalPathState(trashedDir);
@@ -108,6 +113,11 @@ extension TrashManagerRestore on TrashManager {
     if (!record.isLocal) {
       throw StateError('remote trash restore is not ready');
     }
+    _ensurePixivMergeAllowsTrashPaths('从回收站恢复条目', [
+      record.originalPath,
+      record.trashedPath,
+      record.sourceDbPath,
+    ]);
 
     if (record.trashedPath.isNotEmpty) {
       final trashedDir = Directory(record.trashedPath);
@@ -185,6 +195,7 @@ extension TrashManagerRestore on TrashManager {
     if (sourceDbPath.isEmpty || sourceDbId.isEmpty || directory.isEmpty) {
       return;
     }
+    _ensurePixivMergeAllowsTrashPaths('恢复来源下载记录', [sourceDbPath]);
     final repairedSnapshotJson = await _repairRestoredSnapshotJson(
       record,
       directory: directory,

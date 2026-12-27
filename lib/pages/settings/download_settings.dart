@@ -855,8 +855,87 @@ class _PixivDownloadDirTileState extends State<PixivDownloadDirTile> {
             trailing: const Icon(Icons.chevron_right),
             onTap: _resumePixivRootMove,
           ),
+        // 126：Pixiv 下载根合并（与「转移到新目录」的 M2 空目录整根搬迁、
+        // 「把旧的 Pixiv 下载搬过来」的 M1 归位是三条独立链路）。
+        const Divider(),
+        ListTile(
+          key: const ValueKey('pixiv-library-merge-entry'),
+          leading: const Icon(Icons.merge_type),
+          title: Text('合并到已有 Pixiv 库…'.tl),
+          subtitle: Text(
+            '可安全导入的作品移入已有库；重复与冲突留在源位置。\n源：$display',
+          ),
+          isThreeLine: true,
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _openPixivLibraryMerge,
+        ),
+        if (_hasPendingPixivLibraryMerge())
+          ListTile(
+            key: const ValueKey('pixiv-library-merge-resume-entry'),
+            leading: const Icon(Icons.sync_outlined),
+            title: Text('继续未完成的 Pixiv 库合并'.tl),
+            subtitle: const Text('打开查看 journal/报告进度；不会自动恢复，需显式点继续'),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _openPixivLibraryMerge,
+          ),
+        ListTile(
+          key: const ValueKey('pixiv-library-merge-reports-entry'),
+          leading: const Icon(Icons.assignment_outlined),
+          title: Text('查看 Pixiv 库合并报告'.tl),
+          subtitle: const Text('成功/部分/停止的持久报告、逐项保留原因与残留导出'),
+          trailing: const Icon(Icons.chevron_right),
+          onTap: _openPixivLibraryMergeReports,
+        ),
       ],
     );
+  }
+
+  bool _hasPendingPixivLibraryMerge() {
+    try {
+      return hasPendingPixivLibraryMerge();
+    } catch (_) {
+      // 只影响入口提示的显示；真实合并/恢复仍由 D/闸门判定。
+      return false;
+    }
+  }
+
+  /// 打开合并页：生产走真实 API（不传 options）；只收起页面、不取消任务。
+  Future<void> _openPixivLibraryMerge() async {
+    final shell = MigrationTaskController.instance;
+    if (shell.isRunning && shell.current?.kind != kPixivLibraryMergeTaskKind) {
+      await showMigrationProgressDialog(
+        context: context,
+        title: '迁移进行中',
+        kind: shell.current!.kind,
+        stageLabelBuilder: (p) => '正在迁移',
+      );
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(builder: (_) => const PixivLibraryMergePage()),
+    );
+    if (!mounted) return;
+    // 合并成功会在 D 的 cutover 里写 settings[146]；回页后刷新当前根显示与
+    // 本地库。即使页面被 pop 后重推，本 tile 也可能被缓存，必须 setState。
+    setState(() {});
+    await _detectLegacyEntries();
+    if (!mounted) return;
+    final rescan = widget.rescanLocalComics;
+    if (rescan != null) {
+      await rescan(context);
+    } else {
+      await _runRescanLocalComics(context);
+    }
+  }
+
+  Future<void> _openPixivLibraryMergeReports() async {
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => const PixivLibraryMergeReportPage(),
+      ),
+    );
+    if (!mounted) return;
+    setState(() {});
   }
 
   /// 续跑未完成的下载根迁移。
@@ -1662,11 +1741,16 @@ class PixivRootMoveDialogState extends State<PixivRootMoveDialog> {
                   '$error',
                   style: TextStyle(color: Theme.of(context).colorScheme.error),
                 ),
-                const SizedBox(height: 4),
-                Text(
-                  '迁移日志与两边资料都已保留，可稍后重试或继续。'.tl,
-                  style: Theme.of(context).textTheme.bodySmall,
-                ),
+                // 126 P1：只有确有 M2 journal（失败发生在搬迁过程中）才说
+                // 「日志与两边资料都已保留」。若失败只是“目标非空”等预检拒绝，
+                // 根本没有 journal，不能误导用户“可继续”。
+                if (hasPendingPixivRootMove) ...<Widget>[
+                  const SizedBox(height: 4),
+                  Text(
+                    '迁移日志与两边资料都已保留，可稍后重试或继续。'.tl,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ],
               ],
             ],
           ),

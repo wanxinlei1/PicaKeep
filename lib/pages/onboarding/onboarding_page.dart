@@ -115,12 +115,24 @@ import 'package:picakeep/components/library_view_selector.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/onboarding_settings.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:picakeep/pages/auth_page.dart';
 import 'package:picakeep/pages/main_page.dart';
+import 'package:picakeep/pages/settings/pixiv_library_merge_page.dart';
 import 'package:picakeep/tools/night_mode_channel.dart';
 import 'package:picakeep/tools/translations.dart';
 import 'package:picakeep/tools/window_exit.dart';
 import 'package:window_manager/window_manager.dart';
+
+// 126：下载设置（settings_page 的 part 文件）也需要引用这些页面符号；
+// 该库已被 settings_page.dart import，因此在这里集中 export，避免改动其它库根。
+export 'package:picakeep/pages/settings/pixiv_library_merge_page.dart';
+export 'package:picakeep/pages/settings/pixiv_library_merge_report_page.dart';
+export 'package:picakeep/pages/settings/pixiv_library_merge_residue_page.dart';
+export 'package:picakeep/foundation/pixiv_library_merge.dart'
+    show hasPendingPixivLibraryMerge;
+export 'package:picakeep/foundation/pixiv_library_merge_models.dart'
+    show kPixivLibraryMergeTaskKind;
 
 /// 引导步骤总数（改这里会同时改步进边界与底部指示点）。
 const int _onboardingStepCount = 5;
@@ -1582,8 +1594,21 @@ Widget startupHome({bool appLockSatisfied = false}) {
     case StartupDestination.onboarding:
       return const OnboardingPage();
     case StartupDestination.main:
-      return const MainPage();
+      return _startupMainHome();
   }
+}
+
+/// 锁与引导都通过后的主页入口。
+///
+/// 只有启动闸门快照里确有未完成（可解析或损坏）的合并 journal 时才包一层
+/// 恢复 Host；没有 journal 时保持原样的 `MainPage`（既有启动门测试的契约）。
+/// Host 只读状态、不自动 resume，且不会出现在 Auth/Onboarding 之前。
+Widget _startupMainHome() {
+  final gate = PixivLibraryMergeGate.instance;
+  if (gate.startupPending || gate.startupCorrupt) {
+    return const PixivLibraryMergeRecoveryHost(child: MainPage());
+  }
+  return const MainPage();
 }
 
 /// 引导里的一个可选档位（值 = 写进 settings 的 token，label = 显示文案）。

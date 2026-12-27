@@ -43,6 +43,7 @@ import 'package:picakeep/foundation/file_copy_progress.dart';
 import 'package:picakeep/foundation/migration_task.dart';
 import 'package:picakeep/foundation/migration_metadata_reader.dart';
 import 'package:picakeep/foundation/pixiv_download_root.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:picakeep/foundation/windows_rename_retry.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -904,6 +905,11 @@ Future<PixivMigrationResult> migratePixivDownloadEntries({
   Set<String>? onlyEntryIds,
   bool Function()? shouldStop,
 }) async {
+  // 合并 admission/hold/持久 journal 存在时，M1 入口在任何副作用（包括
+  // 空集合早退/建目标目录/清理 staging）前拒绝；不改变正常 M1 流程。
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+    operation: 'migratePixivDownloadEntries',
+  );
   final empty = PixivMigrationResult(
     movedEntries: 0,
     skippedEntries: 0,
@@ -1220,6 +1226,10 @@ class PixivLegacyMigrationCheckpoint implements MigrationCheckpoint {
 
   @override
   Future<void> resume() async {
+    // 即使旧根候选为空，合并进行中也不得通过 checkpoint 续跑/触碰任何文件。
+    PixivLibraryMergeGate.ensureNoMergeInProgress(
+      operation: 'PixivLegacyMigrationCheckpoint.resume',
+    );
     // M1/M2 不能像 M3 那样复用同 kind 当前任务：migratePixivDownloadEntries
     // 会自己 begin 替换当前任务，重入会丢第一条的 handle/进度。
     if (MigrationTaskController.instance.isRunning) {

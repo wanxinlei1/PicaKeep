@@ -21,6 +21,8 @@ import 'foundation/explore/explore_bindings.dart';
 import 'foundation/image_pipeline/background_image_preparer.dart';
 import 'foundation/log_file_service.dart';
 import 'foundation/migration_checkpoints.dart';
+import 'foundation/pixiv_library_merge_gate.dart';
+import 'foundation/pixiv_library_merge.dart';
 import 'foundation/ai/ai_download_queue.dart';
 import 'foundation/cover_startup.dart';
 import 'foundation/online_download_manager.dart';
@@ -79,6 +81,12 @@ Future<void> _runHeadlessServer(List<String> args) async {
     cachePathOverride: verificationPaths?.cacheRoot,
     migrateExistingData: verificationPaths == null,
   );
+  // Keep this before the first settings/roots/cover/queue/foundation access.
+  // installAtStartup only reads the merge journal: it never resumes or writes.
+  await PixivLibraryMergeGate.installAtStartup();
+  // Register the explicit resume handler for the checkpoint now, without
+  // starting any resume/preflight/report work.
+  ensurePixivLibraryMergeResumeHandlerRegistered();
   await appdata.readEssentialData();
   await initializeCoverLifecycle();
   ArchiveRegistry.initDefaults();
@@ -169,6 +177,11 @@ Future<void> _initializeApplication() async {
   AppStartupTrace.log('initializeApplication.start');
   AppStartupTrace.log('App.init.start');
   await App.init();
+  // Same startup barrier as the headless --server path, before any settings,
+  // roots, cover, foundation or UI access. It reads journal state only and
+  // registers the merge checkpoint without resuming it.
+  await PixivLibraryMergeGate.installAtStartup();
+  ensurePixivLibraryMergeResumeHandlerRegistered();
   downloadMigrationAcquireWriteBarrier = ({required from, required to}) async {
     final lease = await OnlineDownloadManager.instance
         .acquireDownloadMigration(from: from, to: to);
