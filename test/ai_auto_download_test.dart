@@ -58,8 +58,9 @@ void main() {
     savedSettings = List.of(appdata.settings);
     appdata.settings[aiCapabilityDownloadComicSettingIndex] = '1';
     appdata.settings[aiAutoDownloadEnabledSettingIndex] = '1';
-    // 40 计划：download_comic 只服务四个内置 R18 源；默认关闭时该工具整体
-    // 不暴露。本文件验的是自动下载确认链路，需要显式开启四源可见。
+    // 125 号计划：download_comic 不再随 R18 关闭整体移除（改由可见来源收窄
+    // enum）。本文件验的是自动下载确认链路，需要 R18 源可见才能让 jm /
+    // nhentai 样本走通工具调用。
     appdata.settings[comicSourceSettingsIndex] =
         ComicSourceSettings(r18SourcesVisible: true).encode();
     downloader = _RecordingDownloadTool();
@@ -246,21 +247,74 @@ void main() {
     expect(ctrl.pendingDownloadQueueLengthForTesting, 1);
   });
 
-  test('R18 内置源默认关闭时 download_comic 不暴露给模型', () async {
-    // 反向断言：保持默认 false，工具 schema 层必须整体移除 download_comic。
+  test('R18 内置源默认关闭时 download_comic 仍暴露，enum 仅 pixiv / komiic', () async {
+    // 125 号计划：R18 关闭不再整体移除 download_comic；enum 按可见来源收窄。
     appdata.settings[comicSourceSettingsIndex] =
         ComicSourceSettings().encode();
     final toolNames = <String>[];
+    List<String>? downloadEnum;
     final ctrl = controller(
       chat: (messages, {tools, conversationHash, turn, round}) async {
         toolNames.addAll(tools!.map((tool) => tool['name'].toString()));
+        final download =
+            tools.where((tool) => tool['name'] == 'download_comic');
+        if (download.isNotEmpty) {
+          final source = (((download.single['parameters'] as Map)['properties']
+              as Map)['source'] as Map);
+          downloadEnum = (source['enum'] as List).cast<String>();
+        }
         return const LlmResponse(content: '不需要下载');
       },
     );
 
     await ctrl.runLlmLoopForTesting();
 
-    expect(toolNames, isNot(contains('download_comic')));
+    expect(toolNames, contains('download_comic'));
+    expect(downloadEnum, ['pixiv', 'komiic']);
     expect(downloader.calls, isEmpty);
+  });
+
+  test('R18 内置源默认关闭时 download_comic 传隐藏源被拦截，不调用工具', () async {
+    appdata.settings[comicSourceSettingsIndex] =
+        ComicSourceSettings().encode();
+    final ctrl = controller();
+
+    await ctrl.simulateToolCallRoundForTesting([
+      const LlmToolCall(
+        id: 'download-hidden',
+        name: 'download_comic',
+        arguments: {'source': 'jm', 'id': '123'},
+      ),
+    ], continueWithLlm: false);
+
+    expect(downloader.calls, isEmpty,
+        reason: '隐藏源必须在 dispatch 前被本地拦截，不调用工具');
+    expect(ctrl.pendingDownload, isNull,
+        reason: '自动下载开启时也不应进入待确认');
+    final payload =
+        jsonDecode(ctrl.historyForTesting().last.content!) as Map;
+    expect(payload['ok'], isFalse);
+    expect(jsonEncode(payload), contains('该来源已隐藏'));
+  });
+
+  test('R18 内置源默认关闭时 download_comic 传可见的 pixiv 可执行', () async {
+    appdata.settings[comicSourceSettingsIndex] =
+        ComicSourceSettings().encode();
+    final ctrl = controller();
+
+    await ctrl.simulateToolCallRoundForTesting([
+      const LlmToolCall(
+        id: 'download-pixiv',
+        name: 'download_comic',
+        arguments: {'source': 'pixiv', 'id': '9001'},
+      ),
+    ], continueWithLlm: false);
+
+    expect(downloader.calls, [
+      {'source': 'pixiv', 'id': '9001'},
+    ]);
+    final payload =
+        jsonDecode(ctrl.historyForTesting().last.content!) as Map;
+    expect(payload['ok'], isTrue);
   });
 }

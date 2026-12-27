@@ -1,13 +1,21 @@
 import 'dart:io';
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
+import 'package:picakeep/comic_source/js_source/load_outcome.dart';
+import 'package:picakeep/comic_source/js_source/models.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/log.dart';
+import 'package:picakeep/foundation/online_detail_info.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
-import 'package:picakeep/network/eh_network/eh_main_network.dart';
-import 'package:picakeep/network/jm_network/jm_network.dart';
-import 'package:picakeep/network/nhentai_network/nhentai_main_network.dart';
-import 'package:picakeep/network/picacg_network/picacg_network.dart';
+import 'package:picakeep/network/eh_network/eh_models.dart';
+import 'package:picakeep/network/jm_network/jm_models.dart';
+import 'package:picakeep/network/komiic_network/komiic_models.dart';
+import 'package:picakeep/network/nhentai_network/models.dart';
+import 'package:picakeep/network/picacg_network/models.dart';
+import 'package:picakeep/network/pixiv_network/pixiv_models.dart';
+import 'package:picakeep/network/res.dart';
+import 'ai_comic_detail_json.dart';
+import 'ai_js_sources.dart';
 import 'ai_result_item.dart';
 import 'ai_cover_owners.dart';
 import 'ai_sources.dart';
@@ -46,88 +54,98 @@ class AiDownloadQueue extends ChangeNotifier {
 
   /// 把一条 AI 队列条目转换为 [OnlineDownloadManager] 任务并入队。
   ///
-  /// 成功入队（或已存在于下载管理器中）后会从本队列移除该条目并返回 `true`；
-  /// 查询/入队失败时记录日志、保留条目在队列中，返回 `false`。
-  /// 不依赖 `BuildContext`，调用方（页面）销毁不会中断本方法的执行。
-  Future<bool> startDownload(AiResultItem item) async {
+  /// 取数统一走 `fetchOnlineComicDetail`（`includeRawDetail:true`：入队需要源原始
+  /// 对象，且与旧「每次直连」等价）；支持六个内置源（[aiDownloadableSources]）
+  /// 与当前给 AI 用的 JS 自定源（`aiActiveJsSourceKeys()`：能力开关开 ∧ 已勾选
+  /// ∩ 已安装且启用）。未激活 / 未勾选的 JS 源与未知来源回旧文案
+  /// `不支持的来源: …`。成功入队（或已存在于下载管理器中）后会从本队列移除该
+  /// 条目并返回 `true`；查询/入队失败时记录日志、保留条目在队列中，返回
+  /// `false`。不依赖 `BuildContext`，调用方（页面）销毁不会中断本方法的执行。
+  ///
+  /// [detailFetcher] 仅测试注入：只替换「按源取详情」这一层；生产为 null
+  /// （走统一入口默认分派）。
+  Future<bool> startDownload(AiResultItem item,
+      {OnlineComicDetailFetcher? detailFetcher}) async {
+    final result =
+        await startDownloadWithReason(item, detailFetcher: detailFetcher);
+    return result.ok;
+  }
+
+  /// 与 [startDownload] 同一套流程，但把失败原因带出给界面（125 号计划 P1）。
+  ///
+  /// 成功时返回 `(ok: true, error: null)`；失败时 `ok == false` 且 `error` 非空、
+  /// 是可直接展示给用户的原因（与 `_logStartDownloadError` 记录的文案同源）。
+  /// 失败仍保留队列条目；成功仍移除条目。会话/页面只读它做 SnackBar 文案。
+  Future<({bool ok, String? error})> startDownloadWithReason(
+      AiResultItem item,
+      {OnlineComicDetailFetcher? detailFetcher}) async {
     final key = itemKey(item);
-    if (downloading.contains(key)) return false;
+    if (downloading.contains(key)) {
+      return (ok: false, error: '该条目正在下载中');
+    }
     downloading.add(key);
     notifyListeners();
 
     try {
-      switch (item.source) {
-        case aiSourcePicacg:
-          final res = await PicacgNetwork().getComicInfo(item.id);
-          if (res.error) {
-            _logStartDownloadError(item, res.errorMessageWithoutNull);
-            return false;
-          }
-          final enq =
-              await OnlineDownloadManager.instance.enqueuePicacg(res.data);
-          if (enq.error) {
-            _logStartDownloadError(item, enq.errorMessageWithoutNull);
-            return false;
-          }
-
-        case aiSourceJm:
-          final normalizedId =
-              item.id.replaceFirst(RegExp(r'^jm', caseSensitive: false), '');
-          final res = await JmNetwork().getComicInfo(normalizedId);
-          if (res.error) {
-            _logStartDownloadError(item, res.errorMessageWithoutNull);
-            return false;
-          }
-          final enq = await OnlineDownloadManager.instance.enqueueJm(res.data);
-          if (enq.error) {
-            _logStartDownloadError(item, enq.errorMessageWithoutNull);
-            return false;
-          }
-
-        case aiSourceEhentai:
-          final res = await EhNetwork().getGalleryInfo(item.id);
-          if (res.error) {
-            _logStartDownloadError(item, res.errorMessageWithoutNull);
-            return false;
-          }
-          final enq =
-              await OnlineDownloadManager.instance.enqueueEhentai(res.data);
-          if (enq.error) {
-            _logStartDownloadError(item, enq.errorMessageWithoutNull);
-            return false;
-          }
-
-        case aiSourceNhentai:
-          final normalizedId = item.id
-              .replaceFirst(RegExp(r'^nhentai', caseSensitive: false), '')
-              .replaceFirst(RegExp(r'^nh', caseSensitive: false), '');
-          final res = await NhentaiNetwork().getComicInfo(normalizedId);
-          if (res.error) {
-            _logStartDownloadError(item, res.errorMessageWithoutNull);
-            return false;
-          }
-          final enq =
-              await OnlineDownloadManager.instance.enqueueNhentai(res.data);
-          if (enq.error) {
-            _logStartDownloadError(item, enq.errorMessageWithoutNull);
-            return false;
-          }
-
-        default:
-          _logStartDownloadError(item, '不支持的来源: ${item.source}');
-          return false;
+      final source = item.source;
+      // 可下载来源 = 六个内置源 ∨ 当前给 AI 用的 JS 自定源。队列里可能残留
+      // 「曾经激活、后来关开关 / 取消勾选 / 停用 / 卸载」的 JS 条目：在这里
+      // 复算一次，未激活即按不支持的来源处理（不取数、不写下载任务）。
+      final jsKey = jsKeyOfAiJsSource(source);
+      if (!aiDownloadableSources.contains(source) &&
+          !(jsKey != null && aiActiveJsSourceKeys().contains(source))) {
+        final message = '不支持的来源: $source';
+        _logStartDownloadError(item, message);
+        return (ok: false, error: message);
+      }
+      final result = await fetchOnlineComicDetail(
+        sourceKey: source,
+        target: normalizeAiDetailId(source, item.id),
+        detailFetcher: detailFetcher,
+        includeRawDetail: true,
+      );
+      if (!result.isSuccess) {
+        final message = result.errorMessage ?? '详情获取失败';
+        _logStartDownloadError(item, message);
+        return (ok: false, error: message);
+      }
+      final raw = result.rawDetail;
+      // 按 raw 实际类型入队（旧代码直接拿网络返回的 res.data）。
+      final Res<bool> enq = switch (source) {
+        aiSourcePicacg when raw is PicacgComicItem =>
+          await OnlineDownloadManager.instance.enqueuePicacg(raw),
+        aiSourceJm when raw is JmComicInfo =>
+          await OnlineDownloadManager.instance.enqueueJm(raw),
+        aiSourceEhentai when raw is Gallery =>
+          await OnlineDownloadManager.instance.enqueueEhentai(raw),
+        aiSourceNhentai when raw is NhentaiComic =>
+          await OnlineDownloadManager.instance.enqueueNhentai(raw),
+        aiSourcePixiv when raw is PixivComicInfo =>
+          await OnlineDownloadManager.instance.enqueuePixiv(raw),
+        aiSourceKomiic when raw is KomiicComicInfo =>
+          await OnlineDownloadManager.instance.enqueueKomiic(raw),
+        // JS 自定源：raw 必为 `JsComicDetail`（统一入口的 JS 分支原样带回）。
+        // 入队前取运行时并复用 `enqueueJsSource` 的校验 / 封面头预取 / 全部章节口径。
+        _ when jsKey != null && raw is JsComicDetail =>
+          await _enqueueJsSource(jsKey, raw),
+        _ => const Res<bool>.error('详情数据异常，无法加入下载队列'),
+      };
+      if (enq.error) {
+        final message = enq.errorMessageWithoutNull;
+        _logStartDownloadError(item, message);
+        return (ok: false, error: message);
       }
 
       // 入队成功，从 AI 待下载队列中移除
       await remove(item);
-      return true;
+      return (ok: true, error: null);
     } catch (e, s) {
       LogManager.addLog(
         LogLevel.error,
         'AiDownloadQueue',
         'startDownload(${item.source}:${item.id}) failed: $e\n$s',
       );
-      return false;
+      return (ok: false, error: '入队异常，请稍后重试');
     } finally {
       downloading.remove(key);
       notifyListeners();
@@ -142,19 +160,46 @@ class AiDownloadQueue extends ChangeNotifier {
     );
   }
 
-  /// 串行遍历当前队列快照，依次入队。脱离页面 State 生命周期：调用方（页面）
-  /// 销毁不会中断循环，循环体挂在本单例上持续跑完。
+  /// JS 自定源入队：取运行时（优先复用已建引擎）→ `enqueueJsSource`（全部章节）。
+  ///
+  /// 取不到运行时（源已停用 / 引擎建造失败 / 源文件问题等）时把
+  /// [jsRuntimeFailureMessage] 的用户可读原因转成 `Res.error`，调用方沿用统一
+  /// 失败出口（记日志 + 保留队列条目 + 返回可展示原因）。
+  Future<Res<bool>> _enqueueJsSource(
+      String jsKey, JsComicDetail detail) async {
+    final outcome = await acquireJsRuntime(jsKey);
+    if (outcome is! JsRuntimeReady) {
+      return Res<bool>.error(jsRuntimeFailureMessage(outcome));
+    }
+    return OnlineDownloadManager.instance
+        .enqueueJsSource(outcome.runtime, detail);
+  }
+
+  /// 串行遍历当前队列快照，依次入队，返回成功/失败条数。
+  ///
+  /// 脱离页面 State 生命周期：调用方（页面）销毁不会中断循环，循环体挂在本
+  /// 单例上持续跑完。遍历 `_items` 全量（含当前 R18 隐藏源条目）是既有行为，
+  /// 不按可见性收窄。
   ///
   /// [_startingAll] 防止重入：若已有一轮 [startAll] 在跑，后续调用直接返回，
-  /// 避免用户重复点击"全部开始下载"导致同一批条目被并发处理多次。
-  Future<void> startAll() async {
-    if (_startingAll) return;
+  /// 返回 `(ok: 0, failed: 0)`，避免用户重复点击"全部开始下载"导致同一批条目
+  /// 被并发处理多次。
+  Future<({int ok, int failed})> startAll() async {
+    if (_startingAll) return (ok: 0, failed: 0);
     _startingAll = true;
     try {
       final snapshot = List<AiResultItem>.from(_items);
+      var ok = 0;
+      var failed = 0;
       for (final item in snapshot) {
-        await startDownload(item);
+        final result = await startDownloadWithReason(item);
+        if (result.ok) {
+          ok++;
+        } else {
+          failed++;
+        }
       }
+      return (ok: ok, failed: failed);
     } finally {
       _startingAll = false;
     }

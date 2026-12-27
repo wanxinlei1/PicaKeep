@@ -10,7 +10,16 @@ import '../../foundation/cover_lifecycle_store.dart';
 import '../../foundation/online_download_manager.dart';
 
 class AiDownloadListPage extends StatefulWidget {
-  const AiDownloadListPage({super.key});
+  const AiDownloadListPage({super.key, this.startDownload, this.startAll});
+
+  /// 测试注入：单条入队入口；默认走 [AiDownloadQueue.instance.startDownloadWithReason]。
+  @visibleForTesting
+  final Future<({bool ok, String? error})> Function(AiResultItem item)?
+      startDownload;
+
+  /// 测试注入：全部开始入口；默认走 [AiDownloadQueue.instance.startAll]。
+  @visibleForTesting
+  final Future<({int ok, int failed})> Function()? startAll;
 
   @override
   State<AiDownloadListPage> createState() => _AiDownloadListPageState();
@@ -155,10 +164,36 @@ class _AiDownloadListPageState extends State<AiDownloadListPage> {
   //  下载逻辑（循环体已搬迁至 AiDownloadQueue，本页面只负责触发调用与展示）
   // ────────────────────────────────────────────────────────
 
-  Future<void> _startDownload(AiResultItem item) =>
-      AiDownloadQueue.instance.startDownload(item);
+  Future<void> _startDownload(AiResultItem item) async {
+    final result = await (widget.startDownload?.call(item) ??
+        AiDownloadQueue.instance.startDownloadWithReason(item));
+    if (!mounted) return;
+    if (result.ok) {
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(content: Text('已加入下载队列')),
+      );
+      return;
+    }
+    // 失败必须可见：队列层给出可展示原因（125 号计划 P1），避免「点了没反应」。
+    final reason = result.error ?? '未知错误';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('下载失败：$reason')),
+    );
+  }
 
-  Future<void> _startAll() => AiDownloadQueue.instance.startAll();
+  Future<void> _startAll() async {
+    final result = await (widget.startAll?.call() ??
+        AiDownloadQueue.instance.startAll());
+    if (!mounted) return;
+    // 重入保护下 startAll 会返回 (0, 0)：既有一轮在跑就不重复弹提示。
+    if (result.ok + result.failed == 0) return;
+    final message = result.failed == 0
+        ? '已开始 ${result.ok} 项下载'
+        : '已开始 ${result.ok} 项，${result.failed} 项失败';
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text(message)),
+    );
+  }
 
   // ────────────────────────────────────────────────────────
   //  Build
@@ -428,6 +463,9 @@ class _AiDownloadListPageState extends State<AiDownloadListPage> {
   }
 
   Widget _sourceBadge(BuildContext context, String source) {
+    // 127 号计划：JS 自定源显示当前源名（如「绅士漫画」），内置源沿用原 key；
+    // 避免把 `custom_js_<key>` 原样贴给用户。
+    final label = aiResultSourceLabel(source);
     return Padding(
       padding: const EdgeInsets.only(top: 2),
       child: Container(
@@ -437,7 +475,7 @@ class _AiDownloadListPageState extends State<AiDownloadListPage> {
           borderRadius: BorderRadius.circular(4),
         ),
         child: Text(
-          source,
+          label,
           style: TextStyle(
             fontSize: 11,
             color: Theme.of(context).colorScheme.onPrimaryContainer,

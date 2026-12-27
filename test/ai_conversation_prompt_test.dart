@@ -255,7 +255,7 @@ void main() {
       return (properties['source'] as Map).cast<String, Object?>();
     }
 
-    test('四个来源工具的 enum 收窄正确且原 schema 不被污染', () {
+    test('来源工具的 enum 收窄正确且原 schema 不被污染', () {
       const toolNames = <String>{
         'search_online',
         'get_comic_detail',
@@ -293,15 +293,15 @@ void main() {
           reason: '$name 的 source enum 应按固定来源顺序收窄',
         );
       }
-      // download_comic 的静态 enum 只有四个内置 R18 源。传入集合不是它的
-      // 子集时保留原四源，绝不能把工具实际不支持的 pixiv/komiic 写进去。
+      // download_comic 的静态 enum 是六个内置源；传入集合是它的子集时同样
+      // 按 `_orderedAiSources` 顺序收窄（125 号计划：pixiv / komiic 已可下载）。
       expect(
         sourceSchemaOf(byName('download_comic'))['enum'],
-        ['picacg', 'jm', 'ehentai', 'nhentai'],
-        reason: 'orderedAllowed 含静态 enum 之外的来源时必须保留静态四源',
+        ['picacg', 'pixiv', 'komiic'],
+        reason: 'orderedAllowed 是六源静态 enum 子集时应收窄为该子集',
       );
 
-      // 子集场景才收窄，并且仍按 `_orderedAiSources` 顺序输出。
+      // 子集场景仍按 `_orderedAiSources` 顺序输出。
       final downloadOnly = schemas
           .singleWhere((schema) => schema['name'] == 'download_comic');
       final subset = constrainAiToolSchemasBySources(
@@ -309,6 +309,16 @@ void main() {
         const {'jm', 'picacg'},
       );
       expect(sourceSchemaOf(subset.single)['enum'], ['picacg', 'jm']);
+
+      // R18 开（全部 6 源可见）：download_comic 的 enum 为六源全集。
+      final allSix = constrainAiToolSchemasBySources(
+        [downloadOnly],
+        const {'picacg', 'jm', 'ehentai', 'nhentai', 'pixiv', 'komiic'},
+      );
+      expect(
+        sourceSchemaOf(allSix.single)['enum'],
+        ['picacg', 'jm', 'ehentai', 'nhentai', 'pixiv', 'komiic'],
+      );
 
       for (final schema in schemas) {
         expect(
@@ -404,7 +414,7 @@ void main() {
       );
     });
 
-    test('R18 关闭时 _getEnabledToolSchemas 不暴露 download_comic / search_by_image', () async {
+    test('R18 关闭时 download_comic 仍暴露（enum 仅 pixiv/komiic）、search_by_image 仍不暴露', () async {
       appdata.settings[aiCapabilityDownloadComicSettingIndex] = '1';
       appdata.settings[aiCapabilitySearchByImageSettingIndex] = '1';
       appdata.settings[aiCapabilitySearchOnlineSettingIndex] = '1';
@@ -414,18 +424,22 @@ void main() {
         appdata.settings[aiCapabilitySearchOnlineSettingIndex] = '0';
       });
 
-      Future<List<Map<String, Object?>>> toolsFor(bool r18Visible) async {
+      Future<List<Map<String, Object?>>> toolsFor(bool r18Visible,
+          {List<String>? allowedSearchSources}) async {
         appdata.settings[comicSourceSettingsIndex] =
             ComicSourceSettings(r18SourcesVisible: r18Visible).encode();
         List<Map<String, Object?>>? captured;
         final ctrl = AiConversationController.restoreForTesting(
           {
-            'id': 'tool-schema-${r18Visible ? 'on' : 'off'}',
+            'id': 'tool-schema-${r18Visible ? 'on' : 'off'}-'
+                '${allowedSearchSources?.join('-') ?? 'all'}',
             'title': 'title',
             'createdAt': '2026-07-10T00:00:00.000Z',
             'displayMessages': <dynamic>[],
             'history': <dynamic>[],
             'version': 2,
+            if (allowedSearchSources != null)
+              'persistentAllowedSearchSources': allowedSearchSources,
           },
           chatRequestForTesting: (messages,
               {tools, conversationHash, turn, round}) async {
@@ -439,12 +453,20 @@ void main() {
         return captured!;
       }
 
+      List<String> enumOf(List<Map<String, Object?>> tools, String name) =>
+          ((sourceSchemaOf(tools.singleWhere((schema) => schema['name'] == name))
+                  ['enum']) as List)
+              .cast<String>();
+
       final hiddenTools = await toolsFor(false);
       final hiddenNames = hiddenTools.map((s) => s['name']).toSet();
-      expect(hiddenNames, isNot(contains('download_comic')));
+      expect(hiddenNames, contains('download_comic'),
+          reason: 'download_comic 不再因 R18 关闭整体移除，只按可见源收窄 enum');
       expect(hiddenNames, isNot(contains('search_by_image')));
       expect(hiddenNames, contains('search_online'),
           reason: '其余工具不应被 R18 开关整体误伤');
+      expect(enumOf(hiddenTools, 'download_comic'), ['pixiv', 'komiic'],
+          reason: 'R18 关闭时 download_comic 的 enum 只剩可见来源');
       final hiddenSearch = hiddenTools
           .singleWhere((schema) => schema['name'] == 'search_online');
       expect(
@@ -453,11 +475,24 @@ void main() {
         reason: 'R18 关闭时来源 enum 应只保留可见来源',
       );
 
+      // R18 关 + 历史允许源 #搜jm：允许源与可见源交集为空 → 回退全部可见源，
+      // download_comic 的 enum 仍只 [pixiv, komiic]，不得漏出 R18 源。
+      final hiddenWithHistoricalAllow =
+          await toolsFor(false, allowedSearchSources: ['jm']);
+      expect(enumOf(hiddenWithHistoricalAllow, 'download_comic'),
+          ['pixiv', 'komiic'],
+          reason: '历史 #搜jm 不得把已隐藏的 R18 源写回 download_comic 的 enum');
+
       final visibleTools = await toolsFor(true);
       final visibleNames = visibleTools.map((s) => s['name']).toSet();
       expect(visibleNames, contains('download_comic'));
       expect(visibleNames, contains('search_by_image'));
       expect(visibleNames, contains('search_online'));
+      expect(
+        enumOf(visibleTools, 'download_comic'),
+        ['picacg', 'jm', 'ehentai', 'nhentai', 'pixiv', 'komiic'],
+        reason: 'R18 开时 download_comic 的 enum 为六源全集',
+      );
     });
   });
 
