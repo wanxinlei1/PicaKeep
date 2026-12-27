@@ -53,6 +53,23 @@ const aiOcrConfigSettingIndex = 179;
 // 15轮05号计划：以图搜源 soutubot（search_by_image 能力开关）。
 const aiCapabilitySearchByImageSettingIndex = 171;
 
+/// 127 号计划：AI 使用 JS 自定源的能力开关（193；'1'=开，默认 '0' 关）。
+///
+/// 只是总闸：开启后还需 194 里勾选了具体源、且该源已安装并启用，才会进 AI 的
+/// 来源集合；关闭时不影响 194 的勾选记录（重新打开恢复原选择）。
+/// 读取口径统一走 `foundation/ai/ai_js_sources.dart`，不要直接比较槽值。
+/// ⚠️ 老用户盘上 193/194 原本是 AI 段预留空位（`''`）：按「193 非 `'1'` 即关、
+/// 194 非合法 JSON 数组即空选择」处理——与新功能默认关闭/不预选任何源一致。
+const aiCapabilityJsSourceSettingIndex = 193;
+
+/// 127 号计划：给 AI 使用的 JS 源 sourceKey 列表（194；JSON 字符串数组，默认 '[]'）。
+///
+/// 元素是 `ComicSource.key` 形态（`custom_js_<key>`，保留大小写）；与能力开关 193
+/// 独立保存，关掉开关不清空本槽。读写/容错统一走
+/// `foundation/ai/ai_js_sources.dart`（`loadAiSelectedJsSourceKeys` /
+/// `saveAiSelectedJsSourceKeys`）。
+const aiJsSourceKeysSettingIndex = 194;
+
 // 15轮06号计划：思考（reasoning）两个独立开关。
 // 187（原旧 146）开启思考：'1'=不发 thinking 字段（服务端默认，DeepSeek 默认 enabled）；
 // '0'=请求体带 thinking:{"type":"disabled"}（仅 DeepSeek 等认识该字段的服务

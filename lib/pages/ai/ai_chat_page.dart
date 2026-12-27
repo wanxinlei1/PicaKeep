@@ -21,6 +21,8 @@ import 'package:picakeep/components/components.dart'
     show AiMainNavBridge, PaneItemEntry;
 import 'package:picakeep/components/scrollable_list/scrollable_positioned_list.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/comic_source/js_source/lookup.dart'
+    show jsKeyOfSourceKey;
 import 'package:picakeep/foundation/ai/ai_attachments.dart';
 import 'package:picakeep/foundation/ai/ai_conversation.dart';
 import 'package:picakeep/foundation/ai/balance_client.dart';
@@ -5913,8 +5915,17 @@ class _CompactResultCardRow extends StatelessWidget {
       case aiSourceKomiic:
         page = KomiicComicPageV2(item.id);
       default:
-        _openList(context);
-        return;
+        // 127 号计划：JS 自定源结果直接进 `JsComicPage`（与清单页同一口径：
+        // 按 jsKey 构造，源未注册也能落到带原因的 JS 入口页）。原先落到
+        // `_openList` 对 JS 源同样打不开详情，只能停在占位 sheet。
+        final jsKey = jsKeyOfSourceKey(item.source);
+        if (jsKey == null) {
+          _openList(context);
+          return;
+        }
+        page = ComicSource.jsComicPageBuilderFor(jsKey)(
+          aiResultItemToComic(item),
+        );
     }
     Navigator.of(context).push(AppPageRoute(builder: (_) => page));
   }
@@ -6043,6 +6054,8 @@ class _DownloadConfirmCard extends StatelessWidget {
     final colorScheme = Theme.of(context).colorScheme;
     final title = pending.title?.toString() ?? '未知漫画';
     final source = pending.source;
+    // 127 号计划：JS 自定源显示源名（如「绅士漫画」），内置源沿用原 key。
+    final sourceLabel = aiResultSourceLabel(source);
     final comicId = pending.comicId;
 
     return Card(
@@ -6077,7 +6090,7 @@ class _DownloadConfirmCard extends StatelessWidget {
               style: TextStyle(color: colorScheme.onTertiaryContainer),
             ),
             Text(
-              '来源：$source，ID：$comicId',
+              '来源：$sourceLabel，ID：$comicId',
               style: TextStyle(
                 fontSize: 12,
                 color: colorScheme.onTertiaryContainer.withValues(alpha: 0.7),

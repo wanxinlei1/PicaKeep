@@ -56,6 +56,14 @@ const aiPromptSourceTagToSource = <String, String>{
   // 加在这里即可获得「来源标签 + schema 过滤 + dispatch 硬拦截」全套行为。
   '搜pixiv': 'pixiv',
   '搜komiic': 'komiic',
+  // 127 号计划：JS 自定源**不逐源**加标签，只保留「绅士漫画」这一个（其 JS 源
+  // 内部 key 为 wnacg，注册进 ComicSource 的 sourceKey 是 custom_js_wnacg）。
+  // 协议映射保持全量、不随能力开关 / 源是否安装漂移：解析与长期持久化协议不能
+  // 跟着可见性变。实际生效由 `_visibleAiSourceKeys()` / `aiActiveJsSourceKeys()`
+  // 决定——绅士源未启用 / 未选中 / 能力开关关闭时它不在 AI 可用 JS 源里：发送
+  // 时该标签按「未识别」滤掉（与隐藏的 R18 内置源标签同口径，回退既有/全部可见
+  // 来源），不会真的搜到该源；可见性标签列表仍保留它（isListed 对非内置恒 true）。
+  '搜绅士': 'custom_js_wnacg',
 };
 
 /// 固定、只读的范围标签名：仅查本地设备库与已连接的远程库快照，不联网。

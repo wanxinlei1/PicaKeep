@@ -395,7 +395,17 @@ class AiConversationStore {
     final normalized =
         sources.map(normalizeAiSource).whereType<String>().toSet();
     if (normalized.isEmpty) return null;
-    return order.where(normalized.contains).toList(growable: false);
+    // 127 号计划：内置 6 源按固定顺序在前；其余被 normalizeAiSource 接受的来源
+    // （当前只可能是 `custom_js_<key>` 的 JS 自定源）按 key 排序追加。绝不能像
+    // 以前那样只用内置 order 过滤——那会把 `#搜绅士`（custom_js_wnacg）从长期
+    // 来源限制里静默丢掉（设了限定，存盘再读就没了）。排序只求稳定，不依赖
+    // 源注册表 / 显示名；哪些 JS 源当前可用由运行期可见性层再取交集。
+    final builtIns = order.where(normalized.contains).toList(growable: false);
+    final others = normalized
+        .where((source) => !order.contains(source))
+        .toList()
+      ..sort();
+    return <String>[...builtIns, ...others];
   }
 
   /// 反序列化 AiChatMessage

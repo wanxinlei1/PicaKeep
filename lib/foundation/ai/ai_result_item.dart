@@ -1,3 +1,7 @@
+import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/network/base_comic.dart';
+
+import 'ai_js_sources.dart';
 import 'ai_sources.dart';
 
 /// A sanitized description of one item that could not satisfy the strict
@@ -188,6 +192,34 @@ class AiResultItem {
         'availability': _stringKeyedMap(availability),
       };
 }
+
+/// AI 结果条目在清单 / 下载清单 / 下载确认卡上展示的来源文案。
+///
+/// 内置源沿用 AI 既有展示（原始 key，如 `picacg` / `pixiv`）；JS 自定源用当前
+/// 已注册的源名（`custom_js_wnacg` →「绅士漫画」），源未注册 / 已卸载时回落原
+/// key，**不硬编码**任何源名。只用于展示，不参与来源校验（校验仍以 sourceKey
+/// 为准，见 [normalizeAiSource]）。
+String aiResultSourceLabel(String source) {
+  final raw = source.trim();
+  if (!isAiJsSourceKey(raw)) return source;
+  final name = ComicSource.find(raw)?.name.trim() ?? '';
+  return name.isEmpty ? raw : name;
+}
+
+/// 把 AI 结果条目适配成源详情页要的轻量 [BaseComic]。
+///
+/// JS 源详情页（`JsComicPage`）只读 `id`；标题 / 作者 / 封面等字段传原值，供
+/// 源页面在加载中 / 标题兜底时展示，不额外取数。`description` 置空（结果条目
+/// 没有描述字段），`sourceKey` 保留原 sourceKey 形态。
+CustomComic aiResultItemToComic(AiResultItem item) => CustomComic(
+      item.title,
+      item.author,
+      item.coverUrl,
+      item.id,
+      item.tags,
+      '',
+      item.source,
+    );
 
 class _DecodedItem {
   const _DecodedItem(this.item);

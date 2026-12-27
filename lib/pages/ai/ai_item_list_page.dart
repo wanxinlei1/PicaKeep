@@ -2,6 +2,8 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
 import 'package:picakeep/base.dart';
+import '../../comic_source/comic_source.dart';
+import '../../comic_source/js_source/lookup.dart';
 import '../../foundation/ai/ai_result_item.dart';
 import '../../foundation/cover_lifecycle_store.dart';
 import '../../foundation/ai/ai_sources.dart';
@@ -133,8 +135,17 @@ class _AiItemListPageState extends State<AiItemListPage> {
       case aiSourceKomiic:
         page = KomiicComicPageV2(item.id);
       default:
-        _showFallbackSheet(item);
-        return;
+        // 127 号计划：JS 自定源结果走 `JsComicPage`（按 jsKey 直接构造：源未
+        // 注册也能打开带原因的 JS 入口页）。落到 fallback sheet 对 JS 源只能查
+        // 本地库 / 开原网页，等于「点结果打不开详情」。
+        final jsKey = jsKeyOfSourceKey(item.source);
+        if (jsKey == null) {
+          _showFallbackSheet(item);
+          return;
+        }
+        page = ComicSource.jsComicPageBuilderFor(jsKey)(
+          aiResultItemToComic(item),
+        );
     }
     Navigator.of(context).push(AppPageRoute(builder: (_) => page));
   }
@@ -401,7 +412,9 @@ class _AiItemListPageState extends State<AiItemListPage> {
                                     imagePath: File(''),
                                     imageProvider: provider,
                                     optimizeCoverDecode: true,
-                                    type: item.source,
+                                    // 127 号计划：JS 自定源显示源名（如「绅士漫画」），
+                                    // 内置源沿用原 key；不把 custom_js_<key> 原样贴给用户。
+                                    type: aiResultSourceLabel(item.source),
                                     tag: item.tags,
                                     size:
                                         item.availability['remoteDownloaded'] ==

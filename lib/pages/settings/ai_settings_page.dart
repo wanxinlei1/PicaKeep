@@ -55,6 +55,7 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
           aiCapabilityGetComicDetailSettingIndex,
           aiCapabilitySearchByImageSettingIndex,
           aiCapabilityReadAppLogsSettingIndex,
+          aiCapabilityJsSourceSettingIndex,
         ].any((idx) => appdata.settings[idx] == '1') ||
         AiToolPluginStore.loadedRecords.any(
             (record) => record.enabled && record.plugin.kind == 'http_json') ||
@@ -85,18 +86,82 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
   }
 
   Widget _buildSwitch({
+    Key? key,
     required String title,
     String? subtitle,
     required int settingIndex,
     Widget? leading,
   }) {
     return SwitchListTile(
+      key: key,
       secondary: leading,
       title: Text(title),
       subtitle: subtitle != null ? Text(subtitle) : null,
       value: appdata.settings[settingIndex] == '1',
       onChanged: (_) => _toggleCapability(settingIndex),
     );
+  }
+
+  // ── 127 号计划：AI 使用 JS 自定源（能力开关 193 + 已选源 194）─────────────
+
+  /// 当前可选的 JS 源（已安装且启用，按显示名/key 排），显示名取 `ComicSource.name`。
+  ///
+  /// 只在 build / 打开面板时现读：源装/卸、启用/停用后回到设置页即反映最新集合，
+  /// 不需要额外缓存或监听。
+  List<_AiJsSourceOption> _availableAiJsSourceOptions() => <_AiJsSourceOption>[
+        for (final key in aiAvailableJsSourceKeys())
+          _AiJsSourceOption(key: key, name: ComicSource.find(key)?.name ?? key),
+      ];
+
+  /// 能力开关下的二级项：`选择 JS 源（已选/可用）`，点开底部悬浮多选面板。
+  ///
+  /// 没有已安装且启用的 JS 源时整行禁用并说明去处（不弹空面板）；`selectedCount`
+  /// 只数「已选 ∩ 可用」——194 里为临时停用/已卸载源保留的旧勾选不计入，
+  /// 也不显示成已选，避免出现「列表里看不到却算已选」的困惑。
+  Widget _buildJsSourcePickerTile() {
+    final options = _availableAiJsSourceOptions();
+    if (options.isEmpty) {
+      return ListTile(
+        key: const ValueKey('ai-js-source-picker'),
+        enabled: false,
+        leading: const Icon(Icons.tune_outlined),
+        title: Text('选择 JS 源'.tl),
+        subtitle: Text(
+          '还没有已安装且启用的 JS 源；请先在「漫画源 → 自定源」中安装并启用'.tl,
+        ),
+      );
+    }
+    final available = <String>{for (final option in options) option.key};
+    final selectedCount =
+        loadAiSelectedJsSourceKeys().where(available.contains).length;
+    return ListTile(
+      key: const ValueKey('ai-js-source-picker'),
+      leading: const Icon(Icons.tune_outlined),
+      title: Text('选择 JS 源（$selectedCount/${options.length}）'.tl),
+      subtitle: Text('仅勾选的 JS 源会提供给 AI；源停用或卸载后自动排除'.tl),
+      trailing: const Icon(Icons.chevron_right),
+      onTap: () => _openAiJsSourcePicker(options),
+    );
+  }
+
+  Future<void> _openAiJsSourcePicker(List<_AiJsSourceOption> options) async {
+    final result = await _showAiJsSourcePickerSheet(
+      context,
+      options: options,
+      selectedKeys: loadAiSelectedJsSourceKeys(),
+    );
+    if (result == null || !mounted) return;
+    try {
+      // 先落盘成功再刷新 UI（save 内失败会回滚槽值并 rethrow）。
+      await saveAiSelectedJsSourceKeys(result);
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('保存 JS 源选择失败：$error')),
+      );
+      return;
+    }
+    if (mounted) setState(() {});
   }
 
   /// 112 号计划：AI 工具与思考折叠显示（192）。
@@ -1037,6 +1102,19 @@ class _AiSettingsPageState extends State<AiSettingsPage> {
         leading: const Icon(Icons.travel_explore),
       ),
       _buildSwitch(
+        key: const ValueKey('ai-js-source-switch'),
+        title: 'JS 自定源'.tl,
+        subtitle: '允许 AI 搜索 / 详情 / 下载已选中的 JS 自定源'.tl,
+        settingIndex: aiCapabilityJsSourceSettingIndex,
+        leading: const Icon(Icons.widgets_outlined),
+      ),
+      // 127 号计划：仅在总开关开启时展开二级项；关掉只收起，194 的选择保留。
+      if (appdata.settings[aiCapabilityJsSourceSettingIndex] == '1')
+        Padding(
+          padding: const EdgeInsetsDirectional.only(start: 32),
+          child: _buildJsSourcePickerTile(),
+        ),
+      _buildSwitch(
         title: '下载漫画'.tl,
         subtitle: '开启「允许AI自动下载」后无需确认，直接加入下载队列'.tl,
         settingIndex: aiCapabilityDownloadComicSettingIndex,
@@ -1532,6 +1610,249 @@ class _OcrTextFieldState extends State<_OcrTextField> {
               ),
       ),
       onChanged: widget.onChanged,
+    );
+  }
+}
+
+/// 127 号计划：AI 设置页「选择给 AI 使用的 JS 源」面板里的一个候选源。
+///
+/// 只描述显示需要的信息（sourceKey + 显示名），面板因此不认识 `ComicSource`
+/// 注册表；调用方从 `aiAvailableJsSourceKeys()` 取 key、用 `ComicSource.name`
+/// 填显示名，与在线搜索页源选择 chip 一致（label 用显示名，sourceKey 放 tooltip）。
+@immutable
+class _AiJsSourceOption {
+  const _AiJsSourceOption({required this.key, required this.name});
+
+  /// `ComicSource.key`（`custom_js_<key>`，保留大小写）。
+  final String key;
+
+  /// `ComicSource.name`（注册层已消歧的显示名）。
+  final String name;
+}
+
+/// 打开「选择给 AI 使用的 JS 源」底部悬浮面板。
+///
+/// 返回用户确认后的完整勾选集合（可能含不在 [options] 里的旧选择，见
+/// [_AiJsSourcePickerSheetState]）；取消（点遮罩 / 返回键 / 下拖关闭）返回 null。
+Future<Set<String>?> _showAiJsSourcePickerSheet(
+  BuildContext context, {
+  required List<_AiJsSourceOption> options,
+  required Iterable<String> selectedKeys,
+}) {
+  return showModalBottomSheet<Set<String>>(
+    context: context,
+    // 与本地收藏的收藏夹选择器同型：常驻头 + 可滚列表 + 常驻底栏，必须放开
+    // 高度限制，否则 DraggableScrollableSheet 拿不到可用高度（列表被压扁）。
+    isScrollControlled: true,
+    builder: (_) => _AiJsSourcePickerSheet(
+      options: options,
+      selectedKeys: selectedKeys,
+    ),
+  );
+}
+
+/// 底部悬浮的 JS 源多选面板（形态参考 `showLocalFolderCopySheet`）。
+///
+/// 顶部把手 + 标题/说明 + 全选/清空 + `OptionChip` 多选（在线搜索页同款，label 用
+/// 源显示名）+ 底栏「确定（N）」。不自己落盘：确认只把勾选集合回传，保存与失败
+/// 提示由设置页 `_openAiJsSourcePicker` 负责（面板关闭后仍能弹 SnackBar）。
+class _AiJsSourcePickerSheet extends StatefulWidget {
+  const _AiJsSourcePickerSheet({
+    required this.options,
+    required this.selectedKeys,
+  });
+
+  /// 当前可用（已安装且启用）的 JS 源，顺序即 chip 顺序。
+  final List<_AiJsSourceOption> options;
+
+  /// 194 里已保存的全部 sourceKey（可能包含当前不可用源的旧勾选）。
+  final Iterable<String> selectedKeys;
+
+  @override
+  State<_AiJsSourcePickerSheet> createState() => _AiJsSourcePickerSheetState();
+}
+
+class _AiJsSourcePickerSheetState extends State<_AiJsSourcePickerSheet> {
+  late final Set<String> _optionKeys;
+
+  /// 工作集 = 已保存的全部勾选（含当前不可用源）。「清空」会连它们一起清掉；
+  /// 「全选」只补齐当前可用源；确认时原样回传，临时停用/卸载的源保留记录，
+  /// 重新可用后自动恢复——与 `aiActiveJsSourceKeys()` 的「已选 ∩ 可用」一致。
+  late final Set<String> _selected;
+
+  @override
+  void initState() {
+    super.initState();
+    _optionKeys = <String>{for (final option in widget.options) option.key};
+    _selected = widget.selectedKeys
+        .map((key) => key.trim())
+        .where((key) => key.isNotEmpty)
+        .toSet();
+  }
+
+  /// 当前可见（可用）勾选数：`选择 JS 源（N/M）` / `确定（N）` / 底部说明都用它。
+  int get _selectedVisibleCount =>
+      _selected.where(_optionKeys.contains).length;
+
+  /// 194 里保留的、当前不可用源的已选记录数（不显示成 chip，但要让用户知情）。
+  int get _hiddenSelectedCount => _selected.length - _selectedVisibleCount;
+
+  void _toggle(String key) {
+    setState(() {
+      if (!_selected.remove(key)) _selected.add(key);
+    });
+  }
+
+  void _selectAll() {
+    setState(() => _selected.addAll(_optionKeys));
+  }
+
+  void _clear() {
+    setState(_selected.clear);
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final selectedCount = _selectedVisibleCount;
+    final hiddenCount = _hiddenSelectedCount;
+    final summary = selectedCount == 0
+        ? '未选择任何 JS 源：AI 不会使用 JS 源'
+        : '已选 $selectedCount / ${widget.options.length} 个源'
+            '${hiddenCount > 0 ? '；另有 $hiddenCount 个已选源当前不可用（保留记录）' : ''}';
+    return DraggableScrollableSheet(
+      key: const ValueKey('ai-js-source-sheet'),
+      // 与本地收藏的收藏夹选择器同档：常驻头 + 列表 + 底栏，0.62 给 chip 区留够高度。
+      initialChildSize: 0.62,
+      minChildSize: 0.3,
+      maxChildSize: 0.9,
+      expand: false,
+      builder: (BuildContext context, ScrollController scrollController) =>
+          Column(
+        children: [
+          // ── 手把（与本地收藏选择器同口径：36 × 4、全圆角、outlineVariant）──
+          const SizedBox(height: 8),
+          Container(
+            width: 36,
+            height: 4,
+            decoration: BoxDecoration(
+              color: scheme.outlineVariant,
+              borderRadius: BorderRadius.circular(999),
+            ),
+          ),
+          const SizedBox(height: 4),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 8, 12, 0),
+            child: Row(
+              children: [
+                Expanded(
+                  child: Text(
+                    '选择给 AI 使用的 JS 源'.tl,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w600),
+                  ),
+                ),
+                TextButton(
+                  key: const ValueKey('ai-js-source-select-all'),
+                  onPressed: widget.options.isEmpty ? null : _selectAll,
+                  child: Text('全选'.tl),
+                ),
+                TextButton(
+                  key: const ValueKey('ai-js-source-clear'),
+                  onPressed: _selected.isEmpty ? null : _clear,
+                  child: Text('清空'.tl),
+                ),
+              ],
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                '仅勾选的源会提供给 AI；只列出已安装且启用的 JS 源（长按 chip 可看 sourceKey）。'
+                    .tl,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+          Expanded(
+            child: widget.options.isEmpty
+                ? Center(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 24),
+                      child: Text(
+                        '还没有已安装且启用的 JS 源'.tl,
+                        textAlign: TextAlign.center,
+                        style: theme.textTheme.bodyMedium
+                            ?.copyWith(color: scheme.onSurfaceVariant),
+                      ),
+                    ),
+                  )
+                : ListView(
+                    controller: scrollController,
+                    // 与在线搜索页的源选择区一致：Wrap + OptionChip（48dp 点击区）。
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 8),
+                    children: [
+                      Wrap(
+                        spacing: 8,
+                        runSpacing: 0,
+                        children: [
+                          for (final option in widget.options)
+                            OptionChip(
+                              key: ValueKey(('ai-js-source', option.key)),
+                              label: option.name,
+                              tooltip: option.key,
+                              selected: _selected.contains(option.key),
+                              onTap: () => _toggle(option.key),
+                            ),
+                        ],
+                      ),
+                    ],
+                  ),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(20, 0, 20, 6),
+            child: Align(
+              alignment: Alignment.centerLeft,
+              child: Text(
+                summary.tl,
+                style: theme.textTheme.bodySmall
+                    ?.copyWith(color: scheme.onSurfaceVariant),
+              ),
+            ),
+          ),
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Divider(height: 1, color: scheme.outlineVariant),
+          ),
+          SafeArea(
+            top: false,
+            // 底栏口径与本地收藏选择器一致：左右 16、上 12、下 20，按钮 56 高。
+            child: Padding(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+              child: SizedBox(
+                width: double.infinity,
+                child: FilledButton(
+                  key: const ValueKey('ai-js-source-confirm'),
+                  style: FilledButton.styleFrom(
+                    minimumSize: const Size.fromHeight(56),
+                  ),
+                  // 空选也允许确认（= 暂不给 AI 用任何 JS 源；与「清空」一致）。
+                  onPressed: () => Navigator.of(context).pop(
+                    <String>{..._selected},
+                  ),
+                  child: Text('确定（$selectedCount）'.tl),
+                ),
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

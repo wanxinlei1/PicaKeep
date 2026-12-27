@@ -9,6 +9,7 @@ import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/ai/ai_attachments.dart';
 import 'package:picakeep/foundation/ai/ai_capabilities.dart';
 import 'package:picakeep/foundation/ai/ai_conversation_store.dart';
+import 'package:picakeep/foundation/ai/ai_js_sources.dart';
 import 'package:picakeep/foundation/ai/ai_prompt_tags.dart';
 import 'package:picakeep/foundation/ai/ai_result_item.dart';
 import 'package:picakeep/foundation/ai/ai_settings.dart';
@@ -311,6 +312,10 @@ class AiQueuedMessage {
   final String pendingId;
 }
 
+/// 内置 6 源的固定顺序（AI 协议的历史顺序；不能按字母 / 源名重排）。
+///
+/// 只表示内置源这一段；当前 AI 可用的完整来源顺序请用 [orderedAiSourceKeys]
+/// （内置 6 源 + 给 AI 用的 JS 自定源）。
 const _orderedAiSources = <String>[
   aiSourcePicacg,
   aiSourceJm,
@@ -322,26 +327,59 @@ const _orderedAiSources = <String>[
   aiSourceKomiic,
 ];
 
-/// 当前可见的 AI 来源集合（R18 关闭时只剩 pixiv / komiic）。
+/// 当前 AI 工具协议支持的来源顺序：内置 6 源（[_orderedAiSources] 原序）+
+/// 给 AI 用的 JS 源（[aiActiveJsSourceKeys]，已按源名 / key 排序）。
 ///
-/// AI 工具协议的来源枚举只覆盖 [_orderedAiSources]（固定六个内置源），因此
-/// 直接从这份顺序表过滤；可见性判定统一走 [ComicSourceSettings.isSourceListed]，
-/// 不在 AI 层复制四源字面量。声明式自定义源不在 AI 工具协议内，不参与这里。
+/// 127 号计划：JS 源是动态集合（能力开关 ∧ 已选 ∩ 已安装且启用），因此不能再
+/// 用 const 表覆盖全部来源；schema enum、dispatch 白名单、有效来源、气泡回显与
+/// `turn_context.online_sources` 都从这一份顺序派生，保证各处顺序一致。只包含
+/// **当前可用**的 JS 源——开关关闭、未选中或源未安装 / 停用时不会出现在这里。
+///
+/// [activeJsSourceKeys] 仅测试注入用（纯逻辑测试不想搭 `ComicSource` 注册表）；
+/// 生产不传，读 [aiActiveJsSourceKeys]。传入的 key 先经 [normalizeAiSource]
+/// 归一，非 JS 形态与重复项忽略。
+@visibleForTesting
+List<String> orderedAiSourceKeys({Iterable<String>? activeJsSourceKeys}) {
+  final ordered = <String>[..._orderedAiSources];
+  final jsSources = activeJsSourceKeys ?? aiActiveJsSourceKeys();
+  for (final raw in jsSources) {
+    final key = normalizeAiSource(raw);
+    if (key == null || !isAiJsSourceKey(key)) continue;
+    if (ordered.contains(key)) continue;
+    ordered.add(key);
+  }
+  return ordered;
+}
+
+/// 当前可见的 AI 来源集合：内置源按 R18 可见性过滤 ∪ 当前给 AI 用的 JS 源。
+///
+/// R18 关闭时四个内置 R18 源隐藏（`isSourceListed`），pixiv / komiic 保留；
+/// JS 源**不受 R18 开关约束**（`isSourceListed` 对非内置 key 恒 true），这里
+/// 直接并入 [aiActiveJsSourceKeys]（已按能力开关 / 已选 / 已启用筛过）。
+/// 可见性判定统一走 [ComicSourceSettings.isSourceListed]，不在 AI 层复制四源
+/// 字面量。声明式自定义源不在 AI 工具协议内，不参与这里。
 Set<String> _visibleAiSourceKeys() {
   final config = ComicSourceSettings.fromSettings(appdata.settings);
   return <String>{
     for (final source in _orderedAiSources)
       if (config.isSourceListed(source)) source,
+    ...aiActiveJsSourceKeys(),
   };
 }
 
-/// R18 关闭时四个内置 R18 源全部隐藏，`download_comic` 与 `search_by_image`
-/// 都没有可见的输出源。仍从 [builtInR18ComicSourceKeys] 派生，避免复制字面量。
+/// R18 关闭时四个内置 R18 源全部隐藏，`search_by_image`（结果固定来自 R18 源）
+/// 没有可见的输出源，整体不暴露；`download_comic` 不因此移除，改由可见来源
+/// 收窄 enum。仍从 [builtInR18ComicSourceKeys] 派生，避免复制字面量。
 bool _hasVisibleR18OutputSource(Set<String> visibleSources) =>
     visibleSources.any(builtInR18ComicSourceKeys.contains);
 
 /// 隐藏来源硬拦截文案（与计划附录 A.4 的防御文案一致）。
 const _unlistedSourceMessage = '该来源已隐藏，请先在设置中开启 R18 内置源';
+
+/// 127：JS 源未对 AI 启用（能力开关关 / 未勾选 / 停用 / 未安装）时的硬拦截文案。
+/// 与 R18 隐藏源分开，免得提示用户「去开 R18」而无济于事。
+const _aiJsSourceNotEnabledMessage =
+    '该 JS 来源未对 AI 启用，请先在 AI 设置 →「JS 源」开启并勾选对应源';
 
 /// 查询本地设备库/已连接远程库快照的工具名单。`#搜本地`/仅在线范围限定据此过滤。
 /// `get_download_status` 不涉及库内容查询，不属于该名单。
@@ -392,27 +430,37 @@ bool shouldAutoDisplayToolResult(String toolName, bool ok) =>
 
 /// 深复制并按来源约束收窄工具 schema 的来源枚举。
 ///
-/// 处理三面（约束集合通常已按可见来源过滤好）：
-/// * `search_online` / `get_comic_detail`：收窄 `parameters.properties.source.enum`；
-/// * `download_comic`：其静态 enum 只列四个内置 R18 源，仅当传入的
-///   `orderedAllowed` 是它的子集时才收窄；否则保留静态四源，避免把该工具
-///   实际不支持的 pixiv / komiic 写进 enum；
+/// 处理两面（约束集合通常已按可见来源过滤好）：
+/// * `search_online` / `get_comic_detail` / `download_comic`：收窄
+///   `parameters.properties.source.enum`；
 /// * `display_result_list`：收窄条目结构 `items.properties.source.enum`。
 ///
+/// 127 号计划：`orderedAllowed` 来自 [orderedAiSourceKeys]（内置 6 源原序 +
+/// 当前给 AI 用的 JS 源）。`allowedSources` 已按可见性过滤；不在动态顺序表里
+/// 的来源（未启用 / 未选中的 JS 源、隐藏的内置源）不会进 enum。
+///
+/// `download_comic` 此前保留「静态 enum 是 `orderedAllowed` 超集才收窄」的守卫：
+/// 当时下载工具只有内置 6 源分支，把 JS 源写进 enum 会暴露工具不支持的来源。
+/// 127 号计划起下载工具与 `AiDownloadQueue` 已接入 JS 自定源（见
+/// `download_comic_tool.dart`），该守卫的前提不再成立，统一按 `orderedAllowed`
+/// 收窄——否则搜索 / 详情能选 JS 源而下载的 enum 仍只有 6 个内置源，前后不一致。
+///
+/// [activeJsSourceKeys] 仅测试注入；生产不传，读 [aiActiveJsSourceKeys]。
 /// 无约束时直接返回原 schema 引用，维持改动前行为；有约束时只复制并修改需要
 /// 收窄的 schema，避免污染工具注册表持有的共享/const 嵌套 Map/List。
 @visibleForTesting
 List<Map<String, Object?>> constrainAiToolSchemasBySources(
   Iterable<Map<String, Object?>> schemas,
-  Set<String>? allowedSources,
-) {
+  Set<String>? allowedSources, {
+  Iterable<String>? activeJsSourceKeys,
+}) {
   if (allowedSources == null) return schemas.toList();
 
   final normalizedAllowed =
       _normalizeSourceSet(allowedSources) ?? const <String>{};
-  final orderedAllowed = _orderedAiSources
-      .where(normalizedAllowed.contains)
-      .toList(growable: false);
+  final orderedAllowed = orderedAiSourceKeys(
+    activeJsSourceKeys: activeJsSourceKeys,
+  ).where(normalizedAllowed.contains).toList(growable: false);
 
   return schemas.map((schema) {
     final name = schema['name']?.toString();
@@ -436,15 +484,6 @@ List<Map<String, Object?>> constrainAiToolSchemasBySources(
     if (sourcePath == null) return schema;
     final source = _nestedSchemaMap(schema, sourcePath);
     if (source == null) return schema;
-    if (name == 'download_comic') {
-      final staticEnum =
-          (source['enum'] as List?)?.whereType<String>().toList() ??
-              const <String>[];
-      if (staticEnum.isEmpty ||
-          !staticEnum.toSet().containsAll(orderedAllowed)) {
-        return schema;
-      }
-    }
     final copied = _deepCopyStringMap(schema);
     final copiedSource = _nestedSchemaMap(copied, sourcePath);
     if (copiedSource == null) return copied;
@@ -458,8 +497,9 @@ List<Map<String, Object?>> constrainAiToolSchemasBySources(
 AiToolResult? disallowedSearchSourceResult(
   String toolName,
   Map<String, dynamic> arguments,
-  Set<String>? allowedSources,
-) {
+  Set<String>? allowedSources, {
+  Iterable<String>? activeJsSourceKeys,
+}) {
   if (!{'search_online', 'get_comic_detail'}.contains(toolName) ||
       allowedSources == null) {
     return null;
@@ -474,8 +514,9 @@ AiToolResult? disallowedSearchSourceResult(
     return null;
   }
 
-  final allowedText =
-      _orderedAiSources.where(normalizedAllowed.contains).join(', ');
+  final allowedText = orderedAiSourceKeys(
+    activeJsSourceKeys: activeJsSourceKeys,
+  ).where(normalizedAllowed.contains).join(', ');
   return AiToolResult.failure(
     '当前会话/本轮仅允许：${allowedText.isEmpty ? '无' : allowedText}；'
     '实际传入：${rawSource?.toString() ?? 'null'}',
@@ -499,7 +540,17 @@ AiToolResult? disallowedUnlistedSourceResult(
     case 'get_comic_detail':
     case 'download_comic':
       final source = normalizeAiSource(arguments['source']);
-      if (source == null || config.isSourceListed(source)) return null;
+      if (source == null) return null;
+      // 127：JS 自定源不看 R18 可见性（非内置恒列），改看「给 AI 用的 JS 源」
+      // 集合（能力开关开 ∧ 已勾选 ∩ 已安装且启用）；未激活按未列出拦下，文案
+      // 与 R18 隐藏源区分，避免只靠 schema enum 放行（模型可凭历史上下文传入）。
+      if (isAiJsSourceKey(source)) {
+        if (!aiActiveJsSourceKeys().contains(source)) {
+          return const AiToolResult.failure(_aiJsSourceNotEnabledMessage);
+        }
+        return null;
+      }
+      if (config.isSourceListed(source)) return null;
       return const AiToolResult.failure(_unlistedSourceMessage);
     case 'display_result_list':
       final items = arguments['items'];
@@ -508,7 +559,14 @@ AiToolResult? disallowedUnlistedSourceResult(
         if (item is! Map) continue;
         final source = normalizeAiSource(item['source']);
         // source 缺省/空按允许处理，兼容旧格式与本地库条目。
-        if (source == null || config.isSourceListed(source)) continue;
+        if (source == null) continue;
+        if (isAiJsSourceKey(source)) {
+          if (!aiActiveJsSourceKeys().contains(source)) {
+            return const AiToolResult.failure(_aiJsSourceNotEnabledMessage);
+          }
+          continue;
+        }
+        if (config.isSourceListed(source)) continue;
         return const AiToolResult.failure(_unlistedSourceMessage);
       }
       return null;
@@ -776,7 +834,7 @@ class AiConversationController extends ChangeNotifier {
     if (raw == null) return null;
     final visible = _visibleAiSourceKeys();
     final filtered = <String>{
-      for (final source in _orderedAiSources)
+      for (final source in orderedAiSourceKeys())
         if (raw.contains(source) && visible.contains(source)) source,
     };
     return filtered.isEmpty ? null : Set<String>.unmodifiable(filtered);
@@ -1500,17 +1558,24 @@ class AiConversationController extends ChangeNotifier {
 
     final shouldPersistSelections =
         persistSelections ?? promptTagSettings.longTermEnabled;
-    // R18 关闭后手输/结构化选中的隐藏来源标签按「未识别」处理：只从实际生效
-    // 的来源限制里滤掉，不改写文本与气泡回显，也不抛错；解析协议仍保持全量。
-    final isSourceVisible =
-        ComicSourceSettings.fromSettings(appdata.settings).isSourceListed;
+    // R18 关闭后隐藏的内置来源标签、以及当前未激活（能力开关关 / 未选中 /
+    // 未安装或停用）的 JS 源标签，都按「未识别」处理：只从实际生效的来源限制
+    // 里滤掉，不改写文本与气泡回显，也不抛错；解析协议仍保持全量。
+    // 127 号计划：JS 源的可选范围与 `_visibleAiSourceKeys()` 同源（active 集合），
+    // 不能只看 `isSourceListed`——那对非内置源恒 true，会把未激活的「#搜绅士」
+    // 写成有效限制 / 长期状态，实际生效时又被可见性层滤掉，造成回显与限制不一致。
+    final sourceConfig = ComicSourceSettings.fromSettings(appdata.settings);
+    final activeJsSourceKeys = aiActiveJsSourceKeys().toSet();
+    bool isSourceActiveForAi(String source) => isAiJsSourceKey(source)
+        ? activeJsSourceKeys.contains(source)
+        : sourceConfig.isSourceListed(source);
     final parsedSources = filterVisibleAiPromptSources(
       _normalizeSourceSet(parsed.sourceTags) ?? const <String>[],
-      isSourceVisible,
+      isSourceActiveForAi,
     );
     final structuredSources = filterVisibleAiPromptSources(
       _normalizeSourceSet(allowedSearchSources) ?? const <String>[],
-      isSourceVisible,
+      isSourceActiveForAi,
     );
     final selectedSources = <String>{
       ...?parsedSources,
@@ -1577,7 +1642,7 @@ class AiConversationController extends ChangeNotifier {
     // 不符的标签。
     final activeSources = effectiveAllowedSearchSources;
     final scopeTagNames = <String>[
-      for (final source in _orderedAiSources)
+      for (final source in orderedAiSourceKeys())
         if (activeSources?.contains(source) ?? false)
           if (aiPromptTagNameForSource(source) != null)
             aiPromptTagNameForSource(source)!,
@@ -1686,7 +1751,7 @@ class AiConversationController extends ChangeNotifier {
       'online_sources': sources == null
           ? const <String>[]
           : [
-              for (final source in _orderedAiSources)
+              for (final source in orderedAiSourceKeys())
                 if (sources.contains(source)) source
             ],
       // 15轮05号计划：本轮附件 ref 列表与以图搜源标志（恒存在两键）。
@@ -2642,10 +2707,11 @@ class AiConversationController extends ChangeNotifier {
   /// 获取启用的工具 schema。
   ///
   /// 来源相关能力受两层可见性约束：
-  /// * R18 关闭时 `download_comic`（只支持四个内置 R18 源）与 `search_by_image`
-  ///   （结果固定来自 nhentai / e-hentai）没有任何可见输出源，整体不暴露；
+  /// * R18 关闭时 `search_by_image`（结果固定来自 nhentai / e-hentai）没有任何
+  ///   可见输出源，整体不暴露；`download_comic` 仍暴露，其 enum 由下方按可见
+  ///   来源收窄（R18 关闭时内置只剩 pixiv / komiic，另有当前给 AI 用的 JS 源）；
   /// * 其余工具的来源 enum 按「本轮实际生效限制 ∩ 可见来源」收窄；无来源限制时
-  ///   直接用当前可见来源（R18 关闭后 AI 只看到 pixiv / komiic）。
+  ///   直接用当前可见来源（R18 关闭后 AI 看到 pixiv / komiic 与当前可用的 JS 源）。
   Future<List<Map<String, Object?>>> _getEnabledToolSchemas() async {
     await _beforeToolSchemaLoadForTesting?.call();
     await AiToolPluginStore.instance.load();
@@ -2658,8 +2724,7 @@ class AiConversationController extends ChangeNotifier {
         AiCapabilities.registry.toolSchemas().where((schema) {
       final toolName = schema['name']?.toString() ?? '';
       if (!isAiCapabilityEnabled(toolName)) return false;
-      if (!r18OutputVisible &&
-          (toolName == 'download_comic' || toolName == 'search_by_image')) {
+      if (!r18OutputVisible && toolName == 'search_by_image') {
         return false;
       }
       return isToolAllowedByScope(

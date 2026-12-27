@@ -8,6 +8,14 @@ import 'dart:ui' as ui;
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/comic_source/js_source/load_outcome.dart'
+    show acquireJsRuntime;
+import 'package:picakeep/comic_source/js_source/lookup.dart'
+    show isJsSourceKey, jsKeyOfSourceKey;
+import 'package:picakeep/comic_source/js_source/models.dart'
+    show JsComicDetail;
+import 'package:picakeep/comic_source/js_source/runtime_ops.dart'
+    show JsSourceRuntimeOps;
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
 import 'package:picakeep/foundation/image_pipeline/image_work_scheduler.dart';
 import 'package:picakeep/network/eh_network/eh_main_network.dart';
@@ -20,6 +28,16 @@ import 'package:picakeep/network/online_image/online_image_manager.dart';
 import 'package:picakeep/network/picacg_network/models.dart';
 import 'package:picakeep/network/pixiv_network/pixiv_network.dart';
 
+/// 内置 6 源的封面安全边界（127 起追加 JS 自定源，见 [AiCoverScope.capture]）。
+const Set<String> _builtInCoverSources = <String>{
+  'picacg',
+  'jm',
+  'ehentai',
+  'nhentai',
+  'pixiv',
+  'komiic',
+};
+
 /// Capture this before the API detail read, and reject the result if an account
 /// switch, source replacement or disable/re-enable happened during that read.
 class AiCoverScope {
@@ -28,8 +46,13 @@ class AiCoverScope {
         _identity = _accountIdentity(_source, _galleryLink);
 
   factory AiCoverScope.capture(String sourceKey, {String? galleryLink}) {
-    if (!const {'picacg', 'jm', 'ehentai', 'nhentai', 'pixiv', 'komiic'}
-        .contains(sourceKey)) {
+    // 内置 6 源 + JS 自定源（127 阶段 B）：JS 源没有 EH 的画廊链接校验，来源
+    // 身份仍由 `ComicSource.requireOnline` 保证（已注册且已启用）；`isCurrent`
+    // 用同一个 source 实例 + `onlineGeneration` + `_accountIdentity` 判陈旧，
+    // 与内置源同口径（`_accountIdentity` 对 JS 取 `data` 里的 token/account/uid
+    // 做快照，extra 为空）。
+    if (!_builtInCoverSources.contains(sourceKey) &&
+        !isJsSourceKey(sourceKey)) {
       throw StateError('不支持此详情来源');
     }
     if (sourceKey == 'ehentai') {
@@ -62,7 +85,18 @@ class AiCoverRequest {
       : _generation = _source.onlineGeneration,
         _identity = _accountIdentity(_source, galleryLink);
 
-  factory AiCoverRequest.fromDetail(Object detail) {
+  /// 按源原始详情对象构造封面请求。
+  ///
+  /// 内置 6 源的 raw 对象自带来源身份（`PicacgComicItem` 等）；JS 自定源的
+  /// [JsComicDetail] 不自带 sourceKey（同一份详情模型不记录来源，key 还区分
+  /// 大小写），**必须**由调用方传 [jsSourceKey]（已归一的 `custom_js_<key>`）。
+  /// JS 封面可能要靠源 `comic.onImageLoad` 声明的 headers（Referer 等），由
+  /// 调用方异步取好后经 [jsImageHeaders] 传入（生产走 [fromJsDetail]）。
+  factory AiCoverRequest.fromDetail(
+    Object detail, {
+    String? jsSourceKey,
+    Map<String, String> jsImageHeaders = const <String, String>{},
+  }) {
     final String key, id, url;
     String? gallery;
     Map<String, String> headers;
@@ -106,6 +140,18 @@ class AiCoverRequest {
         'Referer': 'https://komiic.com/',
         'User-Agent': KomiicNetwork.komiicUA,
       };
+    } else if (detail is JsComicDetail) {
+      // JS 自定源（127 阶段 B）：来源身份由工具从已归一的 source 传入，封面 URL
+      // 与请求头都来自源本身；URL 仍按 `_validateCoverUrl` 只接受 https 公网
+      // 地址（不放宽 AI 封面的安全边界），请求头只用于同一 URL 的图片请求
+      // （`loadAiCover` 禁止重定向，头不会跟随跳到别的主机）。
+      if (jsSourceKey == null || !isJsSourceKey(jsSourceKey)) {
+        throw StateError('JS 详情缺少来源身份');
+      }
+      key = jsSourceKey;
+      id = detail.id;
+      url = detail.cover;
+      headers = Map<String, String>.from(jsImageHeaders);
     } else {
       throw StateError('不支持此详情来源的封面');
     }
@@ -141,6 +187,61 @@ class AiCoverRequest {
 
   String get _cacheIdentity => 'ai-detail-cover-v1:$sourceKey:$comicId:'
       '$_generation:$_identity:$coverUrl';
+
+  /// JS 自定源详情的封面请求（127 阶段 B）。
+  ///
+  /// `JsComicDetail` 不自带 sourceKey（key 区分大小写），所以 [sourceKey] 必传
+  /// （已归一的 `custom_js_<key>`）；`detail.cover` 仍按 `_validateCoverUrl` 只
+  /// 接受 https 公网地址。
+  ///
+  /// 请求头与 JS 下载的封面预取同口径：`comic.onImageLoad(cover, comicId,
+  /// chapterId)`，`chapterId` 取第一话（单本 → 空串）。取头失败 / 引擎取不到只
+  /// 退回空头（没有 `onImageLoad` 的源本来就不要头；裸 URL 可能 403），不阻断
+  /// 封面请求，更不阻断详情文本。真正的图片请求仍由 `loadAiCover` 走
+  /// `OnlineImageManager`（禁重定向 / 8MiB / 16Mp / 缓存身份与 `isCurrent`）。
+  ///
+  /// 已知边界（127.5）：
+  /// - 只取 headers：不应用 `comic.onImageLoad` 的 `url` 改写与 `modifyImage`
+  ///   （JS 下载的封面走 `runtime.loadImageBytes`；这里为了统一的安全限额仍走
+  ///   通用 HTTP 图片链路）。需要改写 / 还原才能取的封面会 `cover_status:
+  ///   failed`，文本详情不受影响；
+  /// - 不带 JS 源自己的 CookieJar（只带源声明的 headers）：需要登录 Cookie 才能
+  ///   访问的封面同样会失败，文本可用。
+  static Future<AiCoverRequest> fromJsDetail(
+    String sourceKey,
+    JsComicDetail detail,
+  ) async {
+    final key = sourceKey.trim();
+    if (!isJsSourceKey(key)) throw StateError('JS 详情缺少来源身份');
+    var headers = const <String, String>{};
+    final jsKey = jsKeyOfSourceKey(key);
+    if (jsKey != null && detail.cover.isNotEmpty) {
+      try {
+        final outcome = await acquireJsRuntime(jsKey);
+        final runtime = outcome.runtimeOrNull;
+        if (runtime != null) {
+          final config = await runtime.imageConfig(
+            detail.cover,
+            comicId: detail.id,
+            chapterId:
+                detail.chapters.isEmpty ? '' : detail.chapters.keys.first,
+          );
+          final declared = config?.headers;
+          if (declared != null && declared.isNotEmpty) {
+            headers = Map<String, String>.unmodifiable(declared);
+          }
+        }
+      } catch (_) {
+        // 封面是装饰：取头失败（含引擎异常 / 运行时已释放）退回空头；`imageConfig`
+        // 自己已记 warning，不能让详情文本在这一步失败。
+      }
+    }
+    return AiCoverRequest.fromDetail(
+      detail,
+      jsSourceKey: key,
+      jsImageHeaders: headers,
+    );
+  }
 }
 
 /// Validate before the EH detail request too: the existing network API accepts
