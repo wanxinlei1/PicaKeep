@@ -31,7 +31,10 @@ Future<void> _ensureFavoritesReadyForRead() {
 ///
 /// 作者条目格式为 `'作者: <name>'`；标签条目使用原始字符串。
 /// 结果按出现频次降序排列，作者类在前；显示上限由调用侧 take(50) 控制。
-Future<List<String>> _collectLocalChips(LocalSearchType scope) async {
+Future<List<String>> _collectLocalChips(
+  LocalSearchType scope, {
+  String? favoriteFolder,
+}) async {
   final tagFreq = <String, int>{};
   final authorFreq = <String, int>{};
 
@@ -60,6 +63,9 @@ Future<List<String>> _collectLocalChips(LocalSearchType scope) async {
     await _ensureFavoritesReadyForRead();
     final favManager = LocalFavoritesManager();
     for (final fav in favManager.allComics()) {
+      // 单夹搜索（124 §124.3）：联想 chip 也只来自当前夹，避免提示出别的夹才有的
+      // 标签/作者，搜出来却空。
+      if (favoriteFolder != null && fav.folder != favoriteFolder) continue;
       final comic = fav.comic;
       for (final tag in comic.tags) {
         final t = tag.trim();
@@ -111,10 +117,17 @@ class LocalSearchResult {
 /// The page owns request ordering; this source owns local-data scope and matching.
 /// Override it in widget tests without touching real libraries.
 class LocalSearchDataSource {
-  const LocalSearchDataSource();
+  const LocalSearchDataSource({this.favoriteFolder});
+
+  /// 单夹搜索：只在该收藏夹里匹配（124 §124.3）。
+  ///
+  /// null = 不按夹过滤（未进夹的全局搜索仍搜全部收藏）。由 `LocalSearchPage`
+  /// 在新建默认数据源时传入；测试子类覆写 `search`/`collectChips` 的签名不变，
+  /// 页面拿到结果后还会按 `favoriteItem.folder` 再过滤一遍。
+  final String? favoriteFolder;
 
   Future<List<String>> collectChips(LocalSearchType scope) =>
-      _collectLocalChips(scope);
+      _collectLocalChips(scope, favoriteFolder: favoriteFolder);
 
   Future<List<LocalSearchResult>> search(
     String keyword,
@@ -136,6 +149,7 @@ class LocalSearchDataSource {
     if (scope != LocalSearchType.downloadsOnly) {
       final favResults = favManager.search(normalizedKeyword, aliases: aliases);
       for (final fav in favResults) {
+        if (favoriteFolder != null && fav.folder != favoriteFolder) continue;
         final comic = fav.comic;
         final localItem =
             localManager.findCachedByCandidates(comic.candidateDownloadIds());

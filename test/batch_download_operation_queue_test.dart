@@ -397,4 +397,33 @@ void main() {
     await tester.pump(const Duration(milliseconds: 240));
     expect(fixture.queue.isEmpty, isTrue);
   });
+  testWidgets('124.25 准备阶段跳过（已下载）→ ✓ 完成态，正文「已下载，跳过」', (tester) async {
+    final session = BatchDownloadSession();
+    final fixture = _BridgeFixture(session);
+    addTearDown(() {
+      fixture.dispose();
+      session.dispose();
+    });
+    await fixture.pump(tester);
+
+    session.select(
+      key: 'work-skip',
+      title: '已下载作品',
+      prepare: (_) async {
+        throw const BatchDownloadPreparationSkip('已下载，跳过');
+      },
+    );
+    await tester.pump();
+    await tester.pump();
+
+    final task = fixture.queue.tasks.single;
+    expect(task.status, OperationQueueStatus.completed);
+    expect(task.text, '已下载，跳过');
+    expect(task.text, isNot('已下载作品'));
+    expect(task.targetKey, 'work-skip');
+
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump(const Duration(milliseconds: 240));
+    expect(fixture.queue.isEmpty, isTrue);
+  });
 }

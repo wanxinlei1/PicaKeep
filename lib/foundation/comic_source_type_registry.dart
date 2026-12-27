@@ -25,6 +25,7 @@
 // foundation → comic_source 的分层依赖：同层 `venera_import_service.dart` 已按同一
 // 方式引用 JS 源注册表。这里只用它取「已安装源的 key → 源声明名」。
 import 'package:picakeep/comic_source/js_source/sources.dart';
+import 'package:picakeep/comic_source/js_source/lookup.dart' show jsKeyOfSourceKey;
 import 'package:picakeep/foundation/source_type_index.dart';
 
 /// 落库 type 属于哪一侧的枚举空间。
@@ -417,6 +418,42 @@ class ComicSourceTypeRegistry {
   static List<String> get legacyCustomSourceKeys =>
       List<String>.unmodifiable(_legacyCustomSourceKeys);
 
+  /// 该收藏 type 是否属于内置源、或与内置源撞名的旧 hash 形态（7/8/9 与
+  /// `'Komiic'.hashCode` / `'pixiv'.hashCode` / `'copy_manga'.hashCode`）。
+  ///
+  /// 识别 JS 批量下载与补 JS 下载候选前必须先排除，防止同名 JS 源（如
+  /// jsKey='Komiic'）被用于内置 Komiic 收藏。**不排 `ikmmh`/`baozi`**——二者
+  /// 是非内置旧自定义源，可以接同名 JS 源；`'custom_js_<key>'.hashCode` 等新 JS
+  /// 形态也不在排除范围。纯静态集合判断，不触发任何加载。
+  static bool isBuiltinOrLegacyFavoriteType(int type) =>
+      builtinSourceKeyOf(SourceTypeDomain.favorite, type) != null ||
+      type == 'pixiv'.hashCode ||
+      type == 'Komiic'.hashCode ||
+      type == 'copy_manga'.hashCode;
+
+  /// 「归一后的裸 jsKey 哈希」（`'<jsKey>'.hashCode`）→ `custom_js_<jsKey>`；
+  /// 不是已装 JS 源的裸哈希形态返回 null。
+  ///
+  /// 为什么需要：本地收藏写入经 [storageTypeOf] 把 type 归一成裸 key 哈希（已装源
+  /// 时，例如 `'jstest'.hashCode`）；它既不是 `custom_<key>` 也不是
+  /// `custom_js_<key>`，[sourceKeyOf] 按既有契约认不出。本方法只给「JS 批量目标
+  /// 识别 / 候选补齐」用，**不改** [sourceKeyOf] / [equivalentTypesOf] 的既有行为。
+  /// 内置与撞内置旧 hash 先由 [isBuiltinOrLegacyFavoriteType] 排除（防同名 JS 源串源）。
+  static String? jsPrefixedSourceKeyForBareHash(int type) {
+    if (isBuiltinOrLegacyFavoriteType(type)) return null;
+    for (final jsKey in JsSources.installedSourceNames.keys) {
+      if (jsKey.isNotEmpty && jsKey.hashCode == type) {
+        return '$_jsSourcePrefixedKeyPrefix$jsKey';
+      }
+    }
+    for (final jsKey in JsSources.index.keys) {
+      if (jsKey.isNotEmpty && jsKey.hashCode == type) {
+        return '$_jsSourcePrefixedKeyPrefix$jsKey';
+      }
+    }
+    return null;
+  }
+
   /// 清空内部缓存；JS 源索引变化（装 / 卸 / `load()` 完成）后调用。
   ///
   /// 只清缓存、不建任何状态：下一次 [displayNameOf] 会按当前索引重新计算。
@@ -508,7 +545,13 @@ class ComicSourceTypeRegistry {
     for (final jsKey in JsSources.installedSourceNames.keys) {
       if (jsKey.isEmpty) continue;
       if ('$_veneraCustomTypePrefix$jsKey'.hashCode == type ||
-          '$_jsSourcePrefixedKeyPrefix$jsKey'.hashCode == type) {
+          '$_jsSourcePrefixedKeyPrefix$jsKey'.hashCode == type ||
+          // 124.26：`storageTypeOf` 会把已装 JS 源的 type 归一成「裸 jsKey 的
+          // hashCode」落库（`_jsSourceKeyFromInstalledSources` 返回 jsKey →
+          // storageTypeOf 取 jsKey.hashCode）。读回时也必须认这一种，否则 JS 源
+          // 的本地收藏显示成「未知来源(#…)」（用户 12-27 真机：JS 源收藏到
+          // 本地 → 未知来源）。
+          jsKey.hashCode == type) {
         return jsKey;
       }
     }
@@ -524,11 +567,16 @@ class ComicSourceTypeRegistry {
   /// 安装记录 key 本身若已带前缀，归一后的分支会把裸 key 形态补齐（Set 去重）。
   static void _addJsSourceTypeVariants(Set<int> keys, String sourceKey) {
     final normalized = normalizeSourceKey(sourceKey);
+    final bare = jsKeyOfSourceKey(sourceKey);
     keys.add('$_veneraCustomTypePrefix$sourceKey'.hashCode);
     keys.add('$_jsSourcePrefixedKeyPrefix$sourceKey'.hashCode);
+    // 124.26：落库归一后的「裸 jsKey hashCode」形态（见 storageTypeOf）。
+    keys.add(sourceKey.hashCode);
+    if (bare != null) keys.add(bare.hashCode);
     if (normalized != sourceKey) {
       keys.add('$_veneraCustomTypePrefix$normalized'.hashCode);
       keys.add('$_jsSourcePrefixedKeyPrefix$normalized'.hashCode);
+      keys.add(normalized.hashCode);
     }
   }
 }

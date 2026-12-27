@@ -218,6 +218,25 @@ class _BatchDownloadOperationQueueBindingState
       return;
     }
 
+    // 124.25：准备阶段跳过（如本地已下载）→ 完成态 ✓（非失败），正文用跳过
+    // 文案（`已下载，跳过`），2s 后自动退场；不再走下面的 failed 投影。
+    if (state == BatchDownloadPreparationState.skipped) {
+      final skipText = selection.skipMessage ?? '已跳过';
+      final projected = _preparationProjection[key];
+      if (projected == null) {
+        _preparationProjection[key] = BatchDownloadPreparationState.skipped;
+        final id = _beginPreparationTask(key, skipText);
+        _completeTask(key, id, skipText);
+        return;
+      }
+      if (projected == BatchDownloadPreparationState.preparing) {
+        _preparationProjection[key] = BatchDownloadPreparationState.skipped;
+        final id = _preparationTaskIds[key];
+        if (id != null) _completeTask(key, id, skipText);
+      }
+      return;
+    }
+
     // failed
     final projected = _preparationProjection[key];
     if (projected == null ||
@@ -230,7 +249,7 @@ class _BatchDownloadOperationQueueBindingState
       _failTask(
         key,
         id,
-        selection.title,
+        _failureText(selection),
         widget.session.preparationError(key) ?? selection.error,
       );
       return;
@@ -242,7 +261,7 @@ class _BatchDownloadOperationQueueBindingState
       _failTask(
         key,
         id,
-        selection.title,
+        _failureText(selection),
         widget.session.preparationError(key) ?? selection.error,
       );
     }
@@ -282,8 +301,13 @@ class _BatchDownloadOperationQueueBindingState
     //    enqueueAll 会等它。
     for (final selection in current.values) {
       if (selection.state == BatchDownloadPreparationState.failed) continue;
+      // 跳过项（已下载）用跳过文案作提交任务正文；其余仍用作品名，失败时再换短原因。
+      final taskText =
+          selection.state == BatchDownloadPreparationState.skipped
+              ? (selection.skipMessage ?? '已跳过')
+              : selection.title;
       final id = widget.queue.begin(
-        text: selection.title,
+        text: taskText,
         targetKey: selection.key,
       );
       _registerTask(selection.key, id, _OperationQueueBindingPhase.submission);
@@ -310,7 +334,7 @@ class _BatchDownloadOperationQueueBindingState
           selection.error != _submissionErrorAtStart[key];
       if (selection.state == BatchDownloadPreparationState.failed ||
           hasNewError) {
-        _failTask(key, id, selection.title, selection.error);
+        _failTask(key, id, _failureText(selection), selection.error);
       }
     }
   }
@@ -324,7 +348,7 @@ class _BatchDownloadOperationQueueBindingState
           (selection.state == BatchDownloadPreparationState.failed ||
               (selection.error != null && selection.error!.isNotEmpty));
       if (failed) {
-        _failTask(entry.key, id, selection.title, selection.error);
+        _failTask(entry.key, id, _failureText(selection), selection.error);
       } else {
         // 章节选择取消/跳过：不是错误，不伪造失败。
         widget.queue.dismiss(id);
@@ -398,6 +422,18 @@ class _BatchDownloadOperationQueueBindingState
     if (widget.queue.statusOf(id) == OperationQueueStatus.waiting) {
       widget.queue.fail(id, text: title, detail: detail);
     }
+  }
+
+  /// 失败项胶囊正文：优先用会话归类好的短原因（带数字代号），其次临时归类；
+  /// 都没有时才退回作品名。完整原因仍在 `detail`（点击轻提示）与日志里。
+  String _failureText(BatchDownloadSelection selection) {
+    final summary = selection.failureSummary;
+    if (summary != null && summary.isNotEmpty) return summary;
+    final error = selection.error;
+    if (error != null && error.isNotEmpty) {
+      return summarizeBatchDownloadFailure(error).text;
+    }
+    return selection.title;
   }
 
   void _dismissTaskOnly(String key, int id) {

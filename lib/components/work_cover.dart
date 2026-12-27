@@ -36,12 +36,21 @@ class WorkCoverBuilder extends StatefulWidget {
     required this.identity,
     required this.resolve,
     required this.builder,
+    this.onCoverUnavailable,
   });
 
   final Object identity;
   final Widget Function(BuildContext context, ImageProvider<Object>? provider)
       builder;
   final Future<ImageProvider<Object>?> Function() resolve;
+
+  /// 本次解析完成（`ConnectionState.done`）却拿不到封面时回调一次。
+  ///
+  /// - 加载中（`waiting`）的 null 不算；解析异常已在内部转为 null，同样算拿不到；
+  /// - 同一次解析只报一次；资料版本 / [identity] 变化触发重新解析后，若仍拿不到
+  ///   会再报一次；
+  /// - 经 post-frame 派发，不在 build 里同步执行（回调方可能入队并触发 setState）。
+  final VoidCallback? onCoverUnavailable;
 
   @override
   State<WorkCoverBuilder> createState() => _WorkCoverBuilderState();
@@ -52,6 +61,12 @@ class _WorkCoverBuilderState extends State<WorkCoverBuilder> {
   late Object _identity;
   late Object _displayScope;
   int _viewRevision = 0;
+
+  /// 每次 [_load] 自增；让已排队但已过期的 post-frame 上报失效。
+  int _loadSerial = 0;
+
+  /// 当前这次解析是否已经报过「封面不可用」（同一次解析只报一次）。
+  bool _unavailableReported = false;
 
   @override
   void initState() {
@@ -79,6 +94,8 @@ class _WorkCoverBuilderState extends State<WorkCoverBuilder> {
   void _load() {
     _identity = widget.identity;
     _viewRevision = CoverCache.instance.viewRevision;
+    _loadSerial++;
+    _unavailableReported = false;
     // 在异步解析前捕获资料版本，旧任务不能借用中途变更后的新缓存身份。
     final generation = (
       App.localDataVersion.value,
@@ -128,8 +145,29 @@ class _WorkCoverBuilderState extends State<WorkCoverBuilder> {
   Widget build(BuildContext context) => FutureBuilder<ImageProvider<Object>?>(
         key: ValueKey(_displayScope),
         future: _pending,
-        builder: (context, snapshot) => widget.builder(context, snapshot.data),
+        builder: (context, snapshot) {
+          if (snapshot.connectionState == ConnectionState.done &&
+              snapshot.data == null) {
+            _reportUnavailableOnce();
+          }
+          return widget.builder(context, snapshot.data);
+        },
       );
+
+  /// 解析完成仍拿不到封面：同一次解析只报一次，推迟到 post-frame 再回调。
+  ///
+  /// 不在 build 中直接调：收藏页收到后会入队自动更新（可能同步 setState）。
+  /// 若回调前 [_load] 已重新解析（serial 变了），这次旧结果作废；新一轮解析完成
+  /// 后仍为空会自行再报。
+  void _reportUnavailableOnce() {
+    if (_unavailableReported || widget.onCoverUnavailable == null) return;
+    _unavailableReported = true;
+    final serial = _loadSerial;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || serial != _loadSerial) return;
+      widget.onCoverUnavailable?.call();
+    });
+  }
 }
 
 /// 代际参与 FileImage 身份，外层 CoverDecodeTarget 也会随同路径更新重新解码。

@@ -584,4 +584,31 @@ void main() {
     expect(submitted, isFalse);
     session.dispose();
   });
+
+  test('124.25：准备阶段跳过（已下载）算成功、不记失败', () async {
+    final session = BatchDownloadSession();
+    session.begin();
+    session.select(
+      key: '6:694211',
+      title: '已下载的 NH',
+      prepare: (isCurrent) async {
+        throw const BatchDownloadPreparationSkip('已下载，跳过');
+      },
+    );
+    // 准备在微任务里串行执行；等两轮让它落状态。
+    await Future<void>.delayed(Duration.zero);
+    await Future<void>.delayed(Duration.zero);
+    final selection = session.selections.single;
+    expect(selection.state, BatchDownloadPreparationState.skipped);
+    expect(selection.error, isNull);
+    expect(selection.skipMessage, '已下载，跳过');
+    expect(selection.failureSummary, isNull);
+
+    final results = await session.enqueueAll();
+    expect(results.single.succeeded, isTrue);
+    expect(results.single.alreadyPresent, isTrue);
+    expect(session.selectedCount, 0);
+    expect(session.isActive, isFalse);
+    session.dispose();
+  });
 }

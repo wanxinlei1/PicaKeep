@@ -33,7 +33,7 @@ import 'package:picakeep/tools/translations.dart';
 import 'favorites/favorite_export_adapter.dart';
 import 'favorites/local_favorites.dart';
 import 'local_comic_detail_page.dart';
-import 'online_comic/local_favorite_actions.dart';
+import 'favorites/local_folder_copy_sheet.dart';
 
 export 'package:picakeep/foundation/local_search_data_source.dart'
     show LocalSearchType;
@@ -44,6 +44,7 @@ class LocalSearchPage extends StatefulWidget {
     this.initialKeyword = '',
     this.dataSource = const LocalSearchDataSource(),
     this.coverResolver,
+    this.favoriteFolder,
     super.key,
   });
 
@@ -51,6 +52,13 @@ class LocalSearchPage extends StatefulWidget {
   final String initialKeyword;
   final LocalSearchDataSource dataSource;
   final LocalSearchCoverResolver? coverResolver;
+
+  /// 单夹搜索的目标收藏夹名（124 §124.3）。
+  ///
+  /// 非 null（收藏夹展开时点搜索）：只搜这个夹——数据源过滤 + 页面侧结果过滤，
+  /// 范围固定为「收藏」、不显示范围切换；null（未进夹的顶部全局搜索）保持
+  /// 原行为，仍搜全部收藏。
+  final String? favoriteFolder;
 
   @override
   State<LocalSearchPage> createState() => _LocalSearchPageState();
@@ -89,7 +97,9 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
     App.localDataVersion.addListener(_onCoverSourcesChanged);
     App.serviceConfigVersion.addListener(_onCoverSourcesChanged);
     App.serviceRuntimeVersion.addListener(_onCoverSourcesChanged);
-    _scope = widget.searchType;
+    _scope = widget.favoriteFolder != null
+        ? LocalSearchType.favoritesOnly
+        : widget.searchType;
     _loadChips();
     tagTranslationChanges.addListener(_onTagTableChanged);
     // 懒加载中文标签翻译表（对齐在线搜索页 _tagsReady 模式）；
@@ -255,7 +265,7 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
   Future<void> _loadChips() async {
     final revision = ++_chipsRevision;
     try {
-      final chips = await widget.dataSource.collectChips(_scope);
+      final chips = await _effectiveDataSource.collectChips(_scope);
       if (!mounted || revision != _chipsRevision) return;
       _searchController.setChips(chips, recomputeSuggestions: _editing);
     } catch (_) {
@@ -266,7 +276,8 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
   }
 
   void _changeScope(LocalSearchType scope) {
-    if (_scope == scope) return;
+    // 单夹搜索固定范围（收藏）：不允许切到「已下载 / 全部」绕开当前夹。
+    if (widget.favoriteFolder != null || _scope == scope) return;
     // 与提交时的 lastSubmittedKeyword 对齐：输入框可能仍是带引号的原始串。
     final query = _searchController.normalizedKeyword;
     final sameAsLast = query == _searchController.lastSubmittedKeyword;
@@ -335,11 +346,12 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
       _isSearching = true;
     });
     try {
-      final results = await widget.dataSource.search(
+      final rawResults = await _effectiveDataSource.search(
         normalizedKeyword,
         _scope,
         aliases: query.aliases,
       );
+      final results = _filterResultsByFavoriteFolder(rawResults);
       if (!mounted || revision != _searchRevision) return;
       setState(() {
         _results = results;
@@ -356,6 +368,37 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
         _resetSelected(0);
       });
     }
+  }
+
+  /// 本次搜索实际使用的数据源。
+  ///
+  /// 单夹搜索时，把默认的 `LocalSearchDataSource` 换成带 `favoriteFolder` 的
+  /// 实例，让查询在数据层就只扫当前夹（联想 chips 同理）；调用方注入的测试
+  /// 子类保持原样（不丢 mock 行为），页面再用 [_filterResultsByFavoriteFolder]
+  /// 按结果所属夹过滤一遍。
+  LocalSearchDataSource get _effectiveDataSource {
+    final folder = widget.favoriteFolder;
+    if (folder == null) return widget.dataSource;
+    if (widget.dataSource.favoriteFolder == folder) return widget.dataSource;
+    if (widget.dataSource.runtimeType == LocalSearchDataSource) {
+      return LocalSearchDataSource(favoriteFolder: folder);
+    }
+    return widget.dataSource;
+  }
+
+  /// 单夹搜索的结果过滤：结果必须属于当前收藏夹。
+  ///
+  /// 默认数据源已在查询时过滤；这里兜住注入数据源（测试 mock / 自定义数据源）
+  /// 与未来其它来源的结果，保证「在『xxx』中搜索」真的只出现该夹的条目。
+  List<LocalSearchResult> _filterResultsByFavoriteFolder(
+    List<LocalSearchResult> results,
+  ) {
+    final folder = widget.favoriteFolder;
+    if (folder == null) return results;
+    return <LocalSearchResult>[
+      for (final result in results)
+        if (result.favoriteItem?.folder == folder) result,
+    ];
   }
 
   String _formatSize(double? size) {
@@ -768,16 +811,26 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
       return;
     }
     if (!mounted) return;
-    final result = await showAddToLocalFavoriteFolders(
-      context,
-      List.unmodifiable(items),
-    );
-    if (!mounted || result == null) return;
-    if (result.allCompleted) {
+    LocalFolderCopyOutcome? outcome;
+    try {
+      outcome = await showLocalFolderCopySheet(
+        context,
+        comics: List<FavoriteItem>.unmodifiable(items),
+        verb: '添加',
+        multiSelect: true,
+        allowCreateFolder: true,
+        title: '添加到本地收藏',
+      );
+    } catch (e) {
+      if (mounted) _showMessage('无法添加到收藏：$e');
+      return;
+    }
+    if (!mounted || outcome == null) return;
+    if (outcome.allCompleted) {
       _exitSelection();
     }
     if (mounted) {
-      showLocalFavoriteResultFeedback(context, result, batch: true);
+      showLocalFolderCopyFeedback(context, outcome, verb: '添加');
     }
   }
 
@@ -895,16 +948,39 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
       if (!mounted || !_selecting) return;
       final comic = result.favoriteItem!.comic;
       try {
-        final spec = resolveOnlineTargetSpec(comic.target, comic.type);
-        final sourceKey = _sourceKeyForFavoriteType(comic.type);
-        final source = sourceKey == null ? null : ComicSource.find(sourceKey);
-        if (spec == null || source == null) {
-          failures.add('${comic.name}：该来源暂不支持批量下载');
-          continue;
-        }
-        if (!source.isEnabled) {
-          failures.add('${comic.name}：来源已停用');
-          continue;
+        // JS 收藏前置分流：`resolveOnlineTargetSpec` 对 JS 先返回 null，不能只靠
+        // `_sourceKeyForFavoriteType`。JS 目标复用同一套在线 JS 计划（与在线搜索/
+        // 探索/网络收藏/本地收藏夹内容页同一条 `_chapterPlan` 链），其余来源走原路径。
+        final jsTarget = resolveJsFavoriteBatchTarget(comic);
+        final ComicSource source;
+        final String targetId;
+        if (jsTarget != null) {
+          final jsSource = ComicSource.find(jsTarget.sourceKey);
+          if (jsSource == null) {
+            failures.add('${comic.name}：JS 源未安装或已移除');
+            continue;
+          }
+          if (!jsSource.isEnabled) {
+            failures.add('${comic.name}：JS 源已停用，请先在来源设置里启用');
+            continue;
+          }
+          source = jsSource;
+          targetId = jsTarget.comicId;
+        } else {
+          final spec = resolveOnlineTargetSpec(comic.target, comic.type);
+          final sourceKey = _sourceKeyForFavoriteType(comic.type);
+          final builtInSource =
+              sourceKey == null ? null : ComicSource.find(sourceKey);
+          if (spec == null || builtInSource == null) {
+            failures.add('${comic.name}：该来源暂不支持批量下载');
+            continue;
+          }
+          if (!builtInSource.isEnabled) {
+            failures.add('${comic.name}：来源已停用');
+            continue;
+          }
+          source = builtInSource;
+          targetId = spec.id;
         }
         final key = '${comic.type.key}:${comic.target}';
         final plan = await prepareOnlineBatchDownloadPlan(
@@ -913,7 +989,7 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
             comic.name,
             comic.author,
             comic.coverPath,
-            spec.id,
+            targetId,
             comic.tags,
             '',
             source.key,
@@ -948,6 +1024,33 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
 
   Widget _buildScopeSelector() {
     final colors = Theme.of(context).colorScheme;
+    final favoriteFolder = widget.favoriteFolder;
+    if (favoriteFolder != null) {
+      // 单夹搜索：范围固定为当前收藏夹，不显示「收藏/已下载/全部」切换，
+      // 只给出明确提示，让用户知道搜的不是全部收藏。
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
+        child: Material(
+          color: colors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(20),
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(16, 12, 16, 12),
+            child: Row(
+              children: [
+                Icon(Icons.folder_outlined, size: 20, color: colors.primary),
+                const SizedBox(width: 8),
+                Expanded(
+                  child: Text(
+                    '在「$favoriteFolder」中搜索'.tl,
+                    style: Theme.of(context).textTheme.bodyMedium,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      );
+    }
     return Padding(
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 12),
       child: Material(
@@ -1045,11 +1148,13 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
                 controller: _searchController,
                 autofocus:
                     widget.initialKeyword.trim().isEmpty && !_hasSearched,
-                hintText: switch (_scope) {
-                  LocalSearchType.favoritesOnly => '搜索收藏',
-                  LocalSearchType.downloadsOnly => '搜索已下载',
-                  LocalSearchType.all => '搜索本地内容',
-                },
+                hintText: widget.favoriteFolder != null
+                    ? '搜索当前收藏夹'.tl
+                    : switch (_scope) {
+                        LocalSearchType.favoritesOnly => '搜索收藏',
+                        LocalSearchType.downloadsOnly => '搜索已下载',
+                        LocalSearchType.all => '搜索本地内容',
+                      },
                 onChanged: _onSearchTextChanged,
                 onSuggestionTap: _applySuggestion,
               ),
@@ -1089,11 +1194,14 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
                                 ),
                                 const SizedBox(height: 16),
                                 Text(
-                                  _scope == LocalSearchType.favoritesOnly
-                                      ? '输入关键词搜索收藏夹漫画'
-                                      : _scope == LocalSearchType.downloadsOnly
-                                          ? '输入关键词搜索本地已下载漫画'
-                                          : '输入关键词搜索本地收藏和下载',
+                                  widget.favoriteFolder != null
+                                      ? '输入关键词搜索「${widget.favoriteFolder}」'
+                                      : _scope == LocalSearchType.favoritesOnly
+                                          ? '输入关键词搜索收藏夹漫画'
+                                          : _scope ==
+                                                  LocalSearchType.downloadsOnly
+                                              ? '输入关键词搜索本地已下载漫画'
+                                              : '输入关键词搜索本地收藏和下载',
                                   style: TextStyle(
                                     color:
                                         Theme.of(context).colorScheme.outline,

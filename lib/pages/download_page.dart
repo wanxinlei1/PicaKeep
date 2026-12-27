@@ -8,6 +8,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:picakeep/base.dart';
+import 'package:picakeep/comic_source/comic_source.dart' show ComicSource;
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_page_route.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
@@ -50,7 +51,7 @@ import 'package:picakeep/components/window_frame.dart';
 import 'package:picakeep/tools/read_history_helper.dart';
 import 'package:picakeep/tools/tags_translation.dart';
 import 'local_comic_detail_page.dart';
-import 'online_comic/local_favorite_actions.dart';
+import 'favorites/local_folder_copy_sheet.dart';
 
 part 'download_page_logic_loading.dart';
 part 'download_page_logic_cover.dart';
@@ -326,11 +327,28 @@ String _downloadedItemSource(
 ]) {
   final source = _downloadedItemSourceLabel(item);
   final mark = veneraMarks?[_veneraMarkLookupId(item)];
-  // 「覆盖」= 导入时能匹配到源、但拿不到标签：来源可信、元数据不全。
-  // 加后缀是为了让用户在已下载页一眼看出该去补标签，而不是去工具页逐条核对。
-  if (mark == null || !mark.covered) {
-    return source;
-  }
+  return downloadedItemSourceWithVeneraCoverage(
+    source,
+    covered: mark?.covered ?? false,
+    hasTags: item.tags.any((tag) => tag.trim().isNotEmpty),
+  );
+}
+
+/// 已下载页来源文案的「-缺」后缀判定（124.23）。
+///
+/// 「覆盖」= 导入时能匹配到源、但当时拿不到标签 → 来源可信、元数据不全；加
+/// `-缺` 是让用户在已下载页一眼看出该去补标签，而不是去工具页逐条核对。
+///
+/// 但 `covered` 是**导入时的静态标记**（marks 表），更新信息 / 匹配成功都不会改它：
+/// 信息补齐（已有标签）之后还挂着 `-缺` 就成了**陈旧提示**（用户 12-26 19:21
+/// 真机截图：「为什么还是缺啊，不是已经更新信息了吗」）。所以展示层按「已有标签」
+/// 判已补全：有标签（非空白）→ 不再加 `-缺`；仍无标签 → 照旧加。
+String downloadedItemSourceWithVeneraCoverage(
+  String source, {
+  required bool covered,
+  required bool hasTags,
+}) {
+  if (!covered || hasTags) return source;
   return '$source-缺';
 }
 
@@ -338,7 +356,7 @@ String _downloadedItemSource(
 String _downloadedItemSourceLabel(DownloadedItem item) {
   final direct = item.sourceDisplayName.trim();
   if (direct.isNotEmpty) {
-    return direct;
+    return resolveDownloadedSourceDisplayName(direct);
   }
   try {
     final json = item.toJson();
@@ -349,11 +367,35 @@ String _downloadedItemSourceLabel(DownloadedItem item) {
     ]) {
       final value = json[key]?.toString().trim();
       if (value != null && value.isNotEmpty) {
-        return value;
+        return resolveDownloadedSourceDisplayName(value);
       }
     }
   } catch (_) {}
   return downloadTypeDisplayName(item.type);
+}
+
+/// 把「源 key 样的来源名」映射回该源的显示名（124.24）。
+///
+/// 导入的 venera 下载行把 `sourceName` 写成 `sourceKey`（`custom_js_wnacg` /
+/// `nhentai`）→ `CustomDownloadedItem.sourceDisplayName` 原样返回 → 已下载页就
+/// 显示成 key；而正常下载的条目显示的是「绅士漫画」「NHentai」这类显示名
+/// （用户 12-27 双机对比截图）。这里按同样口径换回来：
+/// ① 内置源 key → [downloadTypeDisplayName]（`nhentai` → `NHentai`）；
+/// ② JS 自定源 key → 该源注册的显示名（`custom_js_wnacg` → `绅士漫画`）；
+/// ③ 都不是 → 原样返回（已经是显示名的、「Venera 导入」等）。
+String resolveDownloadedSourceDisplayName(String label) {
+  final raw = label.trim();
+  if (raw.isEmpty) return label;
+  for (final type in DownloadType.values) {
+    if (sourceKeyForDownloadType(type) == raw) {
+      return downloadTypeDisplayName(type);
+    }
+  }
+  try {
+    final name = ComicSource.find(raw)?.name.trim() ?? '';
+    if (name.isNotEmpty) return name;
+  } catch (_) {}
+  return label;
 }
 
 String _downloadedItemSizeText(DownloadedItem item) {
@@ -1910,8 +1952,22 @@ class _DownloadPageState extends State<DownloadPage>
       messenger.showSnackBar(SnackBar(content: Text('无法添加到收藏：$e')));
       return;
     }
-    final result = await showAddToLocalFavoriteFolders(
-        pageContext, List.unmodifiable(items));
+    LocalFolderCopyOutcome? outcome;
+    try {
+      outcome = await showLocalFolderCopySheet(
+        pageContext,
+        comics: List<FavoriteItem>.unmodifiable(items),
+        verb: '添加',
+        multiSelect: true,
+        allowCreateFolder: true,
+        title: '添加到本地收藏',
+      );
+    } catch (e) {
+      if (mounted && pageContext.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text('无法添加到收藏：$e')));
+      }
+      return;
+    }
     if (!mounted ||
         !pageContext.mounted ||
         !identical(_logic, logic) ||
@@ -1922,8 +1978,8 @@ class _DownloadPageState extends State<DownloadPage>
             .any((i) => selection[i] != selectionSnapshot[i])) {
       return;
     }
-    if (result == null) return;
-    if (result.allCompleted) {
+    if (outcome == null) return;
+    if (outcome.allCompleted) {
       logic.selecting = false;
       logic.selectedNum = 0;
       for (var i = 0; i < logic.selected.length; i++) {
@@ -1932,7 +1988,7 @@ class _DownloadPageState extends State<DownloadPage>
       logic.update();
     }
     if (context.mounted) {
-      showLocalFavoriteResultFeedback(context, result, batch: true);
+      showLocalFolderCopyFeedback(context, outcome, verb: '添加');
     }
   }
 

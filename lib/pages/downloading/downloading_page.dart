@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:picakeep/components/comic_selection_frame.dart';
 import 'package:picakeep/components/comic_tile.dart';
 import 'package:picakeep/components/progress_bar.dart';
+import 'package:picakeep/comic_source/comic_source.dart' show ComicSource;
 import 'package:picakeep/foundation/app.dart';
 import '../online_common/online_comic_list_item.dart';
 import 'package:picakeep/foundation/download_chapter_display.dart';
@@ -460,9 +461,7 @@ class _DownloadingTile extends StatelessWidget {
           alignment: Alignment.centerRight,
           child: _SourceBadge(
             key: ValueKey('download-source-badge-${task.id}'),
-            text: downloadTypeDisplayName(
-              _downloadTypeForSourceKey(task.sourceKey),
-            ),
+            text: downloadSourceBadgeText(task.sourceKey),
           ),
         ),
         const SizedBox(height: 4),
@@ -604,6 +603,24 @@ DownloadType _downloadTypeForSourceKey(String sourceKey) {
     default:
       return DownloadType.other;
   }
+}
+
+/// 下载管理器卡片来源标的文案（124.24）。
+///
+/// 旧实现是 `downloadTypeDisplayName(_downloadTypeForSourceKey(sourceKey))`：
+/// 只认内置小写 key，JS 自定源（`custom_js_wnacg` 等）一律回落 `other` → 显示
+/// 「其它」（用户 12-27 真机：下载管理器里正在下的绅士漫画条目显示成「其它」）。
+/// 这里补上：不是内置 key 时用 `ComicSource.find(key)?.name`（→「绅士漫画」）；
+/// 找不到源才回落「其它」。内置 key 的文案保持原样（哔咔 / 禁漫 / NHentai …）。
+String downloadSourceBadgeText(String sourceKey) {
+  final key = sourceKey.trim();
+  final type = _downloadTypeForSourceKey(key);
+  if (type != DownloadType.other) return downloadTypeDisplayName(type);
+  try {
+    final name = ComicSource.find(key)?.name.trim() ?? '';
+    if (name.isNotEmpty) return name;
+  } catch (_) {}
+  return downloadTypeDisplayName(DownloadType.other);
 }
 
 /// 管理器卡片上的来源标（`E-Hentai` / `哔咔` / `禁漫` …）。

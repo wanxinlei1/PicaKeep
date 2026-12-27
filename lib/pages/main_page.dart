@@ -37,6 +37,18 @@ enum _MainPaneActionPage {
 /// 因此固定语义映射按 id 查当前可见列表内的下标。
 enum MainTabId { me, ai, favorites, explore, serviceInfo }
 
+/// 顶栏放大镜在收藏页内要收窄到的收藏夹（124 §124.10 F2）。
+///
+/// 只有**当前主 tab 就是收藏页**且收藏页正在某个本地收藏夹里时，才把顶栏搜索
+/// 限定到该夹（与收藏页操作区「搜索」/`_openFavoritesSearch` 同一口径）；其它
+/// tab（即使收藏页保活在后台、仍记着上次的夹）与未进夹时都返回 null → 全局
+/// 搜索。抽成纯函数便于测试输入组合，不依赖整个 MainPage 环境。
+String? favoritesTopBarSearchFolder({
+  required MainTabId activeTab,
+  required String? favoritesCurrentFolder,
+}) =>
+    activeTab == MainTabId.favorites ? favoritesCurrentFolder : null;
+
 /// 把历史设置值 `settings[23]`（`0`=我 / `1`=收藏）解析成**当前可见列表**内的下标。
 ///
 /// 关键点：`settings[23]` 是历史存储值，含义只有"我 / 收藏"两种，**不是**最终
@@ -353,7 +365,15 @@ class _MainPageState extends State<MainPage> {
           label: '搜索',
           icon: Icons.search,
           onTap: () {
-            _openHubPage(() => const LocalSearchPage());
+            // 124 §124.10 F2：收藏页进夹 → 顶栏放大镜只搜当前夹（与收藏页内
+            // 搜索同一口径）；其它 tab / 未进夹 → 全局搜索（favoriteFolder null）。
+            final favoriteFolder = favoritesTopBarSearchFolder(
+              activeTab: _activeTabId.value,
+              favoritesCurrentFolder: MainFavoritesPage.currentSearchFolder,
+            );
+            _openHubPage(
+              () => LocalSearchPage(favoriteFolder: favoriteFolder),
+            );
           },
         ),
         PaneActionEntry(

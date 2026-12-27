@@ -68,6 +68,14 @@ CoverIdentity? _localDeclarativeFallback(String target) {
 }
 
 /// 收藏类型的编号与历史不同，必须分别适配；未知来源保留为未解析项。
+///
+/// **`custom_js_<key>` 的 hash 故意不在这里解析**（2026-12-26 用户明确）：
+/// 绅士等 JS 源收藏若没有可解析的封面 owner 身份，收藏列表就会回退到
+/// `cover_path`（venera 存的是相对文件名 `cover.webp`）而显示占位封面 ——
+/// 这是**有意的状态指示**，让用户一眼看出哪些收藏还没准备好 / 还没更新出
+/// 封面；不要为了「列表都有图」去补 `custom_js_` 的 hash 反查（补上后占位
+/// 状态会消失，用户就分不出未准备好的条目了）。同理不要在
+/// `_legacySource` 里补自定义源 hash 的查表。
 CoverIdentity? favoriteCoverOwnerIdentity(int type, String target) {
   final source = switch (type) {
     0 => 'picacg',

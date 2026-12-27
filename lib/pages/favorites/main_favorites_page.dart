@@ -10,6 +10,7 @@ import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/components/comic_tile.dart';
+import 'package:picakeep/components/local_favorites_sort_sheet.dart';
 import 'package:picakeep/components/local_favorite_update_dialog.dart';
 import 'package:picakeep/components/operation_feedback.dart';
 import 'package:picakeep/components/layout.dart';
@@ -21,6 +22,8 @@ import 'package:picakeep/foundation/local_favorite_group_models.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart'
     show LocalFavoriteOperationToken;
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/local_favorites_auto_update.dart';
+import 'package:picakeep/foundation/local_favorites_sort.dart';
 import 'package:picakeep/foundation/local_favorites_update.dart';
 import 'package:picakeep/foundation/local_library.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
@@ -203,10 +206,32 @@ class _FavoritesPageSession {
   /// 当前选中的**组 ID**（权威身份，不是下标，也不是组名）。
   static String? currentGroupId;
   static bool foldersExpanded = true;
+
+  /// 网络源区此刻是否展开（仅本地视图有意义）。
+  ///
+  /// 与 `currentFolder` 一样是**跨页面实例**保留的内存态：主 tab 虽然保活，
+  /// 但页面被重建（如路由整页刷新）时仍要停在用户离开前那一态，不能悄悄
+  /// 变回默认折叠。只在**用户自己**切换展开/折叠或进源/收起时更新；
+  /// **不持久化磁盘**，重启应用回到默认折叠。
+  static bool networkSourcesExpanded = false;
 }
 
 class MainFavoritesPage extends StatefulWidget {
   const MainFavoritesPage({super.key});
+
+  /// 顶栏放大镜在收藏页内要收窄到的**当前收藏夹**（124 §124.10 F2）。
+  ///
+  /// 由 [_MainFavoritesPageState.build] 每次同步（= `_currentFolder`，远程视图
+  /// 为 null）、`dispose` 时清 null；只读，供 `main_page.dart` 的顶栏搜索按钮
+  /// 读取：当前主 tab 是收藏页且这里非空 → 只搜该夹；否则保持全局搜索。
+  ///
+  /// 为什么不直接用 `_FavoritesPageSession.currentFolder`：那是"上次停留"的
+  /// 会话记忆（切 tab 保留、State 重建还原），并不代表"用户此刻在收藏页内"；
+  /// 顶栏搜索是否收窄由 `main_page.dart` 按当前 tab 再判一次
+  /// （`favoritesTopBarSearchFolder`）。
+  static String? get currentSearchFolder => _currentSearchFolder;
+
+  static String? _currentSearchFolder;
 
   /// 仅供测试：清空跨页面实例保留的会话状态（夹 / 组 / 开合）。
   ///
@@ -223,6 +248,8 @@ class MainFavoritesPage extends StatefulWidget {
     _FavoritesPageSession.currentFolder = null;
     _FavoritesPageSession.currentGroupId = null;
     _FavoritesPageSession.foldersExpanded = true;
+    _FavoritesPageSession.networkSourcesExpanded = false;
+    _currentSearchFolder = null;
   }
 
   /// 网络源排序的**保存入口**，仅供测试替换。
@@ -258,6 +285,15 @@ class MainFavoritesPage extends StatefulWidget {
   static int get debugNetworkSourcesCollapsedMaxRows =>
       _NetworkSourcesSection.kCollapsedMaxRows;
 
+  /// 自动更新信息的 runner 替身，仅供测试替换（124 §124.2）。
+  ///
+  /// 生产为 null ⇒ 走真实「更新卡片信息」链路（一次 `fetchOnlineComicDetail`
+  /// 拿全 name/author/tags/coverPath）。测试环境（`FLUTTER_TEST`）下若仍为 null，
+  /// 自动更新**整体关闭** —— 既有 widget 测试会 pump 本页并进入夹，不关闭就会
+  /// 真的发网络请求；要验证自动更新时显式注入记录用 runner 即可。
+  @visibleForTesting
+  static LocalFavoriteAutoUpdateRunner? debugAutoUpdateRunner;
+
   @override
   State<MainFavoritesPage> createState() => _MainFavoritesPageState();
 }
@@ -292,6 +328,41 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
   );
   String? _loadIssue;
   DateTime? _lastManualRemoteRefreshAt;
+
+  /// 夹内列表的全局排序偏好（124 §124.1）。
+  ///
+  /// 为什么全局不按夹：用户定「排序是通用显示方式，不记某个夹」——换夹不该
+  /// 重新选。初始「默认」，initState 从 prefs 读回；只影响展示顺序，不写库、
+  /// 不改 `display_order`。
+  LocalFavoritesSort _favoritesSort = LocalFavoritesSort.defaultOrder;
+
+  /// 自动更新信息的后台**串行**队列（124 §124.2）：封面解析不到/点到的条目丢进来，
+  /// 队列内部判开关、是否需要、去重、冷却；一次只跑一条，静默不提示。
+  late final LocalFavoritesAutoUpdateQueue _autoUpdateQueue =
+      _createAutoUpdateQueue();
+
+  /// 滚停后多久恢复自动更新 / 刷新列表（124 §124.10 F1）。
+  ///
+  /// 防抖 ~300ms：用户连续 fling 时 `ScrollEnd` 与下一次 `ScrollStart` 之间
+  /// 可能只隔几十毫秒；等一小段确认真的停稳再 resume + 刷新，避免刚恢复又被
+  /// 下一次滚动打断、或滚动中刷新列表。
+  static const Duration _autoUpdateScrollResumeDelay =
+      Duration(milliseconds: 300);
+
+  /// 夹内漫画列表此刻是否处于滚动中（124 §124.10 F1）。
+  ///
+  /// `ScrollStartNotification` 置 true；`ScrollEndNotification` 后经
+  /// [_autoUpdateScrollResumeDelay] 防抖才置 false（期间又来 ScrollStart 会取消
+  /// 计时）。滚动期间：队列暂停开始下一条；成功的自动更新只挂
+  /// [_pendingAutoUpdateRefresh]，等滚停再 `_contentVersion++`，避免滚动中重建
+  /// 列表「卡手」。
+  bool _comicsScrolling = false;
+
+  /// 滚停恢复计时的防抖 Timer（见 [_autoUpdateScrollResumeDelay]）。
+  Timer? _autoUpdateScrollResumeTimer;
+
+  /// 滚动期间有自动更新成功、但还没刷新列表（等滚停后统一刷）。
+  bool _pendingAutoUpdateRefresh = false;
 
   // ── 分组（本地视图）──────────────────────────────────────────────────────
   //
@@ -336,12 +407,32 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
   /// 「网络」源区此刻是否**展开铺满**中间区域。
   ///
   /// 展开态（用户原话"其实是算作展开"）下：网络源区吃掉中间整段高度、自己滚，
-  /// 操作区 / 分组 chip 行 / 夹网格**整段不构建**（不是"滚下去看不到"，
-  /// 见 [_buildFoldersDrawer] 里的条件 sliver）。
+  /// 把操作区 / 分组 chip 行 / 夹网格推下去（见 [_buildFoldersDrawer] 的
+  /// `NeverScrollableScrollPhysics` 与 `_NetworkSourcesSection` 高度）。
   ///
-  /// 只对本地视图有意义：远程视图没有分组与夹网格，`_drawerVisible` 走另一套
-  /// 语义，[_toggleNetworkSources] 与构建处都只在本地视图读取它。
+  /// **进源时仍收起、返回时恢复进入前状态**（81 号计划 §14）：
+  /// - 进源时置 `false` 是 §4 P0 的原设计：源页内容区与展开的网络区都在同一段
+  ///   高度里，展开区占满会把下面的操作区/分组栏顶掉；
+  /// - 但用户是从哪一态点进去的，返回时就该回到那一态——所以进源前先用
+  ///   [_networkSourcesExpandedBeforeEnter] 记下用户意图，退出源时再还原；
+  /// - 展开态只在本地视图有意义：远程视图的 `_drawerVisible` 走另一套语义，
+  ///   [_toggleNetworkSources] 与构建处都按 `_isRemoteView` 门控。
   bool _networkSourcesExpanded = false;
+
+  /// 进入当前网络源**之前**网络区是展开还是折叠：退出源时据此恢复。
+  ///
+  /// 只在 [_openNetworkSource] 里写入——进源那一刻用户留下的状态，是返回时唯一
+  /// 需要还原的用户意图。恢复时只读不清零，这样 State 重建或有别的退出路径先
+  /// 跑了，仍能拿到同一答案。手动切换展开态只改 [_networkSourcesExpanded]，不
+  /// 改它；下一次进源会按那一刻的真实状态覆盖。
+  bool _networkSourcesExpandedBeforeEnter = false;
+
+  /// 写入展开态并同步 `_FavoritesPageSession`：手动切换、分组 chip 收起、进源
+  /// 自动收起、返回恢复都走这里，避免只改单侧造成「State 说展开、Session 说折叠」。
+  void _setNetworkSourcesExpanded(bool expanded) {
+    _networkSourcesExpanded = expanded;
+    _FavoritesPageSession.networkSourcesExpanded = expanded;
+  }
 
   /// 「排序」按钮触发的整列闪烁轮次：每点一次 +1，交给
   /// [NetworkSourcesReorderList] 让所有源同时闪一轮（2400 ms / 两个波峰）。
@@ -354,7 +445,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
   void _toggleNetworkSources() {
     if (_isRemoteView) return;
     setState(() {
-      _networkSourcesExpanded = !_networkSourcesExpanded;
+      _setNetworkSourcesExpanded(!_networkSourcesExpanded);
     });
   }
 
@@ -460,6 +551,10 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     // 同步还原上次会话状态，使第一帧就是正确展开状态，避免从默认值动画过去
     _currentFolder = _FavoritesPageSession.currentFolder;
     _selectedGroupId = _FavoritesPageSession.currentGroupId;
+    // 网络源区展开态同样跨 State 重建保留：主 tab 保活时 State 不销毁，展开态
+    // 天然还在；万一页面被重建，也从会话还原，避免用户离开时是展开、回来变成
+    // 折叠。会话值只由用户动作/进源收起写入，见 `_setNetworkSourcesExpanded`。
+    _networkSourcesExpanded = _FavoritesPageSession.networkSourcesExpanded;
     // 夹列表页的初始开合直接问 `_drawerVisible`：本地恒展开、远程按
     // `_foldersExpanded`（首帧仍是它的初始值 true），与后续构建同一判据。
     _foldersExpanded = _currentFolder != null
@@ -473,6 +568,10 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     _foldersSubscription = _favoritesManager.allFoldersStream.listen(
       _handleFoldersChanged,
     );
+    unawaited(loadLocalFavoritesSort().then((sort) {
+      if (!mounted || sort == _favoritesSort) return;
+      setState(() => _favoritesSort = sort);
+    }));
     _loadFolders();
   }
 
@@ -485,6 +584,13 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     _foldersSubscription?.cancel();
     _groupsSubscription?.cancel();
     _foldersScrollController.dispose();
+    // 离开收藏页（State 销毁）：顶栏放大镜回到全局搜索（124 §124.10 F2）。
+    MainFavoritesPage._currentSearchFolder = null;
+    // 滚停恢复计时不能留到 dispose 之后（否则会碰已销毁的 State）。
+    _autoUpdateScrollResumeTimer?.cancel();
+    _autoUpdateScrollResumeTimer = null;
+    // 后台自动更新：只清空尚未开始的排队条目，在跑的那一条自然结束。
+    _autoUpdateQueue.dispose();
     super.dispose();
   }
 
@@ -496,6 +602,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
       if (_selectedNetworkSource?.isEnabled == false ||
           _selectedNetworkSource?.isListed == false) {
         _selectedNetworkSource = null;
+        _restoreNetworkSourcesExpandedAfterLeavingSource();
       }
     });
   }
@@ -868,7 +975,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     final collapsingNetworkSources = _networkSourcesExpanded;
     if (_selectedGroupId == groupId && !collapsingNetworkSources) return;
     setState(() {
-      _networkSourcesExpanded = false;
+      _setNetworkSourcesExpanded(false);
       _selectedGroupId = groupId;
       _FavoritesPageSession.currentGroupId = groupId;
       // 夹内容页是否退出由用户决定：不因为切组就把正在看的夹关掉。
@@ -1531,6 +1638,30 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     });
   }
 
+  /// 进入某个网络源：视作用户在「当前网络区形态」下做出了选择。
+  ///
+  /// 进入时仍**自动收起**（81 号计划 §4 P0：展开区会把下面内容顶掉）；但同时
+  /// 记下进入前用户把网络区留在哪一态，返回时恢复（本计划 §14）。
+  void _openNetworkSource(ComicSource src) {
+    setState(() {
+      _networkSourcesExpandedBeforeEnter = _networkSourcesExpanded;
+      _setNetworkSourcesExpanded(false);
+      _selectedNetworkSource = src;
+      _currentFolder = null;
+      _foldersExpanded = false;
+      _FavoritesPageSession.foldersExpanded = false;
+    });
+  }
+
+  /// 离开当前网络源、回到网络源列表时，把网络区恢复为进入前那一态。
+  ///
+  /// 所有退出路径都应经过这里（`_exitNetworkSource`、`_handleSourceAvailability`）。
+  /// 只读不写 `_networkSourcesExpandedBeforeEnter`：返回值只由用户动作或下一次
+  /// 进入更新，保留它能避免 State 重建后或重复清理调用把恢复答案抹掉。
+  void _restoreNetworkSourcesExpandedAfterLeavingSource() {
+    _setNetworkSourcesExpanded(_networkSourcesExpandedBeforeEnter);
+  }
+
   /// 从某个网络源的文件夹列表退回网络源列表。
   /// 由 `NetworkFavoriteWidget` 在系统返回时调用（源的选择状态存在这里，
   /// 子组件无法自行清除）。
@@ -1542,6 +1673,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
       _foldersExpanded = true;
       _FavoritesPageSession.currentFolder = null;
       _FavoritesPageSession.foldersExpanded = true;
+      _restoreNetworkSourcesExpandedAfterLeavingSource();
     });
   }
 
@@ -1799,18 +1931,179 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     }
   }
 
+  /// 夹内列表开始滚动（124 §124.10 F1）：立即暂停自动更新队列，不再开始下一条。
+  ///
+  /// 当前在跑的那条自然结束（结果照常记录）；它若成功，[_runAutoUpdateAndRefresh]
+  /// 会因 [_comicsScrolling] 只挂 [_pendingAutoUpdateRefresh]，不立刻 `setState`。
+  void _handleComicsScrollStarted() {
+    _autoUpdateScrollResumeTimer?.cancel();
+    _autoUpdateScrollResumeTimer = null;
+    if (_comicsScrolling) return;
+    _comicsScrolling = true;
+    _autoUpdateQueue.pause();
+  }
+
+  /// 收到 `ScrollEndNotification`：防抖 ~300ms 后再真正「滚停」。
+  ///
+  /// 为什么不直接恢复：连续 fling 时 `ScrollEnd` 与下一次 `ScrollStart` 可能只隔
+  /// 几十毫秒；这里只重置计时器，期间再来 ScrollStart 会取消它（继续暂停）。
+  void _handleComicsScrollEnded() {
+    _autoUpdateScrollResumeTimer?.cancel();
+    _autoUpdateScrollResumeTimer = Timer(_autoUpdateScrollResumeDelay, () {
+      _autoUpdateScrollResumeTimer = null;
+      if (!mounted) return;
+      _settleComicsScroll();
+    });
+  }
+
+  /// 滚停防抖结束：恢复队列，并把滚动期间挂起的刷新一次性补上。
+  void _settleComicsScroll() {
+    _autoUpdateScrollResumeTimer?.cancel();
+    _autoUpdateScrollResumeTimer = null;
+    final wasScrolling = _comicsScrolling;
+    _comicsScrolling = false;
+    if (wasScrolling) _autoUpdateQueue.resume();
+    if (_pendingAutoUpdateRefresh) {
+      _pendingAutoUpdateRefresh = false;
+      if (mounted) setState(() => _contentVersion++);
+    }
+  }
+
+  /// 滚动协调器卸载（切夹 / 退夹 / 进网络源 / 页面销毁）：
+  /// 上一条列表的滚动状态不属于新内容 —— 取消计时、恢复队列、丢弃挂起刷新。
+  ///
+  /// 由 [_ComicsScrollAutoUpdateScope.dispose] 调用（卸载兜底，不依赖每个切夹
+  /// 入口各自记得清理）；页面销毁时队列紧接着会被 `dispose` 掉。
+  void _handleComicsScrollScopeDisposed() {
+    _autoUpdateScrollResumeTimer?.cancel();
+    _autoUpdateScrollResumeTimer = null;
+    final wasScrolling = _comicsScrolling;
+    _comicsScrolling = false;
+    _pendingAutoUpdateRefresh = false;
+    if (wasScrolling) _autoUpdateQueue.resume();
+  }
+
+  /// 收藏页搜索入口（124 §124.3）：**只保留顶栏放大镜 / 操作区「搜索」**，
+  /// 不在夹内顶栏另加搜索按钮（§124.10 F2 按用户反馈删掉了多出来的那个）。
+  ///
+  /// 范围按「是否进夹」自动切换：进夹 → `favoriteFolder: _currentFolder` 只搜
+  /// 当前夹；未进夹 → null，顶部全局搜索仍搜全部本地收藏。
   void _openFavoritesSearch() {
+    final folder = _currentFolder;
     Navigator.of(context)
         .push(
       MaterialPageRoute(
-        builder: (_) => const LocalSearchPage(
+        builder: (_) => LocalSearchPage(
           searchType: LocalSearchType.favoritesOnly,
+          // 收藏夹展开时只搜当前夹（124 §124.3）；未进夹时 folder 为 null，
+          // 顶部全局搜索仍搜全部收藏。
+          favoriteFolder: folder,
         ),
       ),
     )
         .then((_) {
       if (mounted) _loadFolders();
     });
+  }
+
+  /// 顶栏「排序」：夹内列表的展示排序（124 §124.1）。
+  ///
+  /// 全局一个偏好（不按夹记）、7 项单选；选中即生效并写 prefs。排序只改展示
+  /// 顺序，不写库、不改 `display_order`；`ComicsPageView` 按 `_favoritesSort`
+  /// 派生展示列表，默认即收藏夹原顺序。
+  Future<void> _pickFavoritesSort() async {
+    final picked =
+        await showLocalFavoritesSortSheet(context, current: _favoritesSort);
+    if (picked == null || !mounted || picked == _favoritesSort) return;
+    setState(() => _favoritesSort = picked);
+    await saveLocalFavoritesSort(picked);
+  }
+
+  /// 创建自动更新队列，并把「成功后刷新夹内列表」接上（124 §124.2）。
+  ///
+  /// - 测试注入 [MainFavoritesPage.debugAutoUpdateRunner] 时用它；
+  /// - 测试环境未注入时**整队列关闭**：既有 widget 测试进入夹后封面解析不到就
+  ///   会触发，不关闭会真的走网络；
+  /// - 生产用 [defaultLocalFavoriteAutoUpdateRunner]（真实更新链路）。
+  LocalFavoritesAutoUpdateQueue _createAutoUpdateQueue() {
+    final injected = MainFavoritesPage.debugAutoUpdateRunner;
+    if (injected != null) {
+      return LocalFavoritesAutoUpdateQueue(
+        runner: (folder, comic) =>
+            _runAutoUpdateAndRefresh(injected, folder, comic),
+      );
+    }
+    if (_runningUnderFlutterTest) {
+      return LocalFavoritesAutoUpdateQueue(enabledReader: () async => false);
+    }
+    return LocalFavoritesAutoUpdateQueue(
+      runner: (folder, comic) => _runAutoUpdateAndRefresh(
+        defaultLocalFavoriteAutoUpdateRunner,
+        folder,
+        comic,
+      ),
+    );
+  }
+
+  /// 是否运行在 `flutter test` 进程里。
+  ///
+  /// ⚠️ 必须读**运行期环境变量** `FLUTTER_TEST`：`flutter test` 会设置它，而
+  /// `const bool.fromEnvironment('FLUTTER_TEST')` 实测是 `false`（2026-12-26），
+  /// 用错会让既有 widget 测试进入夹后真的走自动更新 → 网络请求挂住整批测试。
+  /// 这里只用于「未注入 runner 时默认不启用」这一层测试兜底，生产不触发。
+  static bool get _runningUnderFlutterTest {
+    try {
+      return Platform.environment['FLUTTER_TEST']?.toLowerCase() == 'true';
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// 跑一次自动更新；成功且仍停在当前夹时刷新夹内列表数据。
+  ///
+  /// 这里**不走** `_applyFolders`：它会 clear 多选并重置抽屉态，而自动更新是
+  /// 静默的后台动作，不能把用户正在进行的多选清掉。`_contentVersion++` 让
+  /// `ComicsPageView` 重读库（新封面/标签/作者出现），滚动位置由 controller 保留。
+  Future<LocalFavoriteUpdateReport> _runAutoUpdateAndRefresh(
+    LocalFavoriteAutoUpdateRunner runner,
+    String folder,
+    FavoriteItem comic,
+  ) async {
+    final report = await runner(folder, comic);
+    final succeeded = report.failed == 0 &&
+        !report.cancelled &&
+        (report.updated > 0 || report.unchanged > 0);
+    if (succeeded) {
+      // 124 §124.16：收藏自动更新信息成功 → 匹配队列里同一收藏的待匹配行同步
+      // 「已匹配」。真实链路已在 `updateLocalFavoritesCardInfo` 内标过（幂等，
+      // 这里第二次是 0 行）；再调一次让注入 runner / 旧实现也走同一口径。
+      // 槽内任何失败都只记日志 / 吞掉，不影响下面的列表刷新。
+      await syncVeneraMatchAfterFavoriteInfoUpdate(
+        folder: folder,
+        comic: comic,
+        detailSourceKey: favoriteSourceKeyForType(comic.type.key),
+        updated: report.updated > 0,
+      );
+    }
+    if (succeeded && mounted && folder == _currentFolder) {
+      if (_comicsScrolling) {
+        // 滚动中不重建列表（124 §124.10 F1）：列表 `setState` 会和滚动帧抢
+        // 主线程（真机反馈「卡手」）。只记 pending，滚停防抖结束后由
+        // [_settleComicsScroll] 统一 `_contentVersion++`，一次刷新覆盖多条成功。
+        _pendingAutoUpdateRefresh = true;
+      } else {
+        setState(() => _contentVersion++);
+      }
+    }
+    return report;
+  }
+
+  /// 自动更新的两条触发路径（封面解析不到 / 点击）共用：只入队，不 await、
+  /// 不提示。开关、是否需要、去重、冷却都在队列内判定（124 §124.2）。
+  void _autoUpdateFavorite(FavoriteItem comic) {
+    final folder = _currentFolder;
+    if (folder == null || _isRemoteView) return;
+    unawaited(_autoUpdateQueue.enqueue(folder, comic));
   }
 
   Future<void> _selectLibraryView() async {
@@ -1940,6 +2233,11 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
       showFavoriteGroupMessage(context, '还没有收藏夹');
       return null;
     }
+    // 开关默认开、全局 prefs（124 §124.2 / §124.10 F3）。这里读初始值交给
+    // **标题行右侧**的开关组件；点选后由组件自己持久化，后续滚动/点击触发的
+    // 队列会立即按新值判断。开关不再放弹窗底部（footer 不传）。
+    final autoUpdateEnabled = await loadLocalFavoriteAutoUpdateEnabled();
+    if (!mounted) return null;
     final outcome = await showLocalFolderCopySheet(
       context,
       multiSelect: true,
@@ -1949,6 +2247,8 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
       confirmLabelBuilder: (count) => '更新选中的 $count 个',
       targetGroups: groups,
       targetFolders: folders,
+      // 标题行右侧：`自动更新信息 [开关] ⓘ`（默认开）；说明收进 ⓘ 浮窗。
+      titleTrailing: _FavoriteAutoUpdateSwitch(initialValue: autoUpdateEnabled),
     );
     if (outcome == null || !mounted) return null;
     return outcome.targets;
@@ -2092,6 +2392,23 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
                   style: const TextStyle(fontSize: 16),
                 ),
               ),
+              if (!_isRemoteView && folderName != null) ...[
+                // 124 §124.10 F2：**这里不再放搜索按钮** —— 用户要的是顶栏搜索
+                // 按「是否进夹」自动切范围（见 `_openFavoritesSearch`），不是
+                // 在「排序」旁再多一个入口。
+                // 排序（124 §124.1）：标题行右侧、下拉箭头左边。点开 7 项底部
+                // 单选表；全局一个偏好、选完即生效并持久化；只改展示顺序。
+                TextButton.icon(
+                  key: const ValueKey('favorite-folder-sort-button'),
+                  style: TextButton.styleFrom(
+                    visualDensity: VisualDensity.compact,
+                    tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                  ),
+                  onPressed: _pickFavoritesSort,
+                  icon: const Icon(Icons.sort, size: 18),
+                  label: Text('排序'.tl),
+                ),
+              ],
               const SizedBox(width: 8),
               // 箭头只在**真的能收起**时给：网络来源页、夹内容页，或能切换
               // 抽屉的远程视图。本地组页恒展开，画一个点不动的箭头会误导。
@@ -2199,16 +2516,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
                             onReorder: (keys) {
                               unawaited(_saveNetworkSourceOrder(keys));
                             },
-                            onTapSource: (src) {
-                              setState(() {
-                                // 进入某个网络源 ⇒ 自动收起展开态（计划 §4 P0）。
-                                _networkSourcesExpanded = false;
-                                _selectedNetworkSource = src;
-                                _currentFolder = null;
-                                _foldersExpanded = false;
-                                _FavoritesPageSession.foldersExpanded = false;
-                              });
-                            },
+                            onTapSource: _openNetworkSource,
                           ),
                         ),
                         const SliverToBoxAdapter(child: Divider(height: 1)),
@@ -2433,15 +2741,28 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
     if (folder != null) {
       // 不再套 `Column` + 面包屑：用户要求删掉那条面包屑，"在哪个分组"的信息
       // 已经并进顶栏（`分组-收藏夹`，见 `_buildTopBar`）。这里直接铺内容区。
-      return ComicsPageView(
-        // 内容版本只刷新数据；放进 Key 会销毁同收藏夹的 ScrollController。
-        // 夹身份稳定，所以按夹名做 Key（切夹才换控制器）。
-        key: ValueKey(('local-favorites', folder)),
-        folder: folder,
-        refreshVersion: _contentVersion,
-        selectedComics: _selectedComics,
-        // 返回键在"夹内漫画多选"时先退多选（本页 PopScope 经它下发）。
-        selectionController: _comicSelection,
+      // 124 §124.10 F1：包一层滚动协调器 —— 滚动中暂停自动更新队列、成功的
+      // 刷新挂到滚停后；协调器按夹名 Key，卸载（切夹 / 退夹）即恢复并丢弃挂起。
+      return _ComicsScrollAutoUpdateScope(
+        key: ValueKey(('comics-scroll-auto-update', folder)),
+        onScrollStarted: _handleComicsScrollStarted,
+        onScrollEnded: _handleComicsScrollEnded,
+        onDisposed: _handleComicsScrollScopeDisposed,
+        child: ComicsPageView(
+          // 内容版本只刷新数据；放进 Key 会销毁同收藏夹的 ScrollController。
+          // 夹身份稳定，所以按夹名做 Key（切夹才换控制器）。
+          key: ValueKey(('local-favorites', folder)),
+          folder: folder,
+          refreshVersion: _contentVersion,
+          selectedComics: _selectedComics,
+          // 返回键在"夹内漫画多选"时先退多选（本页 PopScope 经它下发）。
+          selectionController: _comicSelection,
+          // 排序（124 §124.1）：全局偏好只决定展示顺序，不写库。
+          sort: _favoritesSort,
+          // 自动更新（124 §124.2 / §124.22）：封面解析不到 / 点击都交给后台串行队列。
+          onComicVisible: _autoUpdateFavorite,
+          onComicTapped: _autoUpdateFavorite,
+        ),
       );
     }
 
@@ -3060,6 +3381,11 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> {
 
   @override
   Widget build(BuildContext context) {
+    // 顶栏放大镜只搜当前夹的只读镜像（124 §124.10 F2）：每次 build 同步一次
+    // （= 当前夹；远程视图不参与本地单夹搜索 → null），不依赖每个切夹入口各自
+    // 记得写；`dispose` 时清 null（离开收藏 tab 后顶栏搜索回全局）。
+    MainFavoritesPage._currentSearchFolder =
+        _isRemoteView ? null : _currentFolder;
     // **不要**因为 _loading 就替换整页。
     //
     // _loading 的语义是"正在加载收藏夹列表"（只在切换本地/远程视图与手动刷新
@@ -4159,6 +4485,141 @@ class _NetworkSourcesSection extends StatelessWidget {
           ),
         );
       },
+    );
+  }
+}
+
+/// 「更新卡片信息」弹窗**标题行右侧**的自动更新开关（124 §124.2 / §124.10 F3）。
+///
+/// 一行紧凑结构：`自动更新信息 [Switch] ⓘ` —— 描述不再占版面，点击 ⓘ 在浮窗
+/// （`AlertDialog`）里显示「只更新缺封面或还没更新过的收藏；失败 12 小时后重试」。
+/// 默认开、全局 prefs（`local_favorite_auto_update_enabled`）；点选即持久化。
+/// 这里只改开关，不会立刻补跑当前夹的全部条目 —— 自动更新只在之后「封面
+/// 解析不到 / 点击」条目时由队列按新开关判断（关掉即不再入队，已排队的仍会完成）。
+class _FavoriteAutoUpdateSwitch extends StatefulWidget {
+  const _FavoriteAutoUpdateSwitch({required this.initialValue});
+
+  final bool initialValue;
+
+  @override
+  State<_FavoriteAutoUpdateSwitch> createState() =>
+      _FavoriteAutoUpdateSwitchState();
+}
+
+class _FavoriteAutoUpdateSwitchState extends State<_FavoriteAutoUpdateSwitch> {
+  late bool _value = widget.initialValue;
+
+  Future<void> _onChanged(bool value) async {
+    setState(() => _value = value);
+    await saveLocalFavoriteAutoUpdateEnabled(value);
+  }
+
+  Future<void> _showInfo() async {
+    await showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey<String>('local-favorite-auto-update-info-dialog'),
+        title: Text('自动更新信息'.tl),
+        content: Text('只更新缺封面或还没更新过的收藏；失败 12 小时后重试'.tl),
+        actions: [
+          TextButton(
+            key: const ValueKey<String>('local-favorite-auto-update-info-close'),
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: Text('知道了'.tl),
+          ),
+        ],
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    // 标题行要紧凑：收掉 M3 Switch / IconButton 默认的 48dp 触控外扩，整组约
+    // 32dp 高；360dp 下「更新卡片信息」+ 本组 trailing 能一行放完（§124.10 F3）。
+    return Theme(
+      data: theme.copyWith(
+        materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+      ),
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Text('自动更新信息'.tl, style: theme.textTheme.bodySmall),
+          const SizedBox(width: 2),
+          Switch(
+            key: const ValueKey<String>('local-favorite-auto-update-switch'),
+            value: _value,
+            onChanged: _onChanged,
+            materialTapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          ),
+          IconButton(
+            key: const ValueKey<String>('local-favorite-auto-update-info-button'),
+            tooltip: '自动更新说明'.tl,
+            onPressed: _showInfo,
+            icon: const Icon(Icons.info_outline, size: 18),
+            padding: EdgeInsets.zero,
+            visualDensity: VisualDensity.compact,
+            constraints: const BoxConstraints(minWidth: 32, minHeight: 32),
+          ),
+        ],
+      ),
+    );
+  }
+}
+
+/// 夹内漫画列表的滚动协调器（124 §124.10 F1）。
+///
+/// 只做一件事：把列表里的滚动通知翻译成「开始滚动 / 滚停（`ScrollEndNotification`，
+/// 防抖在宿主）/ 卸载」三类回调，交给宿主去暂停 / 恢复自动更新队列与挂起刷新。
+///
+/// 为什么用独立 StatefulWidget 而不是在宿主 `_buildContent` 直接包
+/// `NotificationListener`：**卸载兜底**。切夹、退夹、进网络源、页面销毁都会先
+/// dispose 本组件 —— 宿主在这里恢复队列、丢弃挂起刷新，不必在每个切夹入口
+/// 各记一次清理（漏一个就会让队列永远暂停 / 旧夹的 pending 刷到新夹）。
+/// 只关心 `depth == 0` 的**纵向**滚动：即夹内 `GridView` 自己（多选工具栏等
+/// 其它横向滚动不参与）；通知继续向上冒泡，不拦截。
+class _ComicsScrollAutoUpdateScope extends StatefulWidget {
+  const _ComicsScrollAutoUpdateScope({
+    super.key,
+    required this.onScrollStarted,
+    required this.onScrollEnded,
+    required this.onDisposed,
+    required this.child,
+  });
+
+  final VoidCallback onScrollStarted;
+  final VoidCallback onScrollEnded;
+  final VoidCallback onDisposed;
+  final Widget child;
+
+  @override
+  State<_ComicsScrollAutoUpdateScope> createState() =>
+      _ComicsScrollAutoUpdateScopeState();
+}
+
+class _ComicsScrollAutoUpdateScopeState
+    extends State<_ComicsScrollAutoUpdateScope> {
+  @override
+  void dispose() {
+    widget.onDisposed();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return NotificationListener<ScrollNotification>(
+      onNotification: (notification) {
+        // 只处理夹内 GridView 自己的纵向滚动（见类注释）。
+        if (notification.depth != 0) return false;
+        if (notification.metrics.axis != Axis.vertical) return false;
+        if (notification is ScrollStartNotification) {
+          widget.onScrollStarted();
+        } else if (notification is ScrollEndNotification) {
+          widget.onScrollEnded();
+        }
+        return false;
+      },
+      child: widget.child,
     );
   }
 }

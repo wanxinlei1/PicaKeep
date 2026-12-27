@@ -173,4 +173,35 @@ void main() {
       );
     });
   });
+
+  group('124.26 裸 jsKey 哈希（storageTypeOf 归一后的落库形态）', () {
+    test('storageTypeOf 归一 → sourceKeyOf / displayNameOf 仍认得出', () async {
+      await writeIndex(<JsSourceRecord>[record('wnacg', '紳士漫畫')]);
+      await load();
+
+      final runtimeForm = 'custom_js_wnacg'.hashCode;
+      final stored = ComicSourceTypeRegistry.storageTypeOf(
+          SourceTypeDomain.favorite, runtimeForm);
+      // 落库被归一成裸 jsKey 的 hashCode（storageTypeOf 的既有契约）。
+      expect(stored, 'wnacg'.hashCode);
+      expect(
+        ComicSourceTypeRegistry.sourceKeyOf(SourceTypeDomain.favorite, stored),
+        'wnacg',
+      );
+      expect(
+        ComicSourceTypeRegistry.displayNameOf(
+            SourceTypeDomain.favorite, stored),
+        '紳士漫畫',
+      );
+    });
+
+    test('等价 type 集合含裸 hash（同源判定 / 去重）', () async {
+      await writeIndex(<JsSourceRecord>[record('wnacg', '紳士漫畫')]);
+      await load();
+      final equivalents = ComicSourceTypeRegistry.equivalentTypesOf(
+          SourceTypeDomain.favorite, 'wnacg'.hashCode);
+      expect(equivalents, contains('custom_js_wnacg'.hashCode));
+      expect(equivalents, contains('custom_wnacg'.hashCode));
+    });
+  });
 }
