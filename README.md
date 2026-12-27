@@ -30,21 +30,21 @@
         <tr>
             <td>Android</td>
             <td>
-                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.15.1/PicaKeep-1.15.1-android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-168039.svg?logo=android"></a>
-                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.15.1/PicaKeep-1.15.1-android-armeabi-v7a.apk"><img src="https://img.shields.io/badge/APK-ARMv7-45bf55.svg?logo=android"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-168039.svg?logo=android"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-android-armeabi-v7a.apk"><img src="https://img.shields.io/badge/APK-ARMv7-45bf55.svg?logo=android"></a>
             </td>
         </tr>
         <tr>
             <td>Windows</td>
             <td>
-                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.15.1/PicaKeep-1.15.1-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2d7d9a.svg?logo=windows"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2d7d9a.svg?logo=windows"></a>
             </td>
         </tr>
         <tr>
             <td>Linux</td>
             <td>
-                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.15.1/PicaKeep-1.15.1-linux-amd64.deb"><img src="https://img.shields.io/badge/DebPackage-x64-FF9966.svg?logo=debian"></a><br>
-                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.15.1/PicaKeep-1.15.1-linux-arm64.deb"><img src="https://img.shields.io/badge/DebPackage-ARM64-F1B42F.svg?logo=debian"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-linux-amd64.deb"><img src="https://img.shields.io/badge/DebPackage-x64-FF9966.svg?logo=debian"></a><br>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-linux-arm64.deb"><img src="https://img.shields.io/badge/DebPackage-ARM64-F1B42F.svg?logo=debian"></a>
             </td>
         </tr>
     </tbody>
@@ -141,8 +141,8 @@ bash .github/scripts/package_linux_deb.sh amd64   # 或 arm64
 推送 `v*` tag 或手动 `workflow_dispatch` 触发；一次产出 3 个安装包（Linux deb amd64/arm64 + Windows Inno x64），Android 由发布者本地构建后上传：
 
 ```bash
-git tag v1.15.1
-git push origin v1.15.1
+git tag v1.16.0
+git push origin v1.16.0
 ```
 
 产物在仓库 Actions 页面下载。发布前确认版本号与 CHANGELOG，不要提前打 tag。
