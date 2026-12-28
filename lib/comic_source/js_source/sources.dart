@@ -539,7 +539,7 @@ class JsSources {
     try {
       await host.init(
         initJs: initJs,
-        dispatchMessage: (message) => _dispatch(message, jsKey),
+        dispatchMessage: (message) => _dispatch(message, host),
       );
       host.eval(sourceText, name: '<$jsKey>');
       final className = _classNameOf(sourceText);
@@ -770,8 +770,7 @@ class JsSources {
       await host.init(
         initJs: initJs,
         // 安装期要执行 `new Class()`，类字段初始化器会调用宿主方法，不能一刀切拒绝。
-        dispatchMessage: (message) =>
-            _installPhaseDispatch(message, sourceKey: '__install__'),
+        dispatchMessage: (message) => _installPhaseDispatch(message, host),
       );
       host.eval(jsText, name: '<install>');
       // ⚠️ 全仓唯一的 `new <源类>()` 入口（engine.dart:79 只在这一处被调用）。
@@ -1505,9 +1504,10 @@ class JsSources {
   /// 抛异常则整个源装不上。宿主实现**自身**的异常（参数非法等）照常上抛，不在这里
   /// 吞掉——那是源写错了，应该在安装日志里看得见。
   static Object? _installPhaseDispatch(
-    Map<dynamic, dynamic> message, {
-    required String sourceKey,
-  }) {
+    Map<dynamic, dynamic> message,
+    JsEngineHost host,
+  ) {
+    final sourceKey = host.sourceKey;
     final method = message['method'];
     if (method is! String) {
       throw ArgumentError('sendMessage 缺少 method 字段');
@@ -1526,13 +1526,14 @@ class JsSources {
       Log.warning('JS源', '$sourceKey 安装期调用了 $method，已忽略并返回 null');
       return null;
     }
-    return dispatchMessage(message, sourceKey: sourceKey);
+    return dispatchMessage(message, sourceKey: sourceKey, htmlNodes: host.htmlNodes);
   }
 
   /// 本轮安装是否已经打开过预算窗口；install() 结束（含失败）时必须复位。
   static bool _installPhaseBudgetOpen = false;
 
-  static Object? _dispatch(Map<dynamic, dynamic> message, String jsKey) {
+  static Object? _dispatch(Map<dynamic, dynamic> message, JsEngineHost host) {
+    final jsKey = host.sourceKey;
     if (_storageMethods.contains(message['method'])) {
       return handleStorageMessage(
         message,
@@ -1542,13 +1543,13 @@ class JsSources {
         recoverDeclaredSettings: recoverDeclaredSettings,
       );
     }
-    final runtime = runtimes[jsKey];
-    if (runtime == null) {
-      // 正常流程不会走到这里（dispatch 只在已建引擎的源里触发，安装期那条链路走
-      // _installPhaseDispatch），兜底注入一个明确报错的 evaluate，而不是让 dispatch 自己猜。
-      return dispatchMessage(message, sourceKey: jsKey);
-    }
-    return dispatchMessage(message, sourceKey: jsKey, evaluate: runtime.host.eval);
+    // 初始化阶段尚未登记 runtime，节点仍归实际调用方持有。
+    return dispatchMessage(
+      message,
+      sourceKey: jsKey,
+      htmlNodes: host.htmlNodes,
+      evaluate: runtimes[jsKey]?.host.eval,
+    );
   }
 
   /// 从磁盘上的源文件重新读出设置声明（`load_setting` 发现索引残缺时的自愈）。

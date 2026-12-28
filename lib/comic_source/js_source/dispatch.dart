@@ -43,6 +43,8 @@ class HostBudget {
   final Duration maxElapsed;
 
   int _calls = 0;
+  // 不经引擎直接分发的调用仍按原接口工作，表与本源预算一同回收。
+  late final _standaloneNodes = HtmlNodeStore();
   final Stopwatch _elapsed = Stopwatch();
 
   /// 开始一次新的用户操作：计数清零、计时重新开始。
@@ -87,9 +89,10 @@ void disposeBudget(String sourceKey) => _budgets.remove(sourceKey);
 Object? dispatchMessage(
   Map<dynamic, dynamic> message, {
   required String sourceKey,
+  HtmlNodeStore? htmlNodes,
   Object? Function(String code, {String name})? evaluate,
 }) {
-  budgetFor(sourceKey).tick();
+  final budget = budgetFor(sourceKey)..tick();
 
   final method = message['method'];
   if (method is! String) {
@@ -98,7 +101,7 @@ Object? dispatchMessage(
 
   return switch (method) {
     'convert' => hostConvert(message),
-    'html' => hostHtml(message),
+    'html' => (htmlNodes ?? budget._standaloneNodes).handleMessage(message),
     'UI' => hostUi(message),
     'http' => hostHttp(message, sourceKey: sourceKey),
     'cookie' => hostCookie(message, sourceKey: sourceKey),

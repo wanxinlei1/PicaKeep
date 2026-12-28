@@ -4,6 +4,8 @@ import 'dart:convert';
 import 'dart:typed_data';
 import 'package:flutter_qjs/flutter_qjs.dart';
 
+import 'host/host_html.dart';
+
 /// 拼出「读取实例上某个属性路径」的 JS 表达式。
 ///
 /// ## 为什么单独抽成顶层函数
@@ -34,6 +36,9 @@ String callPathScript(String globalName, String path,
 /// 单个 JS 源的运行宿主：一个源一个实例，彼此隔离。
 /// 基于 FlutterQjs（不是 IsolateQjs，没有宿主回调通道）；JS 跑在 UI isolate，timeout 是 UI 冻结的尽力兜底。
 class JsEngineHost {
+  /// 临时安装和正式运行可能重名或交叠，节点按引擎实例隔离。
+  final htmlNodes = HtmlNodeStore();
+
   JsEngineHost({required this.sourceKey, this.timeout = const Duration(seconds: 20)});
 
   final String sourceKey;
@@ -79,6 +84,7 @@ class JsEngineHost {
     } catch (error) {
       _dispatch = null;
       _qjs = null;
+      htmlNodes.releaseAllNodes();
       _closeQuietly(qjs);
       if (error is JsSourceError) rethrow;
       throw JsSourceError('$sourceKey 初始化失败：$error');
@@ -162,6 +168,7 @@ class JsEngineHost {
     _qjs = null;
     _initialized = false;
     _dispatch = null;
+    htmlNodes.releaseAllNodes();
     if (qjs != null) _closeQuietly(qjs);
   }
 
