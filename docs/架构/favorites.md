@@ -165,6 +165,12 @@ prepared → legacyApplied → metadataCommitted → committed
 - **更新信息成功写自动更新成功记录（124 §124.21，2026-12-26）**：`updateLocalFavoritesCardInfo` 每条 `updated` / `unchanged` 成功（JS 源 / 内置生产 / `onlineDetailTagsFetcher` 旧兼容分支）都会调 `markLocalFavoriteAutoUpdateSucceeded`（`foundation/local_favorites_auto_update.dart`）——key 同自动队列（`localFavoriteAutoUpdateRecordKey` = `'$folder|<type.key>|<target>'`）、value = `LocalFavoriteAutoUpdateRecord(succeeded: true, lastAttemptAt: now)`（JSON `at` / `ok`）；合并读改写整表、只改这一条，异常只记日志、不影响更新结果。动机：成功记录原本只在自动队列 `_drain` 写，手动「更新信息」/ 导入后更新阶段成功不写 → 滚动时自动队列把刚更新完的条目当「从未更新过」重新入队再拉详情（用户 12-26 17:37 真机卡顿）。队列缓存同步：`saveLocalFavoriteAutoUpdateRecords` 写成功后自增进程内修订号 `localFavoriteAutoUpdateRecordsRevision`，`LocalFavoritesAutoUpdateQueue._loadRecords` 发现缓存修订号不一致即重读 prefs（入队判定 / `_drain` 写记录前）→ 同会话手动更新成功后自动队列不再重复入队。`localFavoriteNeedsAutoUpdate` 判据未改（有成功记录 → 不需要；失败冷却中 → 不需要；其余 → 需要）；读改写未加跨写者锁。测试见 `local_favorites_auto_update_test`、`local_favorites_update_unchanged_test`、`local_favorites_update_js_test`（124 §124.21）。
 - **AI 接入统一详情（123 号 P0，2026-12-21）不改收藏写回逻辑**：仅 AI 工具取数改走 `fetchOnlineComicDetail`（适配层 `ai_comic_detail_json.dart` 还原旧 JSON），见 123 计划。
 
+## 17. 收藏展示顺序与多选（2026-12-27）
+
+主收藏页与独立收藏夹每次构建使用同一份排序结果生成当前网格和详情的翻页列表。独立夹只在生成子项前计算一次展示顺序，避免逐项重新排序。展示排序不改数据库中的原序。
+
+独立夹的选择集使用 `FavoriteItem` 的类型和目标判断相等。删除时快照已选条目，不再按最新展示位置反查。切换排序仍退出多选。回归见 `test/local_favorites_selection_frame_test.dart`，方案见 124 §124.27。
+
 ## 证据窗口
 
 - **U 落回（2026-11-14）**：`local_favorites_scroll_retention_test` **`+10 ~2 -0` 全绿**、`local_favorite_groups_ui_test` **`+19 -4`**（红名与 119 基线零差异）、`favorites_action_row_layout_test` + `network_favorites_back_collapse_test` **`+13` 全绿**、old8 **`+41 -1`**、52px `RenderFlex` 溢出 **0 次**、`analyze` 四文件各 0 issue；`flutter build apk --debug` / `--profile` 均成功。日志 `build/06-validation/168*`、`171*`、`172*`。

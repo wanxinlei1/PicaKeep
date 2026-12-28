@@ -42,6 +42,7 @@ import 'package:picakeep/foundation/comic_source_settings.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/local_favorites_sort.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
 import 'package:picakeep/foundation/pixiv_download_naming.dart';
 import 'package:picakeep/network/picacg_network/picacg_network.dart';
@@ -511,6 +512,51 @@ void main() {
       PicacgNetwork().dioFactoryOverride = null;
     }
   });
+
+  for (final standalone in [true, false]) {
+    testWidgets('收藏排序和详情翻页共用快照，保持库内原序（独立夹 $standalone）',
+        (tester) async {
+      await tester.runAsync(() => manager.addComic('t', _item('bbbb')));
+      final original = manager.getAllComics('t').map((e) => e.target).toList();
+      final sort = original.first == 'bbbb'
+          ? LocalFavoritesSort.nameAsc
+          : LocalFavoritesSort.nameDesc;
+      SharedPreferences.setMockInitialValues(
+          {localFavoritesSortPrefKey: sort.name});
+      final expected = original.reversed.toList();
+      final selected = <FavoriteItem>[];
+      await tester.pumpWidget(MaterialApp(
+        home: standalone
+            ? const LocalFavoritesFolder(folderName: 't')
+            : Scaffold(
+                body: ComicsPageView(
+                  folder: 't',
+                  selectedComics: selected,
+                  sort: sort,
+                ),
+              ),
+      ));
+      List<LocalFavoriteTile> tiles() => tester
+          .widgetList<LocalFavoriteTile>(find.byType(LocalFavoriteTile))
+          .toList();
+      await _until(tester, () => tiles().length == 2 &&
+          tiles().first.comic.target == expected.first, '切换到与原序相反的展示顺序');
+      final visible = tiles();
+      expect(visible.map((e) => e.comic.target), expected);
+      expect(visible.first.detailEntries!.map((e) => e.target), expected);
+      expect(visible.last.detailEntries, same(visible.first.detailEntries));
+      expect(manager.getAllComics('t').map((e) => e.target), original);
+      if (standalone) {
+        await _flush(tester, 20);
+        await tester.longPress(find.text('收藏条目 ${expected.first}'));
+        await _flush(tester, 20);
+        final frames = tester.widgetList<ComicSelectionFrame>(
+            find.byType(ComicSelectionFrame));
+        expect(frames.map((e) => e.selected), [true, false]);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('第二处：ReorderableBuilder 的 item Key 移到组件根上', (tester) async {
     await tester.pumpWidget(const MaterialApp(
