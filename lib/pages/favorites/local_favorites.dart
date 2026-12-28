@@ -2659,7 +2659,7 @@ class _ComicsPageViewState extends State<ComicsPageView> {
                   // （占位）才入队；封面能正常解析的条目不再自动拉详情。
                   // 队列自己判开关/是否需要/去重/冷却。
                   final tile = LocalFavoriteTile(
-                    detailEntries: _comics,
+                    detailEntries: displayComics,
                     key: ValueKey('${comic.type.key}_${comic.target}'),
                     comic: comic,
                     folderName: widget.folder,
@@ -2775,9 +2775,10 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   Future<bool>? _orderSaveInFlight;
   bool _handlingBack = false;
   bool _selecting = false;
-  var _selected = <bool>[];
+  // 下载状态可能在多选期间变化。按条目（类型 + 目标）保留选择，避免下标漂移。
+  final _selected = <FavoriteItem>{};
   /// 全局排序偏好（124 §124.1）：与主收藏页共用同一份 prefs 与 7 项选项。
-  /// `_comics` 保持 DB 原序，排序只作用于展示（[_displayComics]）与选择下标。
+  /// `_comics` 保持 DB 原序，排序只作用于展示与详情翻页。
   LocalFavoritesSort _sort = LocalFavoritesSort.defaultOrder;
 
   @override
@@ -2790,7 +2791,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
       setState(() {
         _sort = sort;
         _selecting = false;
-        _selected = [];
+        _selected.clear();
       });
     }));
     _loadComics();
@@ -2885,13 +2886,13 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
       _readingHistoryById = readingHistoryById;
       _loading = false;
       if (_selecting) {
-        _selected = List.filled(comics.length, false);
+        _selected.clear();
         _selecting = false;
       }
     });
   }
 
-  int get _selectedNum => _selected.where((e) => e).length;
+  int get _selectedNum => _selected.length;
 
   /// 当前展示顺序（124 §124.1）：由 `_comics`（DB 的 display_order 原序）按全局
   /// 排序派生；不写回 `_comics`、不写库。默认排序即原顺序。
@@ -2901,34 +2902,27 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
         isDownloaded: LocalFavoriteTile.isDownloadedFor,
       );
 
-  void _enterSelectMode(int index) {
+  void _enterSelectMode(FavoriteItem item) {
     setState(() {
       _selecting = true;
-      // 下标对应排序后的展示列表（children 顺序），不是 `_comics` 原序。
-      _selected = List.filled(_displayComics.length, false);
-      if (index >= 0 && index < _selected.length) {
-        _selected[index] = true;
-      }
+      _selected
+        ..clear()
+        ..add(item);
     });
   }
 
-  void _toggleSelected(int index) {
-    if (!_selecting || index < 0 || index >= _selected.length) {
-      return;
-    }
+  void _toggleSelected(FavoriteItem item) {
+    if (!_selecting) return;
     setState(() {
-      _selected[index] = !_selected[index];
-      if (!_selected.any((e) => e)) {
-        _selecting = false;
-        _selected = [];
-      }
+      if (!_selected.add(item)) _selected.remove(item);
+      if (_selected.isEmpty) _selecting = false;
     });
   }
 
   void _exitSelectMode() {
     setState(() {
       _selecting = false;
-      _selected = [];
+      _selected.clear();
     });
   }
 
@@ -2960,11 +2954,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   }
 
   Future<void> _removeSelected() async {
-    final displayComics = _displayComics;
-    final toRemove = <FavoriteItem>[];
-    for (var i = 0; i < displayComics.length && i < _selected.length; i++) {
-      if (_selected[i]) toRemove.add(displayComics[i]);
-    }
+    final toRemove = _selected.toList(growable: false);
     if (toRemove.isEmpty) {
       return;
     }
@@ -2982,7 +2972,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     if (!mounted) return;
     setState(() {
       _selecting = false;
-      _selected = [];
+      _selected.clear();
     });
     if (failed > 0) {
       OpenFavoriteComicHelper.notify(
@@ -2995,25 +2985,20 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   void _toggleSelectMode() {
     setState(() {
       _selecting = !_selecting;
-      if (!_selecting) {
-        _selected = [];
-      } else {
-        _selected = List.filled(_displayComics.length, false);
-      }
+      _selected.clear();
     });
   }
 
   /// 顶栏「排序」：与主收藏页共用全局偏好与 7 项底部单选表（124 §124.1）。
   ///
-  /// 只改展示顺序、不写库；排序是通用显示方式、不按夹记。切换后退出多选：
-  /// `_selected` 按展示下标存，排序一变旧下标就指到别的条目，可能误删。
+  /// 只改展示顺序，不写库。切换后沿用原有退出多选的行为。
   Future<void> _pickSort() async {
     final picked = await showLocalFavoritesSortSheet(context, current: _sort);
     if (picked == null || !mounted || picked == _sort) return;
     setState(() {
       _sort = picked;
       _selecting = false;
-      _selected = [];
+      _selected.clear();
     });
     await saveLocalFavoritesSort(picked);
   }
@@ -3041,6 +3026,8 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   }
 
   Widget _buildScaffold(BuildContext context) {
+    // 子项共用一次排序的快照，避免在 List.generate 中对整夹反复排序。
+    final displayComics = _displayComics;
     return Scaffold(
       appBar: AppBar(
         title: _selecting
@@ -3135,38 +3122,35 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                       ),
                     );
                   },
-                  // 展示 = 全局排序派生；选择下标、长按选中的 index 与 children 对齐。
                   children: List.generate(
-                    _displayComics.length,
+                    displayComics.length,
                     (index) {
-                      final displayComics = _displayComics;
-                      final selected =
-                          index < _selected.length && _selected[index];
+                      final comic = displayComics[index];
+                      final selected = _selected.contains(comic);
                       return ComicSelectionFrame(
                         // 这个 Key 必须留在最外层 item 上：`ReorderableBuilder`
                         // 把 children 的 key 强转 `ValueKey`
                         // （`reorderable_builder.dart` 的 `_wrapChildren`），
                         // 丢了会运行期 TypeError。
-                        key: Key(
-                            '${displayComics[index].type.key}_${displayComics[index].target}'),
+                        key: Key('${comic.type.key}_${comic.target}'),
                         selected: selected,
                         radius: 12,
                         child: LocalFavoriteTile(
-                          detailEntries: _comics,
-                          comic: displayComics[index],
+                          detailEntries: displayComics,
+                          comic: comic,
                           folderName: widget.folderName,
                           onDelete: _onDeleteOne,
                           readingHistoryOverride: _readingHistoryById[
-                              displayComics[index].toDownloadId()],
+                              comic.toDownloadId()],
                           readingHistoryResolved: true,
                           enableLongPressed: true,
                           onTap: _selecting
                               ? () {
-                                  _toggleSelected(index);
+                                  _toggleSelected(comic);
                                   return true;
                                 }
                               : null,
-                          onLongPressed: () => _enterSelectMode(index),
+                          onLongPressed: () => _enterSelectMode(comic),
                         ),
                       );
                     },
