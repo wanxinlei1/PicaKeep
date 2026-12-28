@@ -1937,9 +1937,7 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
           const PopupMenuItem(value: 'manifest', child: Text('导出清单')),
           if (supportsVisitOnline(_comic))
             const PopupMenuItem(value: 'online', child: Text('在线详情')),
-          if (_comic is LocalLibraryComicItem &&
-              (_comic as LocalLibraryComicItem).isArchiveItem &&
-              (_comic as LocalLibraryComicItem).archivePasswordMatched)
+          if (_comic case LocalLibraryComicItem(canForgetArchivePassword: true))
             const PopupMenuItem(value: 'forget', child: Text('忘记压缩包密码')),
           if (_canDeleteComic)
             const PopupMenuItem(value: 'delete', child: Text('删除下载')),
@@ -1967,7 +1965,7 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
             case 'delete':
               _onDelete();
             case 'forget':
-              _onForgetArchivePassword(_comic as LocalLibraryComicItem);
+              _onForgetArchivePassword();
           }
         },
         sliversBuilder: (context) => [
@@ -2372,7 +2370,18 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
     return true;
   }
 
-  Future<void> _onForgetArchivePassword(LocalLibraryComicItem item) async {
+  Future<void> _onForgetArchivePassword() async {
+    final item = _comic;
+    if (item is! LocalLibraryComicItem || !item.canForgetArchivePassword) {
+      return;
+    }
+    final confirmed = await confirmForgetArchivePassword(context);
+    if (!confirmed ||
+        !mounted ||
+        !identical(item, _comic) ||
+        !item.canForgetArchivePassword) {
+      return;
+    }
     final path = item.fileSystemPath;
     if (path == null || path.isEmpty) return;
     ArchivePasswordStore.instance.forget(path);
@@ -4155,13 +4164,11 @@ class _LocalComicDetailPageState extends State<LocalComicDetailPage> {
           if (PixivAuthorDestination.fromDownloadedItem(comic)
               case final destination?)
             PixivAuthorLink(destination: destination, compact: true),
-          if (comic is LocalLibraryComicItem &&
-              comic.isArchiveItem &&
-              comic.archivePasswordMatched)
+          if (comic case LocalLibraryComicItem(canForgetArchivePassword: true))
             _buildActionItem(
               '忘记密码',
               Icons.lock_reset_outlined,
-              () => _onForgetArchivePassword(comic),
+              _onForgetArchivePassword,
             ),
           if (_canDeleteComic)
             _buildActionItem('删除下载', Icons.delete_outline, _onDelete),

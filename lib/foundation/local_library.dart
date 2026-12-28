@@ -453,6 +453,13 @@ class LocalLibraryComicItem extends DownloadedItem {
   bool get needsArchivePassword =>
       isArchiveItem && _archiveEncrypted && !_archivePasswordMatched;
 
+  /// 未加密包也会标记为密码匹配，只有加密包的会话密码可供忘记。
+  bool get canForgetArchivePassword =>
+      isArchiveItem &&
+      archiveEncrypted &&
+      _fileSystemPath.isNotEmpty &&
+      ArchivePasswordStore.instance.getSessionPassword(_fileSystemPath) != null;
+
   String get archiveFormatDisplay {
     final enc = _archiveEncrypted ? '加密 ' : '';
     switch (_archiveFormat) {

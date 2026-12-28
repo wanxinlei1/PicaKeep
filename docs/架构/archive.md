@@ -1,7 +1,8 @@
-# 压缩包（zip / cbz）章节识别
+# 压缩包（zip / cbz）章节识别与密码操作
 
 > 核实日期：2026-12-05（按 `docs/计划/round-01/61-计划-压缩包根组封面成章与章节键错位修复.md` 执行后）。范围：`buildArchiveEpisodes` 的目录分组、封面排除与章节键，以及读取 / 导出 / 服务端消费契约。
 > 真机验收未做（见 61 号计划 §7.5）；下文只写已核实的代码事实。
+> 2026-12-28 补充「忘记密码」入口的显示条件、确认流程与界面测试。
 
 ## 1. 入口与职责
 
@@ -11,6 +12,11 @@
 | `archiveReadingPageUris` | 同文件 `:30` | 页列表层剔封面；**全剔光回退原列表** |
 | `pickArchiveCoverEntry` | 同文件 `:101` | 选封面：先按 `_kArchiveCoverNames` 顺序命中文件名，否则取 `buildArchiveEpisodes` 排序后首个非空章的第一页 |
 | `_kArchiveCoverNames` / `_isArchiveCoverEntry` | 同文件 `:15` / `:22` | 封面名单与判定的**唯一来源**，选封面 / 列页 / 分组三处共用 |
+| `LocalLibraryComicItem.canForgetArchivePassword` | `lib/foundation/local_library.dart` | 详情页按钮、更多菜单和下载信息面板共用。仅本地加密压缩包在当前路径有会话密码时显示「忘记密码」。 |
+| `confirmForgetArchivePassword` | `lib/components/archive_password_dialog.dart` | 提醒压缩包会重新锁定，下次打开需要输入密码。仅点「确认忘记」才返回真，取消、返回或点弹窗外部均保留密码。 |
+
+扫描时，未加密的压缩包也会被标为 `archivePasswordMatched`。该标记不能单独用来判断是否有可忘记的密码。
+用户确认后，页面会再次检查当前条目和会话密码。若页面已关闭、条目已切换或密码已清除，则不再执行操作。
 
 ## 2. 分组规则
 
@@ -48,6 +54,7 @@
 
 ## 6. 测试
 
+- `test/archive_password_action_test.dart`：模拟压缩包扫描状态，检查详情页和下载信息面板的按钮，覆盖未加密、解锁后、同路径替换文件及确认、取消、返回、点弹窗外部的情况。
 - `test/archive_episode_builder_test.dart`：零 IO 直接构造 `ArchiveIndex`，覆盖 8 条分组/键契约（用户案例、无顶层同型、平铺、根封面+双子目录、仅封面回退、自然序、根散图+子目录、纯多子目录防回归）。
 - 回归面：`test/download_directory_visibility_test.dart`（平铺 store zip 页数）、`test/image_favorite_open_target_test.dart`（纯多子目录 `{1,2}` 与 `loadEp(1/2)`）、`test/illust_archive_page_count_test.dart`（独立页数口径）、`test/download_export_core_test.dart`、`test/local_search_cover_recovery_test.dart`（封面物化走名字命中链）。
 
