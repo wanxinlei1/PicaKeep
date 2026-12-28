@@ -41,7 +41,7 @@ jobs:
         run: flutter doctor -v
 
       - name: Install Dart/Flutter dependencies
-        run: flutter pub get --enforce-lockfile
+        run: flutter pub get
 
       - name: Build Android arm64 APK (${{ inputs.build_mode }})
         run: |
