@@ -1,0 +1,68 @@
+name: Build Android APK
+
+on:
+  workflow_dispatch:
+    inputs:
+      build_mode:
+        description: 'APK 构建模式（遵守项目规范，仅允许 profile / debug）'
+        required: true
+        type: choice
+        default: 'profile'
+        options:
+          - profile
+          - debug
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  android-arm64-apk:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - uses: subosito/flutter-action@v2
+        with:
+          flutter-version: '3.41.6'
+          channel: stable
+          cache: true
+
+      - name: Check Flutter environment
+        run: flutter doctor -v
+
+      - name: Install Dart/Flutter dependencies
+        run: flutter pub get --enforce-lockfile
+
+      - name: Build Android arm64 APK (${{ inputs.build_mode }})
+        run: |
+          flutter build apk --${{ inputs.build_mode }} --target-platform android-arm64
+
+      - name: Package APK
+        run: |
+          set -euo pipefail
+          mode="${{ inputs.build_mode }}"
+          version="$(awk -F': *' '/^version:/{print $2; exit}' pubspec.yaml | tr -d '[:space:]' | cut -d'+' -f1)"
+          src="build/app/outputs/flutter-apk/app-${mode}.apk"
+          test -f "$src"
+          mkdir -p artifacts
+          dest="artifacts/PicaKeep-${version}-android-arm64-v8a-${mode}.apk"
+          cp "$src" "$dest"
+          ls -lh "$dest"
+
+      - name: Upload APK artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: picakeep-android-arm64-v8a-${{ inputs.build_mode }}
+          path: artifacts/*.apk
+          if-no-files-found: error
+          retention-days: 14
