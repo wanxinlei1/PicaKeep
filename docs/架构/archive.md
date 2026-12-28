@@ -44,7 +44,7 @@
 | `download_export_core.dart:139-175`（目录源 `_listIndexedFiles`） | 章名按**枚举位置** `episodeNames[i]` 取 | 已同步 |
 | `download_export_core.dart:288-312` + `:333-341`（归档源） | `chapterIndex` 存**枚举位置** `i`，章名 `episodeNames[i]` | 已同步 |
 | `pickArchiveCoverEntry` 回退（`:101` 内） | 取 `buildArchiveEpisodes` 排序后首个非空章 | 否 |
-| `lib/pages/reader/eps_view.dart:40` 的「已下载」角标 | `eps_view.dart:40` 用 0-based 位置比较 `downloadedEps`；根组多章包修复后角标可能错一位，本轮未改，列真机观察项 | **已知错位一格**（根组多章包与纯多子目录包同受此影响），本轮不改，列真机观察项 |
+| `LocalLibraryComicItem.createLocalReadingData` → `eps_view.dart` 的「已下载」角标 | 多章压缩包在进入阅读器时把从 1 开始的章键换算为从 0 开始的位置。单组、已含 0 的旧键和非压缩包原样传递 | 仅换算阅读器副本。建章、取页和导出仍使用原键 |
 
 ## 6. 测试
 
@@ -54,4 +54,4 @@
 ## 7. 未验证 / 不要过度承诺
 
 - 真机：用户包与 `root cover + 2 子目录` 包的实际显示/阅读、导出再导入（61 号计划 §7.5）未做。
-- 阅读器章节列表「已下载」角标：`eps_view.dart:40` 用 0-based 位置比较 `downloadedEps`；根组多章包修复后角标可能错一位，本轮未改，列真机观察项。纯多子目录包同样存在此错位（见 §5 末行），本轮只记录不改。
+- `test/image_favorite_open_target_test.dart` 覆盖了首末章下载状态及原键取页。真机仍需核对正序、倒序与点击跳转。根封面加两个各有正文页的子目录应显示两章。

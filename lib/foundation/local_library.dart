@@ -553,7 +553,11 @@ class LocalLibraryComicItem extends DownloadedItem {
       tagComicId: originalId.isEmpty ? itemId : originalId,
       tagFlatTags: tags,
       episodeFiles: episodeFiles,
-      downloadedEpisodeIndexes: downloadedEps,
+      // 多章压缩包的文件键从 1 开始，阅读器角标和 checkEpDownloaded
+      // 接收从 0 开始的位置。只换算阅读器副本，保留读取和导出的原键。
+      downloadedEpisodeIndexes: isArchiveItem && hasEp && !downloadedEps.contains(0)
+          ? downloadedEps.map((key) => key - 1)
+          : downloadedEps,
       supportsImageSort: isAlbum && !isArchiveItem,
       archiveChapterRealNames: isArchiveItem ? _archiveChapterRealNames : null,
       cachedPreviewLoader: cachedCoverPreview == null
