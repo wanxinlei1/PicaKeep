@@ -1,0 +1,134 @@
+/* ==========================================================================
+   PicaKeep · 收藏操作界面 · 浅色设计稿 · 设计变量（tokens.css）
+   --------------------------------------------------------------------------
+   本套设计稿的全部颜色 / 字号 / 间距 / 圆角 / 阴影都从这里取，页面里禁止写死。
+
+   颜色基准 = 应用自己的 Material 3 主题：
+   Flutter 3.41.6，ColorScheme.fromSeed(seedColor: Colors.blue) 的浅色 scheme。
+   应用默认蓝色主题，并且支持 Android 动态取色（跟随壁纸）；本套稿子按默认
+   蓝色主题画，语义角色与 M3 对齐，将来落回 lib 时能一对一映射到 ColorScheme，
+   换主题只需改这一个文件里的取值，不动页面。
+
+   另有一套深色稿在 design/favorite-group-dark/，两套互不混用。
+   ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ── M3 语义色（BRIEF §3.1 核对过的真实取值）───────────────────────── */
+  --color-surface: #f8f9ff;              /* surface：页面底、底部面板底 */
+  --color-surface-lowest: #ffffff;       /* surfaceContainerLowest：卡片、对话框、菜单、未选中行 */
+  --color-surface-low: #f2f3fa;          /* surfaceContainerLow：输入框底、次级表面、组头底色 */
+  --color-surface-container: #eceef4;    /* surfaceContainer：chip 底、提示底、按压底 */
+  --color-surface-high: #e6e8ee;         /* surfaceContainerHigh：悬浮 / 按下再深一档 */
+  --color-on-surface: #191c20;           /* onSurface：主文字 */
+  --color-on-surface-variant: #43474e;   /* onSurfaceVariant：次一级文字、列表正文 */
+  --color-outline: #73777f;              /* outline：说明文字、图标描边 */
+  --color-outline-variant: #c3c7cf;      /* outlineVariant：分割线、卡片描边、输入框描边 */
+  --color-primary: #36618e;              /* primary：主按钮、复选框、选中、页签指示器、链接 */
+  --color-on-primary: #ffffff;           /* onPrimary */
+  --color-primary-container: #d1e4ff;    /* primaryContainer：选中行底、浅主色底 */
+  --color-on-primary-container: #194975; /* onPrimaryContainer：浅主色底上的文字（在 #d1e4ff 上 7.2:1） */
+  --color-secondary-container: #d7e3f7;  /* secondaryContainer：次级标签 / 角标底 */
+  --color-on-secondary-container: #3b4858;
+  --color-error: #ba1a1a;                /* error：删除类动作 */
+  --color-on-error: #ffffff;
+  --color-error-container: #ffdad6;      /* errorContainer：危险动作浅底（hover） */
+  --color-on-error-container: #93000a;
+  --color-inverse-surface: #2e3135;      /* inverseSurface：深色提示条（Snackbar） */
+  --color-inverse-on-surface: #eff0f6;
+
+  /* ── 语义别名（组件里用这些短名字；等于上面的 M3 角色）────────────────
+     --color-text / --color-muted / --color-line 这套是 BRIEF 组件篇沿用的
+     命名，保持一致，方便各屏作者直接写。 */
+  --color-bg: var(--color-surface);
+  --color-text: var(--color-on-surface);
+  --color-text-2: var(--color-on-surface-variant);
+  /* muted 比 M3 outline(#73777f) 深一档：面板底不是纯白而是 #f8f9ff，
+     直接拿 outline 做 12.5px 说明文字只有 4.32:1，达不到 4.5:1。
+     这里取 #666b73（#f8f9ff 上 5.1:1、白底 5.3:1），色相仍属同一套中性冷灰。 */
+  --color-muted: #666b73;
+  --color-line: var(--color-outline-variant);
+  --color-line-strong: #73777f;          /* 复选框 / 输入框描边、拖拽把手；白底 4.4:1 */
+  --color-primary-soft: var(--color-primary-container);
+  --color-on-primary-soft: var(--color-on-primary-container);
+  --color-primary-hover: #2f5580;        /* 主按钮 hover 的深一档；仍是同一主色相 */
+  --color-surface-1: var(--color-surface-lowest);
+  --color-surface-2: var(--color-surface-low);
+  --color-surface-3: var(--color-surface-container);
+  --color-surface-4: var(--color-surface-high);
+  --color-danger: var(--color-error);
+  --color-danger-soft: var(--color-error-container);
+  --color-danger-ink: var(--color-on-error-container);
+  --color-scrim: rgba(16, 24, 40, 0.45); /* 盖住背景页的遮罩（M3 scrim 加一点冷调） */
+  --color-home-indicator: rgba(25, 28, 32, 0.28);
+
+  /* ── 字体 ───────────────────────────────────────────────────────────── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+
+  /* ── 字号阶梯（BRIEF §3.2；数字统一 tabular-nums）───────────────────── */
+  --text-xs: 11px;     /* 角标、辅助说明 */
+  --text-sm: 12.5px;   /* 说明、组头小字 */
+  --text-md: 14px;     /* 列表次要行、按钮小字 */
+  --text-base: 15px;   /* 正文、列表主文字 */
+  --text-lg: 17px;     /* 对话框标题、面板标题 */
+  --text-xl: 20px;     /* 顶栏大标题 */
+  --text-2xl: 24px;    /* 极少用（大数字） */
+  --lh-tight: 1.25;    /* 标题行高 */
+  --lh-body: 1.6;      /* 中文正文行高 */
+
+  /* ── 间距（4 / 8 的倍数）────────────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* ── 圆角 ───────────────────────────────────────────────────────────── */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 12px;   /* 可被 tweaks.json 的「圆角」滑块改 */
+  --radius-lg: 16px;
+  --radius-xl: 24px;
+  --radius-sheet: 28px; /* 底部面板顶部 */
+  --radius-full: 999px;
+
+  /* ── 阴影：只给浮层（面板 / 对话框 / 菜单），卡片不加阴影 ───────────── */
+  --shadow-sm: 0 1px 2px rgba(16, 24, 40, 0.06);
+  --shadow-md: 0 8px 24px rgba(16, 24, 40, 0.1);
+  --shadow-lg: 0 24px 64px rgba(16, 24, 40, 0.22);
+
+  /* ── 动效（设计稿是静态的，只留过渡；prefers-reduced-motion 里关掉）──── */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 200ms;
+
+  /* ── 布局 ───────────────────────────────────────────────────────────── */
+  --status-bar: 54px;       /* 顶部状态栏 + 灵动岛预留 */
+  --home-indicator: 34px;   /* 底部横条区预留 */
+  --touch: 44px;            /* 可点区域下限 */
+  --gutter: 16px;           /* 左右边距，可被 tweaks.json 的「边距」滑块改 */
+  --density: 1;             /* 列表疏密倍数，可被 tweaks.json 的「密度」滑块改 */
+  --sheet-height: 68%;      /* 底部面板高度，可被 tweaks.json 的「面板高度」滑块改 */
+  --row-h: calc(44px * var(--density)); /* 收藏夹行高（含滑块联动） */
+
+  /* ── 抽象封面（BRIEF §4.2 指定的 8 色调色板，不画插画、不引外网图）────
+     底色只从这 8 个里挑： #2f4858 #5b7c99 #8c6a5d #a3705f #6b5b95 #3d6b5a #7a5c6e #4a5568 */
+  --cover-ink: rgba(255, 255, 255, 0.18); /* 封面几何装饰的白色叠层 */
+  --cover-a: linear-gradient(158deg, #5b7c99 0%, #2f4858 100%);
+  --cover-b: linear-gradient(160deg, #4a5568 0%, #2f4858 100%);
+  --cover-c: linear-gradient(155deg, #a3705f 0%, #8c6a5d 100%);
+  --cover-d: linear-gradient(150deg, #6b5b95 0%, #2f4858 100%);
+  --cover-e: linear-gradient(160deg, #3d6b5a 0%, #2f4858 100%);
+  --cover-f: linear-gradient(155deg, #7a5c6e 0%, #6b5b95 100%);
+  --cover-g: linear-gradient(152deg, #a3705f 0%, #7a5c6e 100%);
+  --cover-h: linear-gradient(158deg, #5b7c99 0%, #3d6b5a 100%);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur: 0ms;
+  }
+}

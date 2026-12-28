@@ -1,4 +1,34 @@
+import 'comic_sources_settings.dart';
+import 'favorite_query_display_setting.dart';
+import 'package:picakeep/foundation/query_collections.dart';
+import 'package:picakeep/foundation/jm_download_image_encoding.dart';
+import 'package:picakeep/foundation/jm_recombine_memory.dart';
+import 'package:picakeep/foundation/jm_recombine_schedule.dart';
+import 'package:picakeep/foundation/image_loader/jm_image_recombine.dart';
+import 'package:picakeep/foundation/image_pipeline/jm_recombine_schedule_policy.dart';
+import 'package:picakeep/foundation/comic_source_preferences.dart';
+// 40 号计划 §6.4：R18 内置源开关行与来源可见性谓词（`explore_settings.dart`
+// 是 part 文件，import 只能落在本库根）。
+import 'package:picakeep/components/consent_gate.dart';
+// 71 号：下载目录选择引导页复用「整页分步引导」通用壳（part 文件共用）。
+import 'package:picakeep/components/guide_page_scaffold.dart';
+import 'package:picakeep/foundation/comic_source_settings.dart';
+import 'package:picakeep/components/operation_feedback.dart';
+// 066：`PkProgressBar` 原由本库 import 供 part 文件共用；077 起 M1/M2/M4 的
+// 进行态统一到 `MigrationProgressView`（它在自己的文件里 import
+// `progress_bar.dart`），本库与 part 文件均无直接引用，故移除该 import。
+// 077：迁移任务面板 / 统一进度视图与对话框（part 文件共用）。
+import 'package:picakeep/components/migration_progress_dialog.dart';
+import 'package:picakeep/components/migration_progress_view.dart';
+import 'package:picakeep/components/migration_task_panel.dart';
+import 'package:picakeep/foundation/migration_task.dart';
+// 079 P1-4：迁移进度视图的"通知已关闭"提示（part 文件共用）。
+import 'package:picakeep/tools/migration_notification_controller.dart';
+import 'package:picakeep/foundation/ai/ai_tool_plugin_store.dart';
+import 'package:picakeep/pages/illust_folder_selector.dart';
 import 'dart:async';
+import 'package:picakeep/foundation/pixiv_library.dart';
+import 'package:picakeep/foundation/pixiv_library_locations.dart';
 import 'dart:convert';
 import 'dart:io';
 
@@ -10,21 +40,64 @@ import 'package:flutter/services.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:picakeep/base.dart';
+import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/tools/translations.dart';
 import 'package:picakeep/components/select.dart' hide AnimatedContainer;
+import 'package:picakeep/components/animated_segmented_control.dart';
 import 'package:picakeep/components/scrollable.dart';
+import 'package:picakeep/components/reader_large_image_policy_setting.dart';
+import 'package:picakeep/components/reader_background_setting.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/onboarding_settings.dart';
+import 'package:picakeep/pages/onboarding/onboarding_page.dart';
+import 'package:picakeep/foundation/app_update.dart';
+import 'package:picakeep/foundation/app_update_service.dart';
+import 'package:picakeep/foundation/changelog_service.dart';
+import 'package:picakeep/pages/settings/about_update_section.dart';
+import 'package:picakeep/pages/settings/changelog_page.dart';
+// 70 号：venera 导入指引页（8 步通用引导）。`app_settings.dart` 等设置子页是
+// part 文件、不能自带 import，入口所需的 `ImportGuidePage` 只能落在本库根。
+import 'package:picakeep/pages/settings/import_guide_page.dart';
 import 'package:picakeep/foundation/appearance_settings.dart';
+import 'package:picakeep/foundation/comic_tile_display_config.dart';
+import 'package:picakeep/foundation/cover_motion_settings.dart';
+import 'package:picakeep/foundation/cover_motion/cover_motion_entrance.dart';
+import 'package:picakeep/foundation/cover_motion/cover_motion_spec.dart';
 import 'package:picakeep/foundation/download.dart';
+import 'package:picakeep/foundation/download_directory_migration.dart';
+import 'package:picakeep/foundation/illust_card_info_config.dart';
+import 'package:picakeep/foundation/download_migration_controller.dart';
+// 080 P2-2：「允许系统相册索引下载内容」开关（part 文件共用）。
+import 'package:picakeep/foundation/download_media_visibility.dart';
+import 'package:picakeep/foundation/explore/explore_cache_policy.dart';
+import 'package:picakeep/foundation/user_data_transfer.dart';
+import 'package:picakeep/foundation/download_export/download_export_models.dart';
+import 'package:picakeep/foundation/download_export/download_export_preferences.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/history_open_mode.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
+// 57 计划 D：操作队列通知 4 个扩展槽（227..230）的索引常量与合法值域，
+// 供本库根与 part 子页 `operation_queue_notification_settings_page.dart` 共用。
+import 'package:picakeep/foundation/operation_queue_notification_settings.dart';
 import 'package:picakeep/foundation/remote_library_data_source.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/local_favorite_group_models.dart';
+import 'package:picakeep/foundation/local_favorite_group_service.dart';
+import 'package:picakeep/foundation/settings_commit_coordinator.dart';
+import 'package:picakeep/pages/favorites/favorite_group_bridge.dart';
 import 'package:picakeep/foundation/local_library.dart';
+import 'package:picakeep/foundation/cover_startup.dart';
+import 'package:picakeep/foundation/local_library_illust_view.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
 import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/log_file_service.dart';
+import 'package:picakeep/foundation/pixiv_download_naming.dart';
+import 'package:picakeep/foundation/pixiv_bookmark_feedback_settings.dart';
+import 'package:picakeep/foundation/pixiv_detail_feed_settings.dart';
+import 'package:picakeep/foundation/pixiv_download_migration.dart';
+import 'package:picakeep/foundation/pixiv_download_root.dart';
+import 'package:picakeep/foundation/reader_image_quality.dart';
 import 'package:picakeep/network/jm_network/jm_network.dart';
 import 'package:picakeep/foundation/ui_mode.dart';
 import 'package:picakeep/pages/app_capabilities_page.dart';
@@ -38,9 +111,12 @@ import 'package:picakeep/tools/block_screenshot.dart';
 import 'package:picakeep/tools/night_mode_channel.dart';
 import 'package:share_plus/share_plus.dart';
 import 'package:picakeep/foundation/ai/ai_prompt_tags.dart';
+import 'package:picakeep/foundation/ai/ai_js_sources.dart';
 import 'package:picakeep/foundation/ai/ai_settings.dart';
+import 'package:picakeep/components/option_chip.dart';
 import 'package:picakeep/foundation/ai/model_list_client.dart';
 import 'package:picakeep/pages/ai/ai_page.dart';
+import 'package:picakeep/pages/ai/ai_tool_plugins_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:url_launcher/url_launcher.dart';
 
@@ -49,11 +125,20 @@ part 'log_settings.dart';
 part 'internal_directory_browser.dart';
 part 'app_capabilities_settings.dart';
 part 'explore_settings.dart';
+part 'comic_card_display_settings.dart';
 part 'reading_settings.dart';
 part 'local_favorite_settings.dart';
 part 'download_settings.dart';
+part 'illust_card_info_settings.dart';
+part 'waterfall_tag_settings.dart';
+part 'cover_motion_settings_page.dart';
 part 'network_settings.dart';
 part 'ai_settings_page.dart';
+// 71 号：「下载目录选择引导」页。与设置页共用同一条 `_activateDownloadRoot`
+// 链路，做成 part 是为了直接复用库内的浏览/写入实现（不跨库循环 import）。
+part 'download_directory_guide_page.dart';
+// 57 计划 D2：「设置 → 外观 → 操作队列通知」子页。
+part 'operation_queue_notification_settings_page.dart';
 
 void refreshLocalDataCaches() {
   // Managers are reinitialized in place so mounted widgets never observe
@@ -93,6 +178,11 @@ Widget _buildSettingColorDot(Color color) {
   );
 }
 
+/// 颜色圆点预览。`black` 在深色模式下显示为白点（与卡片上的实际取值一致）。
+Widget cardDisplayIdColorDot(BuildContext context, String colorKey) {
+  return _buildSettingColorDot(resolveComicTileIdColor(context, colorKey));
+}
+
 Color _themeColorForValue(String value) {
   return switch (value) {
     '1' => Colors.red,
@@ -120,12 +210,19 @@ class SettingsPage extends StatefulWidget {
     this.initialPage = -1,
     this.packageInfoLoader,
     this.aboutUrlLauncher,
+    this.updateLoader,
+    this.changelogLoader,
     super.key,
   });
 
   final int initialPage;
   final PackageInfoLoader? packageInfoLoader;
   final AboutUrlLauncher? aboutUrlLauncher;
+  final AppUpdateLoader? updateLoader;
+
+  /// 「更新日志」页的数据 loader（测试注入）；为空时由页面自行读取
+  /// 内置 asset（[ChangelogService]，**离线，不联网**）。
+  final ChangelogLoader? changelogLoader;
 
   @override
   State<SettingsPage> createState() => _SettingsPageState();
@@ -148,6 +245,7 @@ class _SettingsPageState extends State<SettingsPage> {
     "APP",
     "网络",
     "AI",
+    "漫画源",
     "下载",
     "APP能力",
     "关于"
@@ -161,6 +259,7 @@ class _SettingsPageState extends State<SettingsPage> {
     Icons.apps,
     Icons.wifi,
     Icons.smart_toy_outlined,
+    Icons.source_outlined,
     Icons.download_outlined,
     Icons.cloud_sync_outlined,
     Icons.info
@@ -176,9 +275,9 @@ class _SettingsPageState extends State<SettingsPage> {
   late final Future<PackageInfo> _packageInfoFuture;
 
   static final Uri _projectUrl =
-      Uri.parse('https://github.com/tanadiejiang/PicaKeep');
+      Uri.parse('https://github.com/cliallo-shiki/PicaKeep');
   static final Uri _issuesUrl =
-      Uri.parse('https://github.com/tanadiejiang/PicaKeep/issues');
+      Uri.parse('https://github.com/cliallo-shiki/PicaKeep/issues');
 
   void _openPage(int id) {
     if (enableTwoViews) {
@@ -485,9 +584,10 @@ class _SettingsPageState extends State<SettingsPage> {
         4 => buildAppSettings(width, context),
         5 => buildNetworkSettings(width, context),
         6 => AiSettingsPage(width: width),
-        7 => _buildDownloadSettings(width),
-        8 => buildAppCapabilitiesSettings(width, context),
-        9 => buildAbout(width),
+        7 => const ComicSourcesSettings(),
+        8 => _buildDownloadSettings(width),
+        9 => buildAppCapabilitiesSettings(width, context),
+        10 => buildAbout(width),
         _ => throw UnimplementedError()
       };
     }
@@ -654,6 +754,14 @@ class _SettingsPageState extends State<SettingsPage> {
                 },
               ),
             ),
+          // 57 计划 D1：操作队列通知的 4 个可配置项收进独立子页。它只影响
+          // 悬浮胶囊（53 号）的显示，属于显示类设置，所以入口放在「外观」页
+          // 末尾；不能和深色/高刷新率混在同一组（那两个是整页外观）。
+          SettingsTitle('通知'.tl),
+          NewPageSetting(
+            title: '操作队列通知'.tl,
+            page: const OperationQueueNotificationSettingsPage(),
+          ),
           Padding(
             padding:
                 EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
@@ -708,6 +816,31 @@ class _SettingsPageState extends State<SettingsPage> {
     );
   }
 
+  /// 「重新进入引导」：清完成标记 → 落盘成功 → 整栈重置进引导页。
+  ///
+  /// * **为什么用 `commitOnboardingSettings` 而不是先改 live 再 `updateSettings`**：
+  ///   前者在协调器队列内与磁盘权威合并、只写本次槽，成功才发布 live；失败时
+  ///   磁盘与 live 都不会留下「标记已被清掉」的脏状态（用户下次启动仍在主页）。
+  /// * **为什么落盘失败要留在关于页**：清标记没成功却仍然进引导，用户走完一次
+  ///   后标记仍是旧值，重看等于无效——必须先确认落盘再导航。
+  /// * **为什么 `App.offAll` 而不是 push**：引导完成后要回主页，不能回到
+  ///   「设置 → 关于」的旧栈；`offAll` 清栈后由引导页的完成动作决定落点。
+  Future<void> _restartOnboarding() async {
+    try {
+      await commitOnboardingSettings(<int, String>{
+        kOnboardingCompletedSettingIndex: '0',
+      });
+    } catch (error) {
+      if (!mounted) return;
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(content: Text('无法重新进入引导：$error')),
+      );
+      return;
+    }
+    if (!mounted) return;
+    App.offAll(() => const OnboardingPage());
+  }
+
   Widget buildAbout(double width) => buildTwoColumnLayout(
         width,
         [
@@ -742,6 +875,29 @@ class _SettingsPageState extends State<SettingsPage> {
               ),
             ),
           ),
+          AboutUpdateSection(
+            packageInfo: _packageInfoFuture,
+            loadLatest: widget.updateLoader ?? loadLatestAppUpdate,
+            urlLauncher: widget.aboutUrlLauncher,
+          ),
+          // 更新日志：单独一页按版本分节展示各 GitHub Release 的正文。
+          // 与「检查更新」并列放在更新区块之后、项目地址之前（调研 §2 定位）。
+          // 页面自身只在打开时请求一次并带缓存降级，这里不做任何预取。
+          ListTile(
+            minTileHeight: 48,
+            key: const ValueKey('about-changelog'),
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: const Icon(Icons.history),
+            title: Text('更新日志'.tl),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: () {
+              Navigator.of(context).push(
+                MaterialPageRoute(
+                  builder: (_) => ChangelogPage(loader: widget.changelogLoader),
+                ),
+              );
+            },
+          ),
           ListTile(
             contentPadding: const EdgeInsets.symmetric(horizontal: 24),
             leading: const Icon(Icons.link),
@@ -755,6 +911,16 @@ class _SettingsPageState extends State<SettingsPage> {
             title: Text('问题反馈 (GitHub)'.tl),
             trailing: const Icon(Icons.open_in_new),
             onTap: () => _openAboutUrl(_issuesUrl, '无法打开问题反馈页面'),
+          ),
+          // 「重新进入引导」（调研 01 §4.2 / 决策 A4）：入口只放关于页。
+          // 动作 = 清标记 → 落盘成功 → 整栈重置进引导页；不在当前页内直接
+          // 切换，避免导航栈混乱（清标记失败时留在关于页并提示）。
+          ListTile(
+            contentPadding: const EdgeInsets.symmetric(horizontal: 24),
+            leading: const Icon(Icons.restart_alt),
+            title: Text('重新查看引导'.tl),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _restartOnboarding,
           ),
           Padding(
             padding:
@@ -780,12 +946,14 @@ class SwitchSetting extends StatefulWidget {
     required this.title,
     this.subTitle,
     required this.settingsIndex,
+    this.onChanged,
   });
 
   final Widget? leading;
   final String title;
   final String? subTitle;
   final int settingsIndex;
+  final ValueChanged<bool>? onChanged;
 
   @override
   State<SwitchSetting> createState() => _SwitchSettingState();
@@ -806,6 +974,7 @@ class _SwitchSettingState extends State<SwitchSetting> {
             appdata.settings[widget.settingsIndex] = value ? '1' : '0';
           });
           appdata.updateSettings();
+          widget.onChanged?.call(value);
         },
       ),
     );
@@ -817,6 +986,7 @@ class SelectSetting extends StatefulWidget {
     super.key,
     this.leading,
     required this.title,
+    this.subTitle,
     required this.settingsIndex,
     required this.values,
     required this.titles,
@@ -830,6 +1000,13 @@ class SelectSetting extends StatefulWidget {
 
   final Widget? leading;
   final String title;
+
+  /// 可选的说明行（与 [SwitchSetting.subTitle] 同款）。
+  ///
+  /// 用在"选项含义无法自解释"的设置上，例如探索页缓存策略要说明三档各自的
+  /// 行为边界与当前实现范围。不传时布局与改动前逐字节一致。
+  final String? subTitle;
+
   final int settingsIndex;
   final List<String> values;
   final List<String> titles;
@@ -850,6 +1027,7 @@ class _SelectSettingState extends State<SelectSetting> {
     return buildResponsiveSettingTile(
       leading: widget.leading,
       title: Text(widget.title),
+      subtitle: widget.subTitle != null ? Text(widget.subTitle!) : null,
       trailingWidth: widget.controlWidth,
       trailing: Select(
         width: widget.controlWidth,

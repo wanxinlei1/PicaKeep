@@ -1,0 +1,176 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>分组管理菜单 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 本屏局部布局（颜色 / 字号 / 圆角全部走 tokens.css 变量，这里只写尺寸与位置）。
+
+     锚定菜单：贴在分组 chip 行右端 tune 图标的正下方、右对齐。
+     位置换算（390 × 844，默认 --gutter 16 / --density 1，与 folder-menu.html 的
+     收藏页背景同一套结构）：
+       .backdrop 上内边距 54 + 顶栏 64 + 分区标题 36 + 网络源 132 + 操作行 80 +
+       chip 行 60 → chip / tune 图标带在 370–414
+       → 菜单 top 418（图标底 414 + 4 的间距），right 16 与图标的右边缘对齐。
+     菜单高约 306，底边约 724，离 home indicator（806）还有富余，不会被压住。
+     短屏（375 × 667）时 top 不动，靠 max-height 让菜单自己滚，不顶出屏幕。
+     tune 图标的按下态用基座 .icon-btn.is-active。 */
+  .menu--groups {
+    top: 418px;
+    right: var(--gutter);
+    max-height: calc(100vh - 418px - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：收藏页，当前分组「禁漫」（组页签条右端的 tune 图标处于按下态）。
+       与 folder-menu.html / new-folder.html / multi-select.html 是同一版收藏页背景：
+       顶栏（收藏 + 「4 个分组 · 9 个收藏夹」+ 搜索）→ 网络收藏区（6 源）→
+       操作按钮行（5 个，第 5 个是「档位」）→ 分组 chip 行（无计数，当前「禁漫」）。
+       夹网格被菜单整块盖住，不画（见下方说明）。被遮罩压暗，只作场景说明；
+       里面的行、胶囊一律用 span / div，不造假链接。 -->
+  <div class="backdrop backdrop--favorites">
+    <header class="topbar">
+      <div class="topbar__heading">
+        <h1 class="topbar__title">收藏</h1>
+        <p class="topbar__sub">4 个分组 · 9 个收藏夹</p>
+      </div>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+      </span>
+    </header>
+
+    <!-- 网络收藏区：6 个平台源，双列 -->
+    <section class="section">
+      <div class="section__head">
+        <h2 class="section__title">网络</h2>
+        <span class="section__count">6 个平台</span>
+      </div>
+      <div class="net-list">
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Picacg</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">E-Hentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">禁漫</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Nhentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Pixiv</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Komiic</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+      </div>
+    </section>
+
+    <!-- 操作按钮行：新建 / 搜索 / 排序 / 更新信息 / 档位 -->
+    <div class="actions">
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-folder-new"></use></svg>
+        新建
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+        搜索
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-sort"></use></svg>
+        排序
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-refresh"></use></svg>
+        更新信息
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-grid"></use></svg>
+        档位
+      </span>
+    </div>
+
+    <!-- 分组 chip 行（当前：禁漫，右端 tune 处于按下态） -->
+    <div class="chipbar">
+      <div class="chipbar__scroll">
+        <span class="chip"><svg class="chip__star" width="16" height="16"><use href="icons.svg#i-star"></use></svg>默认</span>
+        <span class="chip is-active">禁漫</span>
+        <span class="chip">自建</span>
+        <span class="chip">E-Hentai</span>
+      </div>
+      <span class="icon-btn is-active" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-tune"></use></svg>
+      </span>
+    </div>
+
+    <!-- 夹网格：分组管理菜单从 chip 行下方（418）整块盖住夹网格（450 起），画出来
+         只会和菜单里的文字在包围盒上重叠（体检会误报「文字叠在一起」）。背景页只作
+         氛围，所以这一块不画——完整的收藏页背景（含夹网格）见 folder-menu.html。 -->
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：分组管理菜单（锚定在组页签条右端 tune 图标下方，右对齐）。
+       当前分组是「禁漫」不是默认分组，所以「删除分组」在这里是可见的；
+       默认分组由菜单底部那行小字说明它是受保护、不可删除的。 -->
+  <div class="menu menu--groups" role="menu" aria-label="分组管理">
+    <div class="menu__head"><strong>分组管理</strong> · 4 个分组</div>
+
+    <a class="menu__item" href="new-folder.html" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-plus"></use></svg>新建分组
+    </a>
+    <button class="menu__item" type="button" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-edit"></use></svg>重命名分组
+    </button>
+    <a class="menu__item" href="panel-local.html" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-sort"></use></svg>分组排序
+    </a>
+    <button class="menu__item" type="button" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-list"></use></svg>收藏夹排序
+    </button>
+
+    <hr class="menu__sep">
+
+    <button class="menu__item menu__item--danger" type="button" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-trash"></use></svg>删除分组
+    </button>
+
+    <p class="menu__note">默认分组不可删除</p>
+  </div>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

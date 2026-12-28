@@ -11,7 +11,7 @@ class DynamicThemeChannel {
   static final DynamicThemeChannel instance = DynamicThemeChannel._();
 
   static const MethodChannel _channel =
-      MethodChannel('lingxue.picakeep/dynamic_theme');
+      MethodChannel('shiki.picakeep/dynamic_theme');
 
   final StreamController<void> _changesController =
       StreamController<void>.broadcast();

@@ -1,11 +1,15 @@
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/ai/ai_conversation.dart';
 import 'package:picakeep/foundation/ai/ai_conversation_store.dart';
 import 'package:picakeep/foundation/ai/ai_prompt_tags.dart';
 import 'package:picakeep/foundation/ai/llm_client.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/comic_source_settings.dart';
+
+import 'support/cover_lifecycle_fixture.dart';
 
 /// 34号计划：会话侧栏重命名功能——标记为自定义标题后，继续发消息触发
 /// `_save()`，标题不会被 `_deriveTitle()` 自动派生逻辑覆盖回"取首条消息
@@ -14,12 +18,22 @@ void main() {
   late Directory tempDir;
 
   setUpAll(() {
+    configureCoverLifecycleSqlite();
     tempDir = Directory.systemTemp.createTempSync('ai_conversation_test');
     App.dataPath = tempDir.path;
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     tempDir.deleteSync(recursive: true);
+  });
+
+  setUp(() {
+    // 40 计划：本文件的来源标签/下载确认用例大量使用 jm/picacg/nhentai 等
+    // 内置 R18 源；默认关闭会把它们按“未识别”过滤。统一开启四源可见，
+    // 默认关闭的反向行为由下方 `R18 内置源默认关闭` 用例单独覆盖。
+    appdata.settings[comicSourceSettingsIndex] =
+        ComicSourceSettings(r18SourcesVisible: true).encode();
   });
 
   test('restoreForTesting 从 titleIsCustom:true 的数据恢复出 _titleIsCustom=true', () {
@@ -209,6 +223,34 @@ void main() {
 
     final userMessage = ctrl.displayMessages.first;
     expect(userMessage.promptTagNames, containsAll(['搜jm', '搜pica']));
+  });
+
+  test('R18 内置源默认关闭时隐藏来源不进入气泡标签，生效范围回退 null', () async {
+    // 反向断言：allowedSearchSources 里的 jm/picacg 都被隐藏后按“未识别”处理，
+    // effectiveAllowedSearchSources 回退 null（= 全部可见来源）而不是空集死状态。
+    appdata.settings[comicSourceSettingsIndex] =
+        ComicSourceSettings().encode();
+    final ctrl = AiConversationController.restoreForTesting({
+      'id': 'id-scope-source-tags-r18-off',
+      'title': '新会话',
+      'createdAt': '2026-07-10T00:00:00.000Z',
+      'displayMessages': <dynamic>[],
+      'history': <dynamic>[],
+      'version': 2,
+    });
+
+    await ctrl.send(
+      '帮我搜一下',
+      availablePromptTags: const [],
+      persistSelections: false,
+      allowedSearchSources: const {'jm', 'picacg'},
+    );
+
+    final userMessage = ctrl.displayMessages.first;
+    expect(userMessage.promptTagNames, isNot(contains('搜jm')));
+    expect(userMessage.promptTagNames, isNot(contains('搜pica')));
+    expect(ctrl.effectiveAllowedSearchSources, isNull);
+    expect(ctrl.effectiveOnlineOnly, isFalse);
   });
 
   test('47号：localOnly:true 且不在正文打字时，promptTagNames 包含 aiLocalOnlyScopeTagName',
@@ -597,7 +639,7 @@ void main() {
       expect(assistantHistory.single.content, '正常内容');
     });
 
-    test('content 为空但存在待展示的工具结果（清单卡）时：不追加轻量提示气泡，只展示清单卡', () async {
+    test('content 为空但本轮清单已即时展示：不追加轻量提示气泡', () async {
       final ctrl = AiConversationController.restoreForTesting({
         'id': 'id-empty-content-with-pending-items',
         'title': '新会话',
@@ -607,8 +649,7 @@ void main() {
         'version': 2,
       });
 
-      // 先模拟一次 display_result_list 工具调用，返回非空清单项，产生待展示
-      // 清单卡（_pendingDisplayItems 非空）。
+      // 清单立即出卡，缓冲区已消费；手动注入收尾时不能继续请求真实模型。
       await ctrl.simulateToolCallRoundForTesting([
         const LlmToolCall(
           id: 'call-display-list',
@@ -619,15 +660,19 @@ void main() {
             ],
           },
         ),
-      ]);
+      ], continueWithLlm: false);
+
+      expect(
+          ctrl.displayMessages
+              .where((m) => m.type == AiChatMessageType.resultList),
+          hasLength(1));
 
       ctrl.simulateFinalTextResponseForTesting('');
 
       final assistantMessages = ctrl.displayMessages
           .where((m) => m.type == AiChatMessageType.assistant)
           .toList();
-      // 存在非空待展示清单项时，不应追加轻量提示气泡（避免与清单卡同时出现
-      // 造成冗余提示）。
+      // 本轮已经展示清单，不应再提示本轮没有内容。
       expect(assistantMessages, isEmpty);
 
       final resultListMessages = ctrl.displayMessages
@@ -703,6 +748,10 @@ void main() {
         ctrl.historyForTesting().where((message) => message.role == 'tool'),
         hasLength(2),
       );
+      expect(
+          ctrl.displayMessages
+              .where((message) => message.text == '（AI本轮未返回有效内容）'),
+          isEmpty);
     });
   });
 }

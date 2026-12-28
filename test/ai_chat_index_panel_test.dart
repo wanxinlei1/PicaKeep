@@ -11,6 +11,8 @@ import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/pages/ai/ai_chat_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 /// 15号计划 Feature 2 / 16号计划：AI 聊天页消息索引面板的 widget 测试。
 ///
 /// 覆盖点：
@@ -40,6 +42,7 @@ void main() {
   });
 
   setUpAll(() async {
+    configureCoverLifecycleSqlite();
     tempDir = Directory.systemTemp.createTempSync('ai_chat_index_panel_test');
     App.dataPath = tempDir.path;
     SharedPreferences.setMockInitialValues({});
@@ -96,7 +99,8 @@ void main() {
     await _seedLongConversation(_autoDisposeCaseId, _autoDisposeCaseTitle);
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     try {
       tempDir.deleteSync(recursive: true);
     } catch (_) {}

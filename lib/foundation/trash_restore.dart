@@ -29,6 +29,11 @@ extension TrashManagerRestore on TrashManager {
     if (!record.isLocal) {
       throw StateError('remote trash restore is not ready');
     }
+    _ensurePixivMergeAllowsTrashPaths('从回收站恢复条目', [
+      record.originalPath,
+      record.trashedPath,
+      record.sourceDbPath,
+    ]);
 
     final trashedDir = Directory(record.trashedPath);
     final trashedExists = await _resolveLocalPathState(trashedDir);
@@ -47,8 +52,9 @@ extension TrashManagerRestore on TrashManager {
     if (originalState == _LocalPathState.exists) {
       throw StateError('original path already exists');
     }
-    final mustUsePrivileged = _shouldForcePrivilegedIo(record.trashedPath) ||
-        _shouldForcePrivilegedIo(record.originalPath);
+    final mustUsePrivileged =
+        await _shouldForcePrivilegedIo(record.trashedPath) ||
+            await _shouldForcePrivilegedIo(record.originalPath);
     if (!mustUsePrivileged && trashedDir.existsSync()) {
       originalDir.parent.createSync(recursive: true);
       await _moveDirectory(trashedDir, originalDir);
@@ -95,6 +101,7 @@ extension TrashManagerRestore on TrashManager {
 
     _items.removeWhere((item) => item.id == recordId);
     await _save();
+    await _rebindRestoredCoverOwner(record);
     if (_isServerMode) {
       LocalServerRuntime.instance.markResourceStateDirty();
     }
@@ -106,6 +113,11 @@ extension TrashManagerRestore on TrashManager {
     if (!record.isLocal) {
       throw StateError('remote trash restore is not ready');
     }
+    _ensurePixivMergeAllowsTrashPaths('从回收站恢复条目', [
+      record.originalPath,
+      record.trashedPath,
+      record.sourceDbPath,
+    ]);
 
     if (record.trashedPath.isNotEmpty) {
       final trashedDir = Directory(record.trashedPath);
@@ -125,8 +137,9 @@ extension TrashManagerRestore on TrashManager {
       if (originalState == _LocalPathState.exists) {
         throw StateError('original path already exists');
       }
-      final mustUsePrivileged = _shouldForcePrivilegedIo(record.trashedPath) ||
-          _shouldForcePrivilegedIo(record.originalPath);
+      final mustUsePrivileged =
+          await _shouldForcePrivilegedIo(record.trashedPath) ||
+              await _shouldForcePrivilegedIo(record.originalPath);
       if (!mustUsePrivileged && trashedDir.existsSync()) {
         originalDir.parent.createSync(recursive: true);
         await _moveDirectory(trashedDir, originalDir);
@@ -148,11 +161,27 @@ extension TrashManagerRestore on TrashManager {
     }
 
     await LocalTrashStore.instance.delete(record.id);
+    await _rebindRestoredCoverOwner(record);
     if (_isServerMode) {
       LocalServerRuntime.instance.markResourceStateDirty();
     }
     await _evictRestoredLocalImageCachesForRecord(record);
     App.notifyLocalDataChanged();
+  }
+
+  Future<void> _rebindRestoredCoverOwner(TrashItemRecord record) async {
+    if (record.trashedPath.isNotEmpty) {
+      relocateLocalCoverIdentities(record.trashedPath, record.originalPath);
+    }
+    await LocalLibraryManager().synchronizeCoverOwners();
+    final item = parseDownloadedItemRecordJson(record.sourceDbId.isEmpty
+        ? record.itemId : record.sourceDbId, record.snapshotJson,
+        directory: record.sourceDirectory);
+    final identity = (item == null ? null : downloadedCoverIdentity(item)) ??
+        localCoverIdentityForAlias(record.itemId);
+    if (identity != null && record.trashedPath.isNotEmpty) {
+      await removeLocalCoverSource(identity, record.trashedPath);
+    }
   }
 
   Future<void> _restoreSourceDbRecord(TrashItemRecord record) async {
@@ -166,6 +195,7 @@ extension TrashManagerRestore on TrashManager {
     if (sourceDbPath.isEmpty || sourceDbId.isEmpty || directory.isEmpty) {
       return;
     }
+    _ensurePixivMergeAllowsTrashPaths('恢复来源下载记录', [sourceDbPath]);
     final repairedSnapshotJson = await _repairRestoredSnapshotJson(
       record,
       directory: directory,

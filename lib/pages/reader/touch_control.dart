@@ -55,16 +55,34 @@ class ScrollManager {
       logic.update(["FAB"]);
     } else if (logic.fABValue >= 58) {
       logic.fABValue = 0;
-      logic.jumpToNextChapter();
+      logic.requestContinuousChapterChange(1, trigger: 'release');
     }
+  }
+
+  void tapCancel() {
+    final previousNoScroll = logic.noScroll;
+    logic.noScroll = fingers >= 2;
+    tapLocation = null;
+    moveOffset = null;
+    startTime = null;
+    logic.fABValue = 0;
+    if (previousNoScroll != logic.noScroll) logic.update();
+    logic.update(["FAB"]);
   }
 
   /// handle pointer move event
   void addOffset(Offset value) {
+    if (!logic.scrollController.hasClients ||
+        logic.isLoading ||
+        logic.urls.isEmpty) {
+      logic.fABValue = 0;
+      return;
+    }
     if (logic.scrollController.offset ==
             logic.scrollController.position.maxScrollExtent &&
         logic.photoViewController.scale == 1 &&
-        logic.showFloatingButtonValue == 1) {
+        logic.showFloatingButtonValue == 1 &&
+        logic.canPullContinuousChapter) {
       logic.fABValue -= value.dy / 3;
       logic.update(["FAB"]);
       return;
@@ -99,6 +117,11 @@ class _TapDownPointer {
 }
 
 class TapController {
+  static final _activePointers = <int>{};
+  static bool _multiPointerInteraction = false;
+  static int _gestureGeneration = 0;
+  static Timer? _longPressTimer;
+
   static Offset? _tapOffset;
 
   static DateTime lastScrollTime = DateTime(2023);
@@ -113,8 +136,38 @@ class TapController {
 
   static int fingers = 0;
 
+  /// Pending tap/long-press callbacks belong to one reader session only.
+  static void reset() {
+    StateController.findOrNull<ComicReadingPageLogic>()
+        ?.resetContinuousChapterGesture();
+    _gestureGeneration++;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _activePointers.clear();
+    _multiPointerInteraction = false;
+    fingers = 0;
+    _tapOffset = null;
+    _tapDownPointer = null;
+    _doubleClickRecognizer = null;
+    onTapUpReplacement = null;
+    ignoreNextTap = false;
+    longTimePressScale = false;
+  }
+
   static void onTapCancel(PointerCancelEvent event) {
-    fingers--;
+    _activePointers.remove(event.pointer);
+    fingers = _activePointers.length;
+    _gestureGeneration++;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    _tapOffset = null;
+    _tapDownPointer = null;
+    _doubleClickRecognizer = null;
+    onTapUpReplacement = null;
+    if (_activePointers.isEmpty) _multiPointerInteraction = false;
+    final logic = StateController.findOrNull<ComicReadingPageLogic>();
+    logic?.endContinuousChapterGesture(event.pointer, cancelled: true);
+    if (logic?.isContinuousPageMode == true) logic?.scrollManager?.tapCancel();
   }
 
   static void onTapDown(PointerDownEvent event, BuildContext context) {
@@ -122,26 +175,50 @@ class TapController {
       handleSecondaryTapUp(event, context);
       return;
     }
-    fingers++;
+    if (_activePointers.isEmpty) _multiPointerInteraction = false;
+    _activePointers.add(event.pointer);
+    StateController.find<ComicReadingPageLogic>()
+        .beginContinuousChapterGesture(event);
+    fingers = _activePointers.length;
+    final isMultiPointer = fingers > 1;
+    if (isMultiPointer) {
+      // PhotoView owns pinch gestures. A remaining stationary finger must not
+      // later turn the pinch into a tap, double tap, or long-press zoom.
+      _multiPointerInteraction = true;
+      _gestureGeneration++;
+      _longPressTimer?.cancel();
+      _longPressTimer = null;
+      _tapOffset = null;
+      _tapDownPointer = null;
+      _doubleClickRecognizer = null;
+      onTapUpReplacement = null;
+    }
     if (ignoreNextTap) {
       ignoreNextTap = false;
       return;
     }
     var logic = StateController.find<ComicReadingPageLogic>();
 
-    if (appdata.settings[55] == "1") {
+    if (!isMultiPointer && appdata.settings[55] == "1") {
       _tapDownPointer = _TapDownPointer(event.pointer);
-      Future.delayed(const Duration(milliseconds: 300), () {
-        if (event.pointer == _tapDownPointer?.id) {
+      final generation = _gestureGeneration;
+      _longPressTimer?.cancel();
+      _longPressTimer = Timer(const Duration(milliseconds: 300), () {
+        if (generation == _gestureGeneration &&
+            !_multiPointerInteraction &&
+            _activePointers.length == 1 &&
+            event.pointer == _tapDownPointer?.id) {
           onTapUpReplacement = _handleLongPressEnd;
           _handleLongPressStart(event.position);
         }
       });
     }
 
-    if (appdata.settings[9] == "4") {
+    if (logic.isContinuousPageMode) {
       logic.scrollManager!.tapDown(event);
     }
+
+    if (_multiPointerInteraction) return;
 
     if (logic.tools &&
         (event.position.dy <
@@ -161,11 +238,11 @@ class TapController {
       logic.update();
       if (logic.tools) {
         _showReaderSystemUi(
-          useDarkBackground: appdata.appSettings.useDarkBackground,
+          background: _readerBackgroundThemeOf(App.globalContext!),
         );
       } else {
         _hideReaderSystemUi(
-          useDarkBackground: appdata.appSettings.useDarkBackground,
+          background: _readerBackgroundThemeOf(App.globalContext!),
         );
       }
       return;
@@ -179,7 +256,7 @@ class TapController {
     }
   }
 
-  static void Function(PointerUpEvent detail)? _doubleClickRecognizer;
+  static bool Function(PointerUpEvent detail)? _doubleClickRecognizer;
 
   static void handleSecondaryTapUp(
       PointerDownEvent detail, BuildContext context) {
@@ -211,10 +288,17 @@ class TapController {
   }
 
   static void onTapUp(PointerUpEvent detail, BuildContext context) async {
-    fingers--;
-    if (onTapUpReplacement != null) {
+    if (!_activePointers.remove(detail.pointer)) return;
+    _longPressTimer?.cancel();
+    _longPressTimer = null;
+    fingers = _activePointers.length;
+    final wasMultiPointer = _multiPointerInteraction;
+    if (_activePointers.isEmpty) _multiPointerInteraction = false;
+    if (!wasMultiPointer && onTapUpReplacement != null) {
       onTapUpReplacement!(detail);
       onTapUpReplacement = null;
+      StateController.findOrNull<ComicReadingPageLogic>()
+          ?.endContinuousChapterGesture(detail.pointer);
       return;
     }
 
@@ -222,16 +306,26 @@ class TapController {
 
     _tapDownPointer = null;
 
-    if (appdata.settings[9] == "4") {
-      logic.scrollManager!.tapUp(detail);
+    if (logic.isContinuousPageMode) {
+      if (wasMultiPointer) {
+        logic.scrollManager!.tapCancel();
+      } else {
+        logic.scrollManager!.tapUp(detail);
+      }
+    }
+    logic.endContinuousChapterGesture(detail.pointer);
+
+    if (wasMultiPointer) {
+      _tapOffset = null;
+      return;
     }
 
     if (_tapOffset != null) {
       var distance = (detail.position - _tapOffset!).distanceSquared;
+      _tapOffset = null;
       if (distance > _kMaxTapOffset || distance < -_kMaxTapOffset) {
         return;
       }
-      _tapOffset = null;
     } else {
       return;
     }
@@ -241,21 +335,33 @@ class TapController {
     if (appdata.settings[49] == "1") {
       if (_doubleClickRecognizer == null) {
         bool flag = false;
-        _doubleClickRecognizer = (another) {
-          var d = detail.delta - another.delta;
-          if (d.dx.abs() < 30 && d.dy.abs() < 30) {
+        final generation = _gestureGeneration;
+        bool recognize(PointerUpEvent another) {
+          final delta = detail.position - another.position;
+          if (delta.distanceSquared <= 30 * 30) {
             flag = true;
+            return true;
           }
-        };
+          return false;
+        }
+
+        _doubleClickRecognizer = recognize;
         await Future.delayed(const Duration(milliseconds: 200));
-        _doubleClickRecognizer = null;
+        if (identical(_doubleClickRecognizer, recognize)) {
+          _doubleClickRecognizer = null;
+        }
+        if (generation != _gestureGeneration ||
+            !context.mounted ||
+            StateController.findOrNull<ComicReadingPageLogic>() != logic) {
+          return;
+        }
         if (flag) {
           _handleDoubleClick(detail.position);
           return;
         }
       } else {
-        _doubleClickRecognizer!.call(detail);
-        return;
+        if (_doubleClickRecognizer!.call(detail)) return;
+        _doubleClickRecognizer = null;
       }
     }
 
@@ -264,13 +370,16 @@ class TapController {
 
   static void onPointerMove(PointerMoveEvent event) {
     final logic = StateController.find<ComicReadingPageLogic>();
+    logic.trackContinuousChapterPointer(event);
     if (event.pointer == _tapDownPointer?.id) {
       _tapDownPointer!.offset += event.delta;
       if (_tapDownPointer!.getDistance() > 1) {
         _tapDownPointer = null;
+        _longPressTimer?.cancel();
+        _longPressTimer = null;
       }
     }
-    if (appdata.settings[9] == "4" && logic.scrollManager!.fingers != 2) {
+    if (logic.isContinuousPageMode && logic.scrollManager!.fingers < 2) {
       logic.scrollManager!.addOffset(event.delta);
     }
   }
@@ -288,9 +397,9 @@ class TapController {
         next ? logic.jumpToNextPage() : logic.jumpToLastPage();
       }
 
-      switch (appdata.settings[9]) {
-        case "1":
-        case "5":
+      switch (logic.readingMethod) {
+        case ReadingMethod.leftToRight:
+        case ReadingMethod.twoPage:
           detail.position.dx > screenSize.width * (1 - range)
               ? updatePageWithSetting(true)
               : flag = true;
@@ -298,8 +407,8 @@ class TapController {
               ? updatePageWithSetting(false)
               : flag2 = true;
           break;
-        case "2":
-        case "6":
+        case ReadingMethod.rightToLeft:
+        case ReadingMethod.twoPageReversed:
           detail.position.dx > screenSize.width * (1 - range)
               ? updatePageWithSetting(false)
               : flag = true;
@@ -307,7 +416,7 @@ class TapController {
               ? updatePageWithSetting(true)
               : flag2 = true;
           break;
-        case "3":
+        case ReadingMethod.topToBottom:
           detail.position.dy > screenSize.height * (1 - range)
               ? updatePageWithSetting(true)
               : flag = true;
@@ -315,7 +424,7 @@ class TapController {
               ? updatePageWithSetting(false)
               : flag2 = true;
           break;
-        case "4":
+        case ReadingMethod.topToBottomContinuously:
           detail.position.dy > screenSize.height * (1 - range)
               ? logic.jumpToNextPage()
               : flag = true;
@@ -332,14 +441,16 @@ class TapController {
       logic.update(["ToolBar"]);
       if (logic.tools) {
         _showReaderSystemUi(
-          useDarkBackground: appdata.appSettings.useDarkBackground,
+          background: _readerBackgroundThemeOf(App.globalContext!),
         );
         StateController.findOrNull<WindowFrameController>()?.resetTheme();
       } else {
         _hideReaderSystemUi(
-          useDarkBackground: appdata.appSettings.useDarkBackground,
+          background: _readerBackgroundThemeOf(App.globalContext!),
         );
-        if (appdata.settings[81] == "1") {
+        // 裸 settings[81] 判断编译器发现不了（045 迁移的坑），这里必须与
+        // 阅读器背景主题一致，不能只看 == "1"。
+        if (_readerBackgroundThemeOf(App.globalContext!).isDark) {
           StateController.findOrNull<WindowFrameController>()?.setDarkTheme();
         }
       }

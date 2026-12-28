@@ -1,6 +1,10 @@
+import 'package:flutter/foundation.dart' show visibleForTesting;
+
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/comic_source/favorite_data.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/download_author_resolver.dart';
+import 'package:picakeep/foundation/favorite_source_id.dart' as source_id_rules;
 import 'package:picakeep/network/base_comic.dart';
 import 'package:picakeep/network/nhentai_network/nhentai_main_network.dart';
 import 'package:picakeep/network/res.dart';
@@ -24,19 +28,46 @@ Res<List<BaseComic>> _toBaseRes(Res<List<NhentaiComicBrief>> res) {
   );
 }
 
+/// nhentai 的"语言"标签：详情分桶里 Languages 桶的值。
+///
+/// 列表卡上的 `lang`（界面显示"中文 / English / 日本語"）与它是同一份信息，
+/// 因此这是详情能**忠实还原**列表口径的唯一一项标签。返回 null 表示本次没拿到，
+/// 调用方据此保留原值。
+///
+/// 不返回其它桶：列表卡的标签来自 `tag_ids → 英文名`，详情分桶标签不带 id、
+/// 数量与顺序都对不上，映射过去等于换口径。
+@visibleForTesting
+List<String>? nhentaiLanguageTag(Map<String, List<String>> categorizedTags) {
+  final result = <String>[];
+  for (final entry in categorizedTags.entries) {
+    if (entry.key.trim().toLowerCase() != 'languages') continue;
+    for (final value in entry.value) {
+      final tag = value.trim();
+      if (tag.isEmpty || result.contains(tag)) continue;
+      result.add(tag);
+    }
+  }
+  return result.isEmpty ? null : result;
+}
+
 final ComicSource nhentai = ComicSource.named(
   key: 'nhentai',
   name: 'Nhentai',
 
   // ── 账号（cookie 登录，走 webview）─────────────────────────────────────────
   account: AccountConfig(
+    // nhentai 无账号页"重新登录"能力：收藏请求走 access_token 自动刷新，
+    // 不是账号页可触发的重登操作，故不显示该行。
+    allowReLogin: false,
     // nhentai 无账密 API，login 仅占位，正常走 onLogin 跳登录页。
     login: (account, password) async =>
         const Res.error('Nhentai 使用网页登录，请点击"登录"按钮'),
     onLogin: (context) => context.to(() => const NhentaiLoginPage()),
     logout: () async {
       final source = ComicSource.require('nhentai');
-      NhentaiNetwork().logout();
+      // 先 await Cookie 清理：失败时向上抛，账号页显示"退出失败"并可重试，
+      // 不出现"本地标记清了但 token 还在"的假退出。
+      await NhentaiNetwork().logout();
       source.data
         ..remove('token')
         ..remove('name');
@@ -46,9 +77,12 @@ final ComicSource nhentai = ComicSource.named(
     infoItems: () async {
       final source = ComicSource.require('nhentai');
       final name = source.data['name']?.toString() ?? '';
-      return Res([
-        if (name.isNotEmpty) AccountInfoItem(title: '账号', value: name),
-      ]);
+      // 'Nhentai' 是历史登录流程写入的固定占位，不是真实用户名：不能当成资料行显示。
+      // 这里同时兼容已经写入该占位值的旧数据。
+      if (name.isEmpty || name == 'Nhentai') {
+        return const Res(<AccountInfoItem>[]);
+      }
+      return Res([AccountInfoItem(title: '账号', value: name)]);
     },
   ),
 
@@ -56,6 +90,8 @@ final ComicSource nhentai = ComicSource.named(
   searchPageData: SearchPageData(
     defaultOption: '',
     enableTagsSuggestions: true,
+    supportsEmptyKeyword: true,
+    supportsLanguage: true,
     searchOptions: const [
       SearchOption(label: '最新', value: ''),
       SearchOption(label: '今日热门', value: '&sort=popular-today'),
@@ -78,6 +114,31 @@ final ComicSource nhentai = ComicSource.named(
     loadComic: (page, [folder]) async {
       final res = await NhentaiNetwork().getFavorites(page);
       return _toBaseRes(res);
+    },
+    loadComicInfo: (target) async {
+      final numericId = source_id_rules.extractNhentaiNumericId(target);
+      if (numericId == null) {
+        return const Res.error('缺少有效的在线 ID');
+      }
+      final res = await NhentaiNetwork().getComicInfo(numericId);
+      if (res.error) return Res.fromErrorRes(res);
+      final data = res.data;
+      final authors = resolveNhentaiAuthors(data.tags).join(', ').trim();
+      return Res(FavoriteInfoPatch(
+        name: data.title,
+        // 作者只认 Artists 桶（复用既有口径，不拿 uploader 冒充）。
+        author: authors.isEmpty ? null : authors,
+        // 标签只写**语言**一项（`FavoriteInfoPatch.tags` 的历史列表口径契约）。
+        //
+        // nhentai 列表卡的标签是 `tag_ids → 英文名`（可达二十多条），而详情只有
+        // 分桶标签、**不带 tag id**：两者在数量与顺序上都不是同一份数据，不能
+        // 硬映射。120 号起「收藏到本地」与「更新信息」的 tags 都改用
+        // `foundation/online_detail_tags.dart` 的详情全量（不从这里写全量）；
+        // 这里只保留列表口径历史字段——语言是详情能忠实还原的那一项（列表卡
+        // 上就是 `lang`），因此只更新它，其余标签保留原值。
+        tags: nhentaiLanguageTag(data.tags),
+        coverPath: data.cover,
+      ));
     },
   ),
 

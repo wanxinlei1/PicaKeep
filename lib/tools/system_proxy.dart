@@ -13,7 +13,7 @@ import 'package:flutter/services.dart';
 Future<String?> getSystemProxy() async {
   if (!Platform.isAndroid) return null;
   try {
-    final res = await const MethodChannel('lingxue.picakeep/system_proxy')
+    final res = await const MethodChannel('shiki.picakeep/system_proxy')
         .invokeMethod<String>('get');
     final v = res?.trim();
     return (v == null || v.isEmpty) ? null : v;

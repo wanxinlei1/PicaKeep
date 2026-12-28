@@ -1,0 +1,42 @@
+<svg xmlns="http://www.w3.org/2000/svg">
+  <!-- 统一 24 网格、1.8 线宽的线性图标；颜色全部 currentColor。 -->
+  <symbol id="i-back" viewBox="0 0 24 24">
+    <path d="M14.5 5.5 8 12l6.5 6.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-search" viewBox="0 0 24 24">
+    <circle cx="11" cy="11" r="6.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="m16 16 4 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+  </symbol>
+  <symbol id="i-more" viewBox="0 0 24 24">
+    <circle cx="5" cy="12" r="1.7" fill="currentColor"/>
+    <circle cx="12" cy="12" r="1.7" fill="currentColor"/>
+    <circle cx="19" cy="12" r="1.7" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-check-circle" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="m8.2 12.3 2.5 2.5 5.1-5.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-error" viewBox="0 0 24 24">
+    <circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="1.8"/>
+    <path d="M12 7.4v5.8" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
+    <circle cx="12" cy="16.7" r="1.05" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-chevron-right" viewBox="0 0 24 24">
+    <path d="m9.5 6.5 5.5 5.5-5.5 5.5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-check" viewBox="0 0 24 24">
+    <path d="m5.5 12.5 4.2 4.2L18.5 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/>
+  </symbol>
+  <symbol id="i-signal" viewBox="0 0 24 24">
+    <path d="M2.5 18.5h3v3h-3zM8 15h3v6.5H8zM13.5 10.8h3v10.7h-3zM19 6h3v15.5h-3z" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24">
+    <path d="M3.5 8.4a13 13 0 0 1 17 0M6.6 11.9a8.3 8.3 0 0 1 10.8 0M9.7 15.4a3.8 3.8 0 0 1 4.6 0" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+    <circle cx="12" cy="19" r="1.15" fill="currentColor"/>
+  </symbol>
+  <symbol id="i-battery" viewBox="0 0 26 24">
+    <rect x="2" y="6.5" width="19" height="11" rx="2.6" fill="none" stroke="currentColor" stroke-width="1.5"/>
+    <rect x="4" y="8.5" width="14" height="7" rx="1.4" fill="currentColor"/>
+    <path d="M23 10.3v3.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"/>
+  </symbol>
+</svg>

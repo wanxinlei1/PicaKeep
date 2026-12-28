@@ -89,13 +89,13 @@ BEGIN
     BEGIN
         BLOCK "040904e4"
         BEGIN
-            VALUE "CompanyName", "lingxue" "\0"
-            VALUE "FileDescription", "picakeep" "\0"
+            VALUE "CompanyName", "cliallo-shiki" "\0"
+            VALUE "FileDescription", "Pica Keep" "\0"
             VALUE "FileVersion", VERSION_AS_STRING "\0"
             VALUE "InternalName", "picakeep" "\0"
-            VALUE "LegalCopyright", "Copyright (C) 2026 lingxue. All rights reserved." "\0"
+            VALUE "LegalCopyright", "Copyright (C) 2026 cliallo-shiki. All rights reserved." "\0"
             VALUE "OriginalFilename", "picakeep.exe" "\0"
-            VALUE "ProductName", "picakeep" "\0"
+            VALUE "ProductName", "Pica Keep" "\0"
             VALUE "ProductVersion", VERSION_AS_STRING "\0"
         END
     END

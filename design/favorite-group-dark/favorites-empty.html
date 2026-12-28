@@ -1,0 +1,148 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏 · 空分组 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="screen">
+
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <header class="topbar">
+    <a class="topbar__back" href="favorites-home.html" aria-label="返回">
+      <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+    </a>
+    <div>
+      <h1 class="topbar__title">收藏</h1>
+      <p class="topbar__sub">本地 · Pixiv · 还没有收藏夹</p>
+    </div>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn" type="button" aria-label="搜索收藏">
+      <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+    </button>
+  </header>
+
+  <section class="section" aria-labelledby="net-title">
+    <div class="section__head">
+      <h2 class="section__title" id="net-title">网络收藏</h2>
+      <span class="section__count">6 个来源</span>
+    </div>
+    <nav class="net-list">
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Picacg</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">E-Hentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">禁漫</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Nhentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Pixiv</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Komiic</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+    </nav>
+  </section>
+
+  <div class="actions">
+    <a class="action" href="new-dialog.html">
+      <svg width="22" height="22"><use href="icons.svg#i-folder-new"></use></svg>
+      新建
+    </a>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-search"></use></svg>
+      搜索
+    </button>
+    <a class="action" href="sort.html">
+      <svg width="22" height="22"><use href="icons.svg#i-sort"></use></svg>
+      排序
+    </a>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-refresh"></use></svg>
+      更新信息
+    </button>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-layout"></use></svg>
+      档位
+    </button>
+  </div>
+
+  <!-- 同一个胶囊条，选中项换成空组 Pixiv -->
+  <div class="chipbar">
+    <div class="chipbar__scroll" role="tablist" aria-label="收藏分组">
+      <a class="chip" href="favorites-home.html" role="tab" aria-selected="false">
+        <svg class="chip__star" width="13" height="13"><use href="icons.svg#i-star"></use></svg>
+        默认
+        <span class="chip__count">7</span>
+      </a>
+      <button class="chip is-active" type="button" role="tab" aria-selected="true">
+        Pixiv
+        <span class="chip__count is-zero">0</span>
+      </button>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        禁漫
+        <span class="chip__count">6</span>
+      </a>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        E-Hentai
+        <span class="chip__count">3</span>
+      </a>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        读研时存的那批单行本
+        <span class="chip__count">2</span>
+      </a>
+    </div>
+    <a class="icon-btn" href="group-menu.html" aria-label="分组管理" style="width:44px;height:44px">
+      <svg width="20" height="20"><use href="icons.svg#i-tune"></use></svg>
+    </a>
+  </div>
+
+  <section class="empty" aria-label="Pixiv 分组为空">
+    <svg class="empty__icon" width="52" height="52"><use href="icons.svg#i-folder-off"></use></svg>
+    <h2 class="empty__title">这个分组还没有收藏夹</h2>
+    <p class="empty__hint">漫画不会丢：移动收藏夹只改它属于哪个组</p>
+    <div class="empty__actions">
+      <button class="btn btn--primary" type="button">
+        <svg width="17" height="17"><use href="icons.svg#i-folder-new"></use></svg>
+        新建收藏夹
+      </button>
+      <a class="btn btn--ghost" href="favorites-home.html">
+        <svg width="17" height="17"><use href="icons.svg#i-move"></use></svg>
+        移入收藏夹
+      </a>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

@@ -1,5 +1,13 @@
+import 'dart:async';
 import 'dart:io';
 import 'dart:typed_data';
+import 'image_loader/reader_image_limits.dart';
+
+class PrivilegedFileStat {
+  const PrivilegedFileStat({required this.size, required this.modifiedMillis});
+  final int size;
+  final int modifiedMillis;
+}
 
 class LocalDirectoryEntry {
   const LocalDirectoryEntry({
@@ -16,9 +24,77 @@ class LocalDirectoryEntry {
 class PrivilegedStorageAccess {
   PrivilegedStorageAccess._();
 
+  /// 完整恢复不能将权限或目录读取失败当成空目录。
+  static Future<List<LocalDirectoryEntry>> listDirectoryEntriesStrict(String path) async {
+    return (await Directory(path).list(followLinks: false).toList())
+        .where((entity) => entity is Directory || entity is File)
+        .map((entity) => LocalDirectoryEntry(
+          name: entity.path.replaceAll('\\', '/').split('/').last,
+          path: entity.path, isDirectory: entity is Directory)).toList();
+  }
+
+  static Future<PrivilegedFileStat?> fileStat(String path) async {
+    try {
+      final stat = await File(path).stat();
+      if (stat.type != FileSystemEntityType.file) return null;
+      return PrivilegedFileStat(
+          size: stat.size,
+          modifiedMillis: stat.modified.millisecondsSinceEpoch);
+    } catch (_) {
+      return null;
+    }
+  }
+
+  static Future<File> copyFileToManagedFile(
+    String sourcePath,
+    File destination, {
+    int maxBytes = 2 * 1024 * 1024 * 1024,
+    bool Function()? isCancelled,
+    Future<void>? cancelled,
+  }) async {
+    var cancellationRequested = isCancelled?.call() == true;
+    if (cancelled != null) {
+      unawaited(cancelled.then((_) => cancellationRequested = true));
+    }
+    bool copyCancelled() =>
+        cancellationRequested || isCancelled?.call() == true;
+    if (copyCancelled()) throw StateError('Original file copy cancelled');
+    final stat = await fileStat(sourcePath);
+    if (stat == null) {
+      throw FileSystemException('Original file is unavailable', sourcePath);
+    }
+    if (stat.size > maxBytes) {
+      throw StateError('Original file exceeds reserved disk bytes');
+    }
+    await destination.parent.create(recursive: true);
+    if (copyCancelled()) throw StateError('Original file copy cancelled');
+    final output = await destination.open(mode: FileMode.write);
+    var total = 0;
+    var succeeded = false;
+    try {
+      await for (final chunk in File(sourcePath).openRead()) {
+        if (copyCancelled()) {
+          throw StateError('Original file copy cancelled');
+        }
+        total += chunk.length;
+        if (total > maxBytes) {
+          throw StateError('Original file exceeds reserved disk bytes');
+        }
+        await output.writeFrom(chunk);
+      }
+      if (copyCancelled()) throw StateError('Original file copy cancelled');
+      await output.flush();
+      succeeded = true;
+      return destination;
+    } finally {
+      await output.close();
+      if (!succeeded && await destination.exists()) await destination.delete();
+    }
+  }
+
   static Future<bool> directoryExists(String path) async {
     try {
-      return Directory(path).existsSync();
+      return await Directory(path).exists();
     } catch (_) {
       return false;
     }
@@ -26,7 +102,7 @@ class PrivilegedStorageAccess {
 
   static Future<bool> fileExists(String path) async {
     try {
-      return File(path).existsSync();
+      return await File(path).exists();
     } catch (_) {
       return false;
     }
@@ -35,7 +111,7 @@ class PrivilegedStorageAccess {
   static Future<int?> fileLength(String path) async {
     try {
       final file = File(path);
-      if (!file.existsSync()) {
+      if (!(await file.exists())) {
         return null;
       }
       return await file.length();
@@ -45,9 +121,16 @@ class PrivilegedStorageAccess {
   }
 
   static Future<Uint8List?> readFileBytes(String path) async {
+    if (ReaderImageReadLimits.current != null) {
+      try {
+        return await readReaderImageFile(File(path));
+      } on FileSystemException {
+        return null;
+      }
+    }
     try {
       final file = File(path);
-      if (!file.existsSync()) {
+      if (!(await file.exists())) {
         return null;
       }
       return await file.readAsBytes();
@@ -61,11 +144,10 @@ class PrivilegedStorageAccess {
   ) async {
     try {
       final directory = Directory(path);
-      if (!directory.existsSync()) {
+      if (!(await directory.exists())) {
         return const <LocalDirectoryEntry>[];
       }
-      return directory
-          .listSync(followLinks: false)
+      return (await directory.list(followLinks: false).toList())
           .where((entity) => entity is Directory || entity is File)
           .map(
             (entity) => LocalDirectoryEntry(

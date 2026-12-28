@@ -305,14 +305,15 @@ class ServerPlatformCapability {
   bool get isEnhancedServerTarget => tier == serverPlatformTierEnhanced;
 }
 
+// 18 计划 §6.3 步骤 2.3：以下槽位常量均为新布局索引（原旧 97/98/99/100/117/140）。
 const appRuntimeModeClient = 'client';
 const appRuntimeModeServer = 'server';
-const appRuntimeModeSettingIndex = 97;
-const remoteServerAddressSettingIndex = 98;
-const serviceDiscoveryModeSettingIndex = 99;
-const serviceAdminPortSettingIndex = 100;
-const serviceDiscoveryMdnsFallbackSettingIndex = 117;
-const serviceScanCustomPortsSettingIndex = 140;
+const appRuntimeModeSettingIndex = 210;
+const remoteServerAddressSettingIndex = 211;
+const serviceDiscoveryModeSettingIndex = 212;
+const serviceAdminPortSettingIndex = 213;
+const serviceDiscoveryMdnsFallbackSettingIndex = 214;
+const serviceScanCustomPortsSettingIndex = 215;
 
 const serviceDiscoveryModeMdns = 'mdns';
 const serviceDiscoveryModeSubnetScan = 'subnet_scan';

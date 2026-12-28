@@ -8,6 +8,7 @@ import 'package:path_provider_platform_interface/path_provider_platform_interfac
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/image_pipeline/image_disk_quota.dart';
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
 import 'package:picakeep/network/cookie_jar.dart';
@@ -48,6 +49,11 @@ void main() {
       'online source foundation persists data, cookies, image cache and aborts',
       () async {
     final root = await Directory.systemTemp.createTemp('picakeep_online_test_');
+    ImageDiskQuota.overrideForTesting = ImageDiskQuota(
+        roots: () => [root.path],
+        idleLimitBytes: () => 1 << 30,
+        space: (_) async => const ImageDiskSpace(8 << 30, 'fixture'));
+    addTearDown(() => ImageDiskQuota.overrideForTesting = null);
     PathProviderPlatform.instance = _FakePathProvider(root);
     await App.init(
         dataPathOverride: '${root.path}${Platform.pathSeparator}data');

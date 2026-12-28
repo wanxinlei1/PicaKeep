@@ -1,0 +1,40 @@
+{
+  "tweaks": [
+    {
+      "id": "radius",
+      "label": "圆角",
+      "var": "--radius-md",
+      "min": 4,
+      "max": 20,
+      "unit": "px",
+      "value": 10,
+      "note": "卡片、按钮、胶囊的圆角"
+    },
+    {
+      "id": "gutter",
+      "label": "左右边距",
+      "var": "--gutter",
+      "min": 12,
+      "max": 28,
+      "unit": "px",
+      "value": 16
+    },
+    {
+      "id": "primary",
+      "label": "主色",
+      "var": "--color-primary",
+      "type": "color",
+      "value": "#c9a9b4"
+    },
+    {
+      "id": "layout",
+      "label": "夹排法",
+      "attr": "data-layout",
+      "options": [
+        { "label": "双列", "value": "grid" },
+        { "label": "单列", "value": "list" }
+      ],
+      "value": "grid"
+    }
+  ]
+}

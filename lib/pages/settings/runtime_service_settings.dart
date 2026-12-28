@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:picakeep/base.dart';
+import 'package:picakeep/components/animated_segmented_control.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
 import 'package:picakeep/pages/settings/settings_common_widgets.dart';
@@ -82,81 +83,27 @@ class _AppServiceSettingsSectionState extends State<AppServiceSettingsSection> {
     await _syncLocalServerRuntime();
   }
 
-  Widget _buildModeOption(
-    BuildContext context, {
-    required String value,
-    required String label,
-    required bool selected,
-    required bool isFirst,
-    required bool isLast,
-  }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    final radius = BorderRadius.only(
-      topLeft: isFirst ? const Radius.circular(999) : Radius.zero,
-      bottomLeft: isFirst ? const Radius.circular(999) : Radius.zero,
-      topRight: isLast ? const Radius.circular(999) : Radius.zero,
-      bottomRight: isLast ? const Radius.circular(999) : Radius.zero,
-    );
-    return Expanded(
-      child: InkWell(
-        borderRadius: radius,
-        onTap: selected ? null : () => _setMode(value),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 160),
-          height: 36,
-          decoration: BoxDecoration(
-            color: selected ? colorScheme.primaryContainer : Colors.transparent,
-            border: Border(
-              left: isFirst
-                  ? BorderSide.none
-                  : BorderSide(color: colorScheme.outlineVariant),
-            ),
-            borderRadius: radius,
-          ),
-          alignment: Alignment.center,
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 13,
-              fontWeight: FontWeight.w600,
-              color: selected
-                  ? colorScheme.onPrimaryContainer
-                  : colorScheme.onSurface,
-            ),
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _buildModeSelector(
-    BuildContext context, {
+  /// 运行模式选择器：统一为全局分段控件（计划 19 §6.2.2）。
+  ///
+  /// 平台不支持服务端时只有「客户端」一档，组件会把整条轨道渲染成一整条选中
+  /// 滑块（外观像开关）——计划 R5 已接受该观感，调用方不另开分支。
+  Widget _buildModeSelector({
     required List<String> modeValues,
     required List<String> modeTitles,
     required String currentMode,
   }) {
-    final colorScheme = Theme.of(context).colorScheme;
-    return Container(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(999),
-        border: Border.all(color: colorScheme.outline),
-      ),
-      child: ClipRRect(
-        borderRadius: BorderRadius.circular(999),
-        child: Row(
-          children: [
-            for (int i = 0; i < modeValues.length; i++)
-              _buildModeOption(
-                context,
-                value: modeValues[i],
-                label: modeTitles[i],
-                selected: currentMode == modeValues[i],
-                isFirst: i == 0,
-                isLast: i == modeValues.length - 1,
-              ),
-          ],
-        ),
-      ),
+    return AnimatedSegmentedControl<String>(
+      segments: [
+        for (var i = 0; i < modeValues.length; i++)
+          AnimatedSegment<String>(
+            value: modeValues[i],
+            label: modeTitles[i],
+          ),
+      ],
+      selected: currentMode,
+      onChanged: _setMode,
+      height: 34,
+      fontSize: 12,
     );
   }
 
@@ -184,7 +131,6 @@ class _AppServiceSettingsSectionState extends State<AppServiceSettingsSection> {
           ),
           trailingWidth: 200,
           trailing: _buildModeSelector(
-            context,
             modeValues: modeValues,
             modeTitles: modeTitles,
             currentMode: currentMode,
@@ -265,51 +211,29 @@ class _ServiceDiscoveryModeSelectorState
   @override
   Widget build(BuildContext context) {
     final compact = widget.compact;
-    final textTheme = Theme.of(context).textTheme;
-    final textStyle = (textTheme.labelLarge ?? const TextStyle()).copyWith(
-      fontSize: compact ? 12 : 13,
-      fontWeight: FontWeight.w600,
-    );
-    return SegmentedButton<String>(
-      showSelectedIcon: false,
-      style: ButtonStyle(
-        visualDensity: VisualDensity.compact,
-        tapTargetSize: MaterialTapTargetSize.shrinkWrap,
-        minimumSize: WidgetStateProperty.all(
-          Size(compact ? 0 : 72, compact ? 32 : 34),
-        ),
-        padding: WidgetStateProperty.all(
-          EdgeInsets.symmetric(horizontal: compact ? 8 : 10),
-        ),
-        textStyle: WidgetStateProperty.all(textStyle),
+    // 必须限宽：本控件既被放进 `_InfoCard.titleTrailing` 的 `Flexible`（宽度
+    // 无界，组件默认会吃满剩余宽、把卡片标题挤走），也被放进设置行 124/136
+    // 宽的槽位（此时由外层约束收窄）。计划 19 §6.3 #5。
+    return SizedBox(
+      width: compact ? 136 : 160,
+      child: AnimatedSegmentedControl<String>(
+        segments: [
+          AnimatedSegment<String>(
+            value: serviceDiscoveryModeMdns,
+            label: 'mDNS'.tl,
+          ),
+          AnimatedSegment<String>(
+            value: serviceDiscoveryModeSubnetScan,
+            // 只保留可见文案；组件不支持独立 semanticsLabel（原原生控件的
+            // 「网段扫描」读屏名随之丢失，差异已记入计划 19 执行报告）。
+            label: '网段'.tl,
+          ),
+        ],
+        selected: _mode,
+        onChanged: _setMode,
+        height: compact ? 32 : 34,
+        fontSize: 12,
       ),
-      segments: [
-        ButtonSegment(
-          value: serviceDiscoveryModeMdns,
-          label: Text(
-            'mDNS'.tl,
-            maxLines: 1,
-            overflow: TextOverflow.fade,
-            softWrap: false,
-          ),
-        ),
-        ButtonSegment(
-          value: serviceDiscoveryModeSubnetScan,
-          label: Text(
-            '网段'.tl,
-            maxLines: 1,
-            overflow: TextOverflow.fade,
-            softWrap: false,
-            semanticsLabel: '网段扫描'.tl,
-          ),
-        ),
-      ],
-      selected: {_mode},
-      onSelectionChanged: (selection) {
-        if (selection.isNotEmpty) {
-          _setMode(selection.first);
-        }
-      },
     );
   }
 }

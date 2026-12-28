@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:picakeep/components/progress_bar.dart';
 
 import 'download_export_core.dart';
 import 'download_export_delivery.dart';
@@ -20,12 +21,26 @@ class DownloadExportFieldConfigPage extends StatefulWidget {
     this.service = const DownloadExportService(),
     this.sink = const PlatformDownloadExportArtifactSink(),
     this.clipboardWriter,
+    this.initialFields,
+    this.style = DownloadExportStyle.style1,
   }) : requests = List.unmodifiable(requests);
 
   final List<DownloadExportRequest> requests;
   final DownloadExportService service;
   final DownloadExportArtifactSink sink;
   final DownloadExportClipboardWriter? clipboardWriter;
+
+  /// 进入页面时默认勾选的字段；null 表示字段出厂默认（title/author/id）。
+  ///
+  /// 只决定初始勾选，不参与「恢复默认」——后者仍回
+  /// [DownloadExportFieldConfiguration.defaults]（字段语义，不改样式）。
+  final DownloadExportFieldConfiguration? initialFields;
+
+  /// 清单样式，随「生成并分享」「复制到剪贴板」一起生效。
+  ///
+  /// 默认 [DownloadExportStyle.style1] 只是向后兼容；生产入口由调用方注入
+  /// prefs 的当前样式（应用层出厂默认为样式二）。
+  final DownloadExportStyle style;
 
   @override
   State<DownloadExportFieldConfigPage> createState() =>
@@ -34,12 +49,17 @@ class DownloadExportFieldConfigPage extends StatefulWidget {
 
 class _DownloadExportFieldConfigPageState
     extends State<DownloadExportFieldConfigPage> {
-  final Set<DownloadExportField> _selected = {
-    DownloadExportField.title,
-    DownloadExportField.author,
-    DownloadExportField.id,
-  };
+  late final Set<DownloadExportField> _selected;
   bool _copying = false;
+
+  @override
+  void initState() {
+    super.initState();
+    _selected = {
+      ...(widget.initialFields ?? DownloadExportFieldConfiguration.defaults())
+          .fields,
+    };
+  }
 
   DownloadExportFieldConfiguration get _configuration =>
       DownloadExportFieldConfiguration(
@@ -56,6 +76,7 @@ class _DownloadExportFieldConfigPageState
           includeContent: false,
           service: widget.service,
           sink: widget.sink,
+          style: widget.style,
         ),
       ),
     );
@@ -68,6 +89,7 @@ class _DownloadExportFieldConfigPageState
       final text = await widget.service.buildManifestText(
         requests: widget.requests,
         fields: _configuration,
+        style: widget.style,
       );
       await (widget.clipboardWriter ?? _writeDownloadExportClipboard)(text);
       if (!mounted) return;
@@ -246,6 +268,7 @@ class DownloadExportProgressPage extends StatefulWidget {
     this.service = const DownloadExportService(),
     this.sink = const PlatformDownloadExportArtifactSink(),
     this.suggestedName,
+    this.style = DownloadExportStyle.style1,
   }) : requests = List.unmodifiable(requests);
 
   final List<DownloadExportRequest> requests;
@@ -254,6 +277,10 @@ class DownloadExportProgressPage extends StatefulWidget {
   final DownloadExportService service;
   final DownloadExportArtifactSink sink;
   final String? suggestedName;
+
+  /// 清单样式。默认 [DownloadExportStyle.style1] 只是向后兼容；生产入口由
+  /// 调用方从 prefs 注入（应用层默认样式二）。
+  final DownloadExportStyle style;
 
   @override
   State<DownloadExportProgressPage> createState() =>
@@ -282,6 +309,7 @@ class _DownloadExportProgressPageState
       sink: widget.sink,
       cancellation: _cancellation,
       suggestedName: widget.suggestedName,
+      style: widget.style,
       onProgress: (progress) {
         if (!mounted) return;
         setState(() => _progress = progress);
@@ -352,7 +380,13 @@ class _DownloadExportProgressPageState
           style: Theme.of(context).textTheme.titleLarge,
         ),
         const SizedBox(height: 16),
-        LinearProgressIndicator(value: fraction),
+        // 066 A3：`fraction == null`（总大小未知）走组件的不确定态，
+        // 与原 `LinearProgressIndicator(value: null)` 语义相同。
+        //
+        // ⚠️ 不确定态是**无限动画**：任何可能 pump 到 `null` 的测试都不能用
+        // `pumpAndSettle()`（会 10s 超时），要改成 `pump(Duration)` 或在外层包
+        // `MediaQuery(data: MediaQueryData(disableAnimations: true))`。
+        PkProgressBar(value: fraction),
         const SizedBox(height: 16),
         if (title.isNotEmpty)
           Text(

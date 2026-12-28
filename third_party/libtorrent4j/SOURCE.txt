@@ -1,0 +1,17 @@
+名称: libtorrent4j
+版本: 2.1.0-35
+发布日期: 2024-11-18
+坐标 1: org.libtorrent4j:libtorrent4j:2.1.0-35
+制品 1: libtorrent4j-2.1.0-35.jar（824,278 B，压缩包）
+制品 1 SHA256: D520D9D0E50B7E56751C1B18948CF2BED14F08EB916F91FC9CEAC3045BD9440C
+坐标 2: org.libtorrent4j:libtorrent4j-android-arm64:2.1.0-35
+制品 2: libtorrent4j-android-arm64-2.1.0-35.jar（6,203,438 B，压缩包）
+制品 2 SHA256: 8FCF69707769F8CD6F427D2894AF04F46874AD82BE95C9C4B9CC3C6128D92ABD
+解包后原生库: lib/arm64-v8a/libtorrent4j.so（16,557,360 B）
+上游仓库: https://github.com/aldenml/libtorrent4j
+上游 tag: v2.1.0-35
+许可证: MIT（libtorrent4j Java wrapper；全文见同目录 LICENSE.md）
+底层库许可证: BSD-3-Clause（libtorrent，Copyright (c) 2003-2020, Arvid Norberg；全文见同目录 LICENSE.md）
+使用方式: 进程内 JNI（libtorrent4j 通过 JNI 在 PicaKeep 进程内加载 lib/arm64-v8a/libtorrent4j.so；不启动独立进程、不做跨进程调用）
+修改说明: 未修改，原样通过 Gradle 依赖引入并随 APK 分发（不重打包、不改字节、不改文件名）
+分发说明: 依据 MIT / BSD-3-Clause 的随分发保留声明要求，APK 携带本文件与同目录 LICENSE.md；APK 的 lib/arm64-v8a/libtorrent4j.so 来自上述 android-arm64 制品

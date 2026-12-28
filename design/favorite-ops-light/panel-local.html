@@ -1,0 +1,316 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏面板 · 本地页签 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* ==========================================================================
+     本屏是「本地」页签的交互版：面板页签下面是一条探索页同款的分组栏
+     （横向文字页签 + 下划线），点分组切当前分组的收藏夹；收藏夹行可勾选。
+     全部纯 CSS 交互（隐藏 radio / checkbox + label + :checked ~ 兄弟选择器），无 JS：
+
+       1) 切分组：4 个隐藏 radio 是 .group-switch 的前置兄弟；点 label 改 :checked，
+          再用 `#local-group-x:checked ~ .tabbar …` 切分组栏选中态、
+          `#local-group-x:checked ~ .sheet__scroll …` 切列表显隐、
+          `#local-group-x:checked ~ .new-folder …` 切「将建在 N 分组」的归属文案。
+       2) 勾选收藏夹：每行一个隐藏 checkbox + 紧邻的 label，
+           `.ctrl:checked + .folder-row` 画浅主色底 / 实心勾选 / on-primary-soft 文字。
+       3) 键盘：隐藏控件不用 display:none（Tab 能聚焦），焦点环画在可见 label 上。
+
+     高度预算（390×844，68% = 574）：把手 20 + 页签 56 + 分组栏 45 + 提示行 28 +
+     列表区 165 + 新建区常驻 178 + 底栏 81 ≈ 573。当前分组最多 3 行（140）、
+     最少的 2 行（92），都放得进列表区，所以新建区不需要滚动就能看见。
+     ========================================================================== */
+
+  .sheet {
+    height: 68%;
+  }
+
+  /* 分组切换区：fieldset 自带「一组单选 + 组名」语义，只清掉默认外观 */
+  .group-switch {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  /* 选中的分组：文字换主色 + 600，下划线浮出（其余外观在基座 .tabbar__tab 里） */
+  #local-group-default:checked ~ .tabbar .tabbar__tab[for="local-group-default"],
+  #local-group-jinman:checked ~ .tabbar .tabbar__tab[for="local-group-jinman"],
+  #local-group-zijian:checked ~ .tabbar .tabbar__tab[for="local-group-zijian"],
+  #local-group-ehentai:checked ~ .tabbar .tabbar__tab[for="local-group-ehentai"] {
+    color: var(--color-primary);
+    font-weight: 600;
+    --tab-ind: 1;
+  }
+
+  #local-group-default:focus-visible ~ .tabbar .tabbar__tab[for="local-group-default"],
+  #local-group-jinman:focus-visible ~ .tabbar .tabbar__tab[for="local-group-jinman"],
+  #local-group-zijian:focus-visible ~ .tabbar .tabbar__tab[for="local-group-zijian"],
+  #local-group-ehentai:focus-visible ~ .tabbar .tabbar__tab[for="local-group-ehentai"] {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+  }
+
+  /* 提示行：紧跟分组栏，给下面留 4 的呼吸（基座 .notice 只有下内边距） */
+  .notice {
+    padding-top: var(--space-1);
+  }
+
+  /* 列表显隐：默认全关，哪个分组被选中就开哪个 */
+  .tabpanel {
+    display: none;
+  }
+
+  #local-group-default:checked ~ .sheet__scroll .tabpanel--default,
+  #local-group-jinman:checked ~ .sheet__scroll .tabpanel--jinman,
+  #local-group-zijian:checked ~ .sheet__scroll .tabpanel--zijian,
+  #local-group-ehentai:checked ~ .sheet__scroll .tabpanel--ehentai {
+    display: block;
+  }
+
+  /* 列表区：列表顶部留 8，当前组 2–3 行都放得进，不需要滚动 */
+  .sheet__scroll {
+    padding-top: var(--space-2);
+  }
+
+  /* 新建收藏夹区：常驻在列表下方（不进滚动区），所以一屏就能看到 */
+  .new-folder {
+    flex: 0 0 auto;
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-3);
+    padding: var(--space-4) var(--gutter) 0;
+  }
+
+  .new-folder > .divider {
+    margin-bottom: var(--space-1);
+  }
+
+  /* 归属行随当前分组变（从哪个分组新建就落在哪个组，BRIEF §1.2）*/
+  .owner-line {
+    display: none;
+  }
+
+  #local-group-default:checked ~ .new-folder .owner-line--default,
+  #local-group-jinman:checked ~ .new-folder .owner-line--jinman,
+  #local-group-zijian:checked ~ .new-folder .owner-line--zijian,
+  #local-group-ehentai:checked ~ .new-folder .owner-line--ehentai {
+    display: inline;
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：在线漫画详情页（被遮罩压暗，只作场景说明） -->
+  <div class="backdrop backdrop--detail">
+    <header class="topbar">
+      <span class="topbar__back" aria-hidden="true">
+        <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+      </span>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-more-v"></use></svg>
+      </span>
+    </header>
+
+    <div class="detail">
+      <div class="detail__top">
+        <div class="detail__cover cover cover--a">
+          <span class="cover__title">葬送の<br>フリーレン</span>
+        </div>
+        <div class="detail__body">
+          <h1 class="detail__title">葬送のフリーレン</h1>
+          <p class="detail__meta">山田鐘人 / アベツカサ</p>
+          <p class="detail__meta">全 138 话 · 评分 4.8</p>
+          <div class="detail__tags">
+            <span class="badge">奇幻</span>
+            <span class="badge">冒险</span>
+            <span class="badge">连载中</span>
+          </div>
+        </div>
+      </div>
+      <div class="detail__cta">开始阅读</div>
+    </div>
+
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：收藏面板，停在「本地」页签（分组栏 + 可勾选收藏夹） -->
+  <section class="sheet" role="dialog" aria-modal="false" aria-label="收藏">
+    <div class="sheet__handle"></div>
+
+    <div class="tabs" role="tablist" aria-label="收藏类型">
+      <a class="tab" href="panel-network.html" role="tab" aria-selected="false">网络</a>
+      <span class="tab is-active" role="tab" aria-selected="true">
+        本地
+        <span class="tab__indicator"></span>
+      </span>
+    </div>
+
+    <fieldset class="group-switch" aria-label="收藏分组">
+
+      <!-- 分组切换的 4 个隐藏 radio：必须排在 .tabbar / .sheet__scroll / .new-folder
+           前面，后面的 `#local-group-x:checked ~ …` 兄弟选择器才成立。默认选中默认组。 -->
+      <input class="ctrl" type="radio" name="local-group" id="local-group-default" checked>
+      <input class="ctrl" type="radio" name="local-group" id="local-group-jinman">
+      <input class="ctrl" type="radio" name="local-group" id="local-group-zijian">
+      <input class="ctrl" type="radio" name="local-group" id="local-group-ehentai">
+
+      <!-- 分组栏（基座 .tabbar 公共组件：可横滑、左对齐、两端渐隐的 M3 文字页签） -->
+      <div class="tabbar">
+        <div class="tabbar__scroll">
+          <label class="tabbar__tab" for="local-group-default">默认<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="local-group-jinman">禁漫<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="local-group-zijian">自建<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="local-group-ehentai">E-Hentai<span class="tabbar__indicator"></span></label>
+        </div>
+      </div>
+
+      <p class="notice">勾选收藏夹后点「完成」生效</p>
+
+      <!-- 当前分组的收藏夹（复选框，点行即切换勾选） -->
+      <div class="sheet__scroll">
+
+        <!-- 默认（2 个收藏夹，初始已勾选） -->
+        <div class="tabpanel tabpanel--default">
+          <div class="list" role="group" aria-label="默认分组的收藏夹">
+            <input class="ctrl" type="checkbox" name="local-default" id="local-default-all" checked>
+            <label class="folder-row" for="local-default-all">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">全部收藏</span>
+              <span class="folder-row__count">42</span>
+            </label>
+
+            <input class="ctrl" type="checkbox" name="local-default" id="local-default-tankou" checked>
+            <label class="folder-row" for="local-default-tankou">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">单行本</span>
+              <span class="folder-row__count">18</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 禁漫 -->
+        <div class="tabpanel tabpanel--jinman">
+          <div class="list" role="group" aria-label="禁漫分组的收藏夹">
+            <input class="ctrl" type="checkbox" name="local-jinman" id="local-jinman-doujin">
+            <label class="folder-row" for="local-jinman-doujin">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">同人志</span>
+              <span class="folder-row__count">7</span>
+            </label>
+
+            <input class="ctrl" type="checkbox" name="local-jinman" id="local-jinman-cosplay">
+            <label class="folder-row" for="local-jinman-cosplay">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">Cosplay</span>
+              <span class="folder-row__count">3</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 自建 -->
+        <div class="tabpanel tabpanel--zijian">
+          <div class="list" role="group" aria-label="自建分组的收藏夹">
+            <input class="ctrl" type="checkbox" name="local-zijian" id="local-zijian-pixiv">
+            <label class="folder-row" for="local-zijian-pixiv">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">Pixiv 插画</span>
+              <span class="folder-row__count">126</span>
+            </label>
+
+            <input class="ctrl" type="checkbox" name="local-zijian" id="local-zijian-downloaded">
+            <label class="folder-row" for="local-zijian-downloaded">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">已下载</span>
+              <span class="folder-row__count">9</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- E-Hentai（3 个收藏夹） -->
+        <div class="tabpanel tabpanel--ehentai">
+          <div class="list" role="group" aria-label="E-Hentai 分组的收藏夹">
+            <input class="ctrl" type="checkbox" name="local-ehentai" id="local-ehentai-cg">
+            <label class="folder-row" for="local-ehentai-cg">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">同人 CG</span>
+              <span class="folder-row__count">12</span>
+            </label>
+
+            <input class="ctrl" type="checkbox" name="local-ehentai" id="local-ehentai-artbook">
+            <label class="folder-row" for="local-ehentai-artbook">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">画集</span>
+              <span class="folder-row__count">8</span>
+            </label>
+
+            <input class="ctrl" type="checkbox" name="local-ehentai" id="local-ehentai-photobook">
+            <label class="folder-row" for="local-ehentai-photobook">
+              <span class="folder-row__box"><svg width="16" height="16"><use href="icons.svg#i-check"></use></svg></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">写真集</span>
+              <span class="folder-row__count">5</span>
+            </label>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- 新建收藏夹区：常驻（不随列表滚动），归属行随当前分组变 -->
+      <div class="new-folder">
+        <hr class="divider">
+        <div class="field">
+          <label class="field__label" for="new-folder-name">新收藏夹名称</label>
+          <input class="field__input" id="new-folder-name" name="new-folder-name" type="text"
+                 placeholder="例如：2024 冬 新刊" autocomplete="off">
+          <p class="field__meta">
+            <svg width="16" height="16"><use href="icons.svg#i-folder"></use></svg>
+            <span class="owner-line owner-line--default">将建在 <strong>默认</strong> 分组</span>
+            <span class="owner-line owner-line--jinman">将建在 <strong>禁漫</strong> 分组</span>
+            <span class="owner-line owner-line--zijian">将建在 <strong>自建</strong> 分组</span>
+            <span class="owner-line owner-line--ehentai">将建在 <strong>E-Hentai</strong> 分组</span>
+          </p>
+        </div>
+        <a class="btn btn--ghost btn--block" href="new-folder.html">新建并选中</a>
+      </div>
+
+    </fieldset>
+
+    <div class="sheet__footer">
+      <a class="btn btn--primary btn--block" href="panel-local.html">完成</a>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

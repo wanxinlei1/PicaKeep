@@ -1,8 +1,10 @@
+import 'dart:async';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/main_page_hub.dart';
 import 'package:picakeep/pages/download_page.dart';
 import 'package:picakeep/pages/history_page.dart';
@@ -12,11 +14,41 @@ import 'package:picakeep/pages/settings/settings_page.dart';
 import 'package:picakeep/server/local_server_runtime.dart';
 import 'package:picakeep/tools/translations.dart';
 import 'package:picakeep/tools/tray_controller.dart';
+import 'package:picakeep/tools/window_exit.dart';
 import 'package:window_manager/window_manager.dart';
 
 export 'side_bar.dart' show showSideBar;
 
 const _kTitleBarHeight = 36.0;
+
+/// 退出前有界保存「不再提示」：无论保存成功、超时还是抛其它异常，[close] 都执行。
+///
+/// 抽成独立函数是为了可单测「非 TimeoutException 也要继续关闭」这条关键回归
+/// （37 复审 MF-5）；真实调用点传 [Appdata.writeImplicitData] 与
+/// `windowManager.close`，超时上限 300ms 计入 T2。
+@visibleForTesting
+Future<void> saveImplicitDataBeforeClose({
+  required bool isCheck,
+  required Future<void> Function() save,
+  required void Function() close,
+  Duration timeout = const Duration(milliseconds: 300),
+}) async {
+  try {
+    if (isCheck) {
+      try {
+        await save().timeout(timeout);
+      } catch (error, stackTrace) {
+        LogManager.addLog(
+          LogLevel.warning,
+          'WindowFrame',
+          '不再提示保存失败（继续关闭）: $error\n$stackTrace',
+        );
+      }
+    }
+  } finally {
+    close();
+  }
+}
 
 class WindowFrameController extends StateController {
   bool useDarkTheme = false;
@@ -443,12 +475,15 @@ class _WindowButtonsState extends State<WindowButtons> with WindowListener {
                           child: Text('否'.tl),
                         ),
                         TextButton(
-                          onPressed: () {
+                          onPressed: () async {
                             if (isCheck) {
                               appdata.implicitData[2] = '1';
-                              appdata.writeImplicitData();
                             }
-                            windowManager.close();
+                            await saveImplicitDataBeforeClose(
+                              isCheck: isCheck,
+                              save: appdata.writeImplicitData,
+                              close: () => unawaited(windowManager.close()),
+                            );
                           },
                           child: Text('是'.tl),
                         ),
@@ -658,20 +693,31 @@ Future<void> initWindowManagerIfDesktop() async {
 ///   - 服务端运行中:隐藏到托盘后台常驻(由托盘菜单「退出」真正结束进程);
 ///   - 服务端未运行:解除拦截并真正退出。
 class _WindowsTrayCloseListener with WindowListener {
+  bool _handling = false;
+
   @override
   void onWindowClose() {
     () async {
+      if (_handling) return;
+      _handling = true;
       try {
         if (!await windowManager.isPreventClose()) {
           return;
         }
         if (LocalServerRuntime.instance.isRunning) {
           await windowManager.hide();
-        } else {
-          await windowManager.setPreventClose(false);
-          await windowManager.destroy();
+          return;
         }
-      } catch (_) {}
+        await quitWindowsApplication();
+      } catch (error, stackTrace) {
+        LogManager.addLog(
+          LogLevel.error,
+          'WindowFrame',
+          '关窗退出失败: $error\n$stackTrace',
+        );
+      } finally {
+        _handling = false;
+      }
     }();
   }
 }

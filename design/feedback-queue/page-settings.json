@@ -1,0 +1,44 @@
+{
+  "screens": {
+    "01-waiting.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "02-completed.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "03-failed.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "04-queue.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "05-locate-flash.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    },
+    "06-motion-notes.html": {
+      "original": {
+        "kind": "app",
+        "size": "390x844"
+      }
+    }
+  },
+  "devices": [
+    "390x844"
+  ],
+  "format": "dsh-design-studio/page-settings@1"
+}

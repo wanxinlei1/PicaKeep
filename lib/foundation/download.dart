@@ -2,20 +2,30 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'package:flutter/services.dart';
-import 'package:path_provider/path_provider.dart';
+import 'package:path/path.dart' as p;
 import 'package:sqlite3/sqlite3.dart';
 import '../base.dart';
-import '../tools/extensions.dart';
+import 'android_application_id.dart';
+import 'download_directory_migration.dart';
 import 'download_model.dart';
+import 'cover_local_owners.dart';
+import 'cover_cache.dart';
+import 'download_list_reader.dart';
 import 'download_author_resolver.dart';
+import 'download_root.dart';
 import 'local_library_settings.dart';
 import 'local_trash_store.dart';
+import 'log.dart';
+import 'pixiv_library_merge_gate.dart';
 
-const _storageAccessChannelName = 'lingxue.picakeep/storage_access';
-const _androidApplicationId = 'lingxue.picakeep';
+export 'pixiv_library_merge_gate.dart';
+
+// 下载根决策（默认根 / Windows POSIX 守卫）与 DownloadManager 同源；
+// 对已 import 本文件的设置页等调用方一并导出，避免第二份规则。
+export 'download_root.dart';
 
 const MethodChannel _storageAccessChannel =
-    MethodChannel(_storageAccessChannelName);
+    MethodChannel(kStorageAccessChannelName);
 
 enum _PrivilegedDeleteMode {
   root,
@@ -115,7 +125,16 @@ String _normalizeAndroidStoragePath(String path) {
   return normalized;
 }
 
-bool _isOtherAppAndroidContainerRoot(String path) {
+/// 路径是否落在**别的应用**的 `Android/data/<pkg>` 或 `Android/obb/<pkg>` 里。
+///
+/// 自身包名运行时从 [AndroidApplicationId.resolve] 取，不再写死——换
+/// applicationId 后新包自己的容器不会被误判成「别人的应用」。
+///
+/// 自身包名取不到（非 Android / 通道不可用 / 返回空）时返回 `false`，即**按
+/// 安全侧当作自己的容器**：不启用 root / Shizuku。理由见
+/// [AndroidApplicationId] 的类注释——误判成别人的代价是主动申请特权越权，
+/// 误判成自己的最多只是这次直接 IO 失败后走既有错误分支。
+Future<bool> _isOtherAppAndroidContainerRoot(String path) async {
   if (!Platform.isAndroid) {
     return false;
   }
@@ -131,7 +150,15 @@ bool _isOtherAppAndroidContainerRoot(String path) {
     return false;
   }
   final packageName = segments[androidIndex + 2];
-  return packageName.isNotEmpty && packageName != _androidApplicationId;
+  if (packageName.isEmpty) {
+    return false;
+  }
+  final ownApplicationId = await AndroidApplicationId.resolve();
+  if (ownApplicationId == null) {
+    // 未知 ⇒ 安全侧：当作自己的容器。
+    return false;
+  }
+  return packageName != ownApplicationId;
 }
 
 Future<void> _deletePathWithPrivilegedMode(
@@ -148,18 +175,90 @@ Future<void> _deletePathWithPrivilegedMode(
   );
 }
 
+/// 081 P0（085 B4）：整目录快路径依赖的下载库生命周期默认实现。
+///
+/// 迁移先排空普通 init/列表读取，再关闭活动库；这里的 init 是迁移受控的
+/// 重开通路，不等待普通读取的屏障。测试仍可注入原有的简单生命周期。
+class _DownloadManagerLifecycle
+    implements DownloadManagerLifecycle, DownloadManagerMigrationSuspension {
+  const _DownloadManagerLifecycle();
+
+  @override
+  Future<void> init() => DownloadManager()._initializeCurrentRoot();
+
+  @override
+  Future<void Function()> suspendMigrationReads() =>
+      DownloadManager()._suspendMigrationReads();
+
+  @override
+  void dispose() => DownloadManager().dispose();
+
+  @override
+  String? get path => DownloadManager().path;
+}
+
+/// 081 §5.3：第 4 步回滚把 `settings[22]` 写回旧根。
+///
+/// 调用方保证顺序：先 `to -> from` 整体 rename，再调本函数，最后 `init()`。
+/// 反了就会在已经被搬走的目标上新建空库。
+Future<void> _persistDownloadRootSetting(String path) async {
+  PixivLibraryMergeGate.ensureNoMergeInProgress(
+      operation: '_persistDownloadRootSetting');
+  appdata.settings[22] = path;
+  await appdata.updateSettings();
+}
+
+/// 旧下载库（`DownloadManager`，非 Pixiv 根库）写入口的统一闸门：
+/// 同时按下载根与具体条目路径判定，命中合并源/目标根（含子路径）即抛
+/// [PixivLibraryMergeBlocked]；无关根照常。未安装 guard 时由 gate fail-closed。
+void _ensureDownloadWriteAllowed({
+  required String? rootPath,
+  String? directory,
+  required String operation,
+}) {
+  final root = rootPath?.trim() ?? '';
+  final dir = directory?.trim() ?? '';
+  if (root.isEmpty && dir.isEmpty) {
+    throw StateError('下载写屏障缺少根路径，拒绝写入：$operation');
+  }
+  if (root.isNotEmpty) {
+    PixivLibraryMergeGate.ensureWritersAllowed(root, operation: operation);
+  }
+  if (dir.isNotEmpty) {
+    final target = p.isAbsolute(dir) || root.isEmpty ? dir : p.join(root, dir);
+    PixivLibraryMergeGate.ensureWritersAllowed(target, operation: operation);
+  }
+}
+
+/// 085 B5 的崩溃自愈读点：委托迁移文件里的实现（marker 语义集中维护）。
+///
+/// **唯一调用点固定在 [DownloadManager.init] 的最前面**：那之前没有任何
+/// `_initDb()`，是唯一能安全改目录/改设置、又不会被空库覆盖现场的时刻。
+Future<void> _recoverWholeRenameMarker() =>
+    recoverDownloadMigrationWholeRenameMarker();
+
 class DownloadManager with _DownloadDb {
   static DownloadManager? cache;
 
   factory DownloadManager() => cache ?? (cache = DownloadManager._create());
 
-  DownloadManager._create();
+  DownloadManager._create() {
+    // 生产注册默认实现；测试先注入假实现时保留注入（??=）。
+    downloadManagerLifecycle ??= const _DownloadManagerLifecycle();
+    debugDownloadMigrationWriteDownloadRoot ??= _persistDownloadRootSetting;
+  }
 
+  @override
   String? path;
 
   @override
   Database? _db;
   String? _dbFilePath;
+  int _databaseGeneration = 0;
+  Future<void>? _initializationTask;
+  Completer<void>? _migrationReadBarrier;
+  Completer<void>? _passiveReadsDrained;
+  int _passiveDatabaseOperations = 0;
   Set<String>? _downloadIdSetCache;
   final Map<String, String?> _resolvedIdCache = {};
 
@@ -187,14 +286,21 @@ class DownloadManager with _DownloadDb {
 
   Future<void> _getPath() async {
     _DownloadDb.clearDirectoryCache();
-    if (appdata.settings[22].isEmpty) {
-      final appPath = await getApplicationSupportDirectory();
-      path = "${appPath.path}/download";
-    } else {
-      path = appdata.settings[22];
+    final configured = appdata.settings[22];
+    path = await resolvedDownloadRoot(configured: configured);
+    if (isWindowsPosixDownloadPath(configured)) {
+      // P1：Windows 上 Android 带过来的 POSIX 路径不可用，运行期兜底到默认根；
+      // 只记日志，不写 settings、不删除任何数据。
+      LogManager.addLog(
+        LogLevel.warning,
+        'Download',
+        '配置下载路径为 Android 风格（$configured），Windows 不可用，'
+        '使用默认下载根：$path',
+      );
     }
     final dir = Directory(path!);
-    final shouldUsePrivilegedExists = _isOtherAppAndroidContainerRoot(path!);
+    final shouldUsePrivilegedExists =
+        await _isOtherAppAndroidContainerRoot(path!);
     if (shouldUsePrivilegedExists) {
       final mode = await _resolvePrivilegedDeleteMode(forceRefresh: true);
       if (mode == null ||
@@ -207,12 +313,89 @@ class DownloadManager with _DownloadDb {
     print('[PicaKeep] Download path: $path');
   }
 
-  Future<void> init() async {
+  Future<void> init() => _withPassiveDatabaseAccess(_initializeCurrentRoot);
+
+  Future<T> _withPassiveDatabaseAccess<T>(
+      Future<T> Function() operation) async {
+    while (_migrationReadBarrier != null) {
+      await _migrationReadBarrier!.future;
+    }
+    // No await between the barrier check and registration: suspension cannot
+    // miss an init/read that has already entered its filesystem work.
+    _passiveDatabaseOperations++;
+    try {
+      return await operation();
+    } finally {
+      _passiveDatabaseOperations--;
+      if (_passiveDatabaseOperations == 0) {
+        _passiveReadsDrained?.complete();
+        _passiveReadsDrained = null;
+      }
+    }
+  }
+
+  Future<void Function()> _suspendMigrationReads() async {
+    if (_migrationReadBarrier != null) {
+      throw StateError('Download database reads are already suspended');
+    }
+    final barrier = Completer<void>();
+    _migrationReadBarrier = barrier;
+    // An existing worker must finish and close its own connection before the
+    // controller renames/seeds files. Its result is already obsolete.
+    _databaseGeneration++;
+    if (_passiveDatabaseOperations != 0) {
+      final drained = _passiveReadsDrained ??= Completer<void>();
+      await drained.future;
+    }
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      if (identical(_migrationReadBarrier, barrier)) {
+        _migrationReadBarrier = null;
+      }
+      barrier.complete();
+    };
+  }
+
+  bool get _configuredDatabaseIsOpen {
+    if (_db == null || _dbFilePath == null || path == null) return false;
+    final configuredPath = effectiveConfiguredDownloadRoot(appdata.settings[22]);
+    final effectiveRoot = configuredPath.isEmpty ? path! : configuredPath;
+    return _dbFilePath == '$effectiveRoot/download.db';
+  }
+
+  Future<void> _initializeCurrentRoot() async {
+    while (true) {
+      final active = _initializationTask;
+      if (active != null) {
+        await active;
+      } else {
+        late final Future<void> task;
+        task = _initializeCurrentRootHere().whenComplete(() {
+          if (identical(_initializationTask, task)) _initializationTask = null;
+        });
+        _initializationTask = task;
+        await task;
+      }
+      // Settings may change while path access or marker recovery is awaited.
+      // A joined init must not return with a connection for the previous root.
+      if (_configuredDatabaseIsOpen) return;
+    }
+  }
+
+  Future<void> _initializeCurrentRootHere() async {
+    // 085 B5：整目录 rename 的崩溃自愈读点必须固定在**打开活动库之前**。
+    // 否则 `_getPath()` 会先在错误的根上建目录、`_initDb()` 建空库，
+    // 崩溃现场被覆盖后再也判断不出该恢复哪个目录。
+    downloadManagerLifecycle ??= const _DownloadManagerLifecycle();
+    debugDownloadMigrationWriteDownloadRoot ??= _persistDownloadRootSetting;
+    await _recoverWholeRenameMarker();
     if (_db != null && _dbFilePath != null && path != null) {
-      final configuredPath =
-          appdata.settings[22].isEmpty ? path! : appdata.settings[22];
-      if (_dbFilePath == "$configuredPath/download.db") {
-        path = configuredPath;
+      final configuredPath = effectiveConfiguredDownloadRoot(appdata.settings[22]);
+      final effectiveRoot = configuredPath.isEmpty ? path! : configuredPath;
+      if (_dbFilePath == "$effectiveRoot/download.db") {
+        path = effectiveRoot;
         return;
       }
     }
@@ -225,14 +408,17 @@ class DownloadManager with _DownloadDb {
     if (_db != null && _dbFilePath == nextDbPath) {
       return;
     }
+    _databaseGeneration++;
     _db?.dispose();
     _db = sqlite3.open(nextDbPath);
     _dbFilePath = nextDbPath;
     _createTable();
     _clearLookupCaches();
+    await synchronizeDownloadDatabaseCoverOwners(_db!, path!);
   }
 
   void dispose() {
+    _databaseGeneration++;
     _db?.dispose();
     _db = null;
     _dbFilePath = null;
@@ -240,6 +426,10 @@ class DownloadManager with _DownloadDb {
   }
 
   String? get dbFilePath => _dbFilePath;
+
+  /// Lets asynchronous consumers reject results spanning a database reopen,
+  /// including a reopen at the same configured path.
+  int get databaseReadGeneration => _databaseGeneration;
 
   String _comicPath(String relativeDir) => '${path!}$pathSep$relativeDir';
 
@@ -253,6 +443,7 @@ class DownloadManager with _DownloadDb {
   }
 
   String _resolveDirectoryForId(String id, String rawFromDb) {
+    if (rawFromDb.isNotEmpty && _dirExists(rawFromDb)) return rawFromDb;
     if (path == null || _db == null) {
       return _DownloadDb.sanitizeFileName(
           rawFromDb.trim().isNotEmpty ? rawFromDb : id);
@@ -343,22 +534,45 @@ class DownloadManager with _DownloadDb {
   Future<void> deletePermanentlyByIds(List<String> ids) async {
     for (var id in ids) {
       final directory = getDirectory(id);
-      _deleteFromDb(id);
-      var comic = Directory("$path/$directory");
+      _ensureDownloadWriteAllowed(
+          rootPath: path, directory: directory, operation: 'deletePermanentlyByIds');
+      final item = await getComicOrNull(id);
+      final identity = item == null
+          ? null
+          : downloadedCoverIdentity(item) ??
+              localCoverIdentityForPath(_comicPath(directory));
+      final release = identity == null
+          ? null
+          : await CoverCache.instance
+              .preserveBeforeDelete(identity, coverPath: getCover(id).path);
       try {
-        await comic.delete(recursive: true);
-      } catch (e) {
-        if (e is! PathNotFoundException) {
-          rethrow;
+        final comic = Directory("$path/$directory");
+        try {
+          await comic.delete(recursive: true);
+        } catch (e) {
+          if (e is! PathNotFoundException) rethrow;
         }
+        _deleteFromDb(id);
+        if (identity != null) {
+          await removeLocalCoverSource(identity, comic.path);
+        }
+        forgetLocalCoverLocation(comic.path);
+      } finally {
+        await release?.call();
       }
     }
     _clearLookupCaches();
+    if (_db != null && path != null) {
+      await synchronizeDownloadDatabaseCoverOwners(_db!, path!);
+    }
   }
 
   void deleteDbRecordOnly(String id) {
     _deleteFromDb(id);
     _clearLookupCaches();
+    if (_db != null && path != null) {
+      unawaited(synchronizeDownloadDatabaseCoverOwners(_db!, path!));
+    }
   }
 
   int? rowIdFor(String id) {
@@ -383,6 +597,8 @@ class DownloadManager with _DownloadDb {
     DateTime? time,
     int? rowId,
   ]) {
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: 'upsertDbRecordOnly');
     if (rowId != null && rowId > 0) {
       _db!.execute('''
         insert or replace into download(
@@ -413,6 +629,11 @@ class DownloadManager with _DownloadDb {
 
   Future<String?> deleteEpisode(DownloadedItem comic, int ep) async {
     try {
+      // 公共删除入口在任何文件/DB 副作用前拒绝合并相关根；错误走既有返回串。
+      _ensureDownloadWriteAllowed(
+          rootPath: path,
+          directory: getDirectory(comic.id),
+          operation: 'deleteEpisode');
       if (comic.downloadedEps.length == 1) {
         return "Delete Error: only one downloaded episode";
       }
@@ -576,7 +797,8 @@ class DownloadManager with _DownloadDb {
     final hiddenIndex = LocalTrashStore.instance.hiddenIndexSync();
     for (final entry in entries) {
       if (entry is! Directory) continue;
-      final dirName = entry.uri.pathSegments.last;
+      final dirName = entry.uri.pathSegments
+          .lastWhere((s) => s.isNotEmpty, orElse: () => '');
       if (dirName.isEmpty ||
           dirName == 'download.db' ||
           dirName == '.picakeep_trash' ||
@@ -606,7 +828,8 @@ class DownloadManager with _DownloadDb {
       else if (hasSubdirImages) {
         for (final subEntry in subEntries) {
           if (subEntry is Directory && _hasImageFiles(subEntry)) {
-            final chName = subEntry.uri.pathSegments.last;
+            final chName = subEntry.uri.pathSegments
+                .lastWhere((s) => s.isNotEmpty, orElse: () => '');
             chapters.add(chName);
             downloadedChapters.add(chapters.length - 1);
           }
@@ -649,6 +872,53 @@ class DownloadManager with _DownloadDb {
     return dir.listSync().any((e) => _isImageFile(e));
   }
 
+  /// Loads metadata and resolves directory aliases without blocking frames.
+  /// A root change or database reopen invalidates an older in-flight result.
+  Future<List<DownloadedItem>> getAllAsync(
+          [String order = 'time', String direction = 'desc']) =>
+      _withPassiveDatabaseAccess(() => _getAllAsyncHere(order, direction));
+
+  Future<List<DownloadedItem>> _getAllAsyncHere(
+      String order, String direction) async {
+    if (_db == null || path == null || _dbFilePath == null) return [];
+    final root = path!;
+    final dbPath = _dbFilePath!;
+    final generation = _databaseGeneration;
+    final configuredRoot = appdata.settings[22];
+    bool isCurrent() =>
+        _databaseGeneration == generation &&
+        path == root &&
+        _dbFilePath == dbPath &&
+        _db != null &&
+        appdata.settings[22] == configuredRoot;
+    final DownloadListSnapshot snapshot;
+    try {
+      snapshot = await readDownloadListInBackground(
+        root: root,
+        databasePath: dbPath,
+        trashDatabasePath: LocalTrashStore.instance.databasePath,
+        order: order,
+        direction: direction.toLowerCase(),
+      );
+    } catch (_) {
+      if (!isCurrent()) return [];
+      rethrow;
+    }
+    if (!isCurrent()) return [];
+    final items = await buildDownloadListWithFrameBudget<DownloadedItem>(
+      rows: snapshot.rows,
+      isCurrent: isCurrent,
+      build: (row) => _getComicFromJson(
+        row['id'] as String,
+        row['json'] as String,
+        DateTime.fromMillisecondsSinceEpoch(row['time'] as int),
+        row['directory'] as String?,
+      ),
+    );
+    if (!isCurrent()) return [];
+    return items;
+  }
+
   List<DownloadedItem> getAll(
       [String order = 'time', String direction = 'desc']) {
     // Auto-init if _db is null (disposed after path change)
@@ -671,7 +941,7 @@ class DownloadManager with _DownloadDb {
     final dbPath = _dbFilePath ?? '$path/download.db';
     for (var e in result) {
       final rawId = (e['id'] as String? ?? '').trim();
-      final rawDirectory = (e['directory'] as String? ?? '').trim();
+      final rawDirectory = e['directory'] as String? ?? '';
       final item = _getComicFromJson(
         e['id'],
         e['json'],
@@ -740,6 +1010,7 @@ String _downloadRecordSubtitle(DownloadedItem item) {
 
 abstract mixin class _DownloadDb {
   Database? get _db;
+  String? get path;
 
   void _createTable() {
     _db!.execute('''
@@ -761,6 +1032,8 @@ abstract mixin class _DownloadDb {
           '[PicaKeep] _addToDb: Skipping invalid data (empty id or directory)');
       return;
     }
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: '_addToDb');
     _db!.execute('''
       insert or replace into download
       values (?,?,?,?,?,?,?)
@@ -773,9 +1046,43 @@ abstract mixin class _DownloadDb {
       item.comicSize,
       jsonEncode(item.toJson()),
     ]);
+    if (path != null) {
+      unawaited(synchronizeDownloadDatabaseCoverOwners(_db!, path!));
+    }
+  }
+
+  /// 数据库是否已打开。
+  ///
+  /// 供诊断使用：`isExists` / `getEpLength` 这类方法在 `_db == null` 时
+  /// **静默返回 false / 0**（而不是抛异常或自动初始化），于是阅读器会安静地
+  /// 落到"读不到图"的分支。把它们的状态暴露出来，才能一眼看出
+  /// "列表能显示、但点进去读不了"是不是这个原因。
+  bool get hasDatabase => _db != null;
+
+  /// 当前已打开 db 里的记录数（诊断用；未打开返回 -1）。
+  ///
+  /// 与 [hasDatabase] 配套：`hasDb=true` 只说明"打开了某个库"，
+  /// 真正要回答的是"打开的是不是那个有记录的库" —— 阅读器读不到本地图时，
+  /// 这两个值的组合能立刻区分"库没打开"与"打开的库不对"。
+  int get debugRecordCount {
+    final db = _db;
+    if (db == null) {
+      return -1;
+    }
+    try {
+      final rows = db.select('select count(*) as c from download');
+      return rows.isEmpty ? -1 : (rows.first['c'] as int? ?? -1);
+    } catch (_) {
+      return -1;
+    }
   }
 
   bool isExists(String id) {
+    // 43 号：41 号排查时加在这里的两条诊断 `print` 已移除
+    // （每次查询都打，噪音大于价值；"读到 0 张图"那类信号改由
+    // `_logEmptyEpisodeFiles` 在真正列到空时记一条 warning）。
+    // `hasDatabase` / `debugRecordCount` 两个 getter 保留：它们无副作用，
+    // 需要时仍可直接查。
     if (_db == null) {
       return false;
     }
@@ -787,46 +1094,24 @@ abstract mixin class _DownloadDb {
   }
 
   bool _hasDirectoryRecord(String directory) {
-    final normalized = directory.trim();
-    if (normalized.isEmpty) {
+    if (directory.isEmpty) {
       return false;
     }
     final result = _db!.select('''
       select 1 from download
       where directory = ?
       limit 1
-    ''', [normalized]);
+    ''', [directory]);
     return result.isNotEmpty;
   }
 
-  bool _looksLikeCanonicalDownloadId(String id) {
-    final value = id.trim();
-    return value.contains('-') ||
-        value.startsWith('jm') ||
-        value.startsWith('hitomi') ||
-        value.startsWith('nhentai') ||
-        value.startsWith('Ht') ||
-        value.isNum ||
-        RegExp(r'^[0-9a-fA-F]{24}$').hasMatch(value);
-  }
-
-  int _downloadRowPriority(String id, String directory) {
-    final normalizedId = id.trim();
-    final normalizedDirectory = directory.trim();
-    if (normalizedId.isEmpty) {
-      return -1;
-    }
-    if (_looksLikeCanonicalDownloadId(normalizedId) &&
-        normalizedId != normalizedDirectory) {
-      return 2;
-    }
-    if (_looksLikeCanonicalDownloadId(normalizedId)) {
-      return 1;
-    }
-    return 0;
-  }
+  int _downloadRowPriority(String id, String directory) =>
+      downloadRowPriority(id, directory);
 
   void _deleteFromDb(String id) {
+    final directory = _db == null ? null : getDirectory(id);
+    _ensureDownloadWriteAllowed(
+        rootPath: path, directory: directory, operation: '_deleteFromDb');
     _db!.execute('''
       delete from download
       where id = ?
@@ -885,23 +1170,8 @@ abstract mixin class _DownloadDb {
     return directory;
   }
 
-  static String sanitizeFileName(String name) {
-    if (name.isEmpty) return 'unknown';
-    String sanitized = name;
-    sanitized = sanitized.replaceAll(RegExp(r'[<>:"/\\|?*\u0000-\u001F]'), '_');
-    sanitized =
-        sanitized.replaceAll(RegExp(r'[\u3000-\u303F\uFF00-\uFFEF]'), '_');
-    sanitized = sanitized.replaceAll(RegExp(r'[【】《》「」『』〔〕【】〘〙〚〛]'), '_');
-    sanitized = sanitized.replaceAll(RegExp(r'[（）]'), '_');
-    if (sanitized.isEmpty) {
-      return 'unknown_${DateTime.now().millisecondsSinceEpoch}';
-    }
-    // 240 字节上限：留出去重后缀余量；与 online_download_manager.dart _safeName 保持同一上限
-    while (utf8.encode(sanitized).length > 240) {
-      sanitized = sanitized.substring(0, sanitized.length - 1);
-    }
-    return sanitized;
-  }
+  static String sanitizeFileName(String name) =>
+      sanitizeDownloadDirectoryName(name);
 }
 
 DownloadedItem? _getComicFromJson(

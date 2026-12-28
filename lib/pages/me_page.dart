@@ -1,25 +1,26 @@
 import 'dart:async';
-import 'dart:io';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/components/history_cover.dart';
+import 'package:picakeep/components/work_cover_image.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
+import 'package:picakeep/foundation/comic_source_settings.dart';
 import 'package:picakeep/foundation/history.dart';
 import 'package:picakeep/foundation/download.dart';
-import 'package:picakeep/foundation/download_author_resolver.dart';
-import 'package:picakeep/foundation/download_model.dart';
+import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
 import 'package:picakeep/foundation/local_library.dart';
-import 'package:picakeep/foundation/remote_library_data_source.dart';
+import 'package:picakeep/foundation/local_library_illust_view.dart';
 import 'package:picakeep/foundation/service_data_source.dart';
 import 'package:picakeep/tools/translations.dart';
-import 'package:picakeep/tools/read_history_helper.dart';
 import 'package:picakeep/foundation/image_favorites.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
-import 'accounts/accounts_page.dart';
+import 'accounts/account_page_route.dart';
 import 'tool_display_config.dart';
+import 'history_open.dart';
 import 'history_page.dart';
 import 'image_favorites.dart';
 import 'app_capabilities_page.dart';
@@ -29,6 +30,8 @@ import 'tools.dart';
 import 'download_page.dart';
 import 'downloading/downloading_page.dart';
 import 'local_library_page.dart';
+import 'lost_downloads_page.dart';
+import 'me_page_download_count_loader.dart';
 import 'online_comic/eh_comic_page_v2.dart';
 import 'online_comic/nhentai_comic_page_v2.dart';
 import 'online_comic/jm_comic_page_v2.dart';
@@ -48,6 +51,7 @@ class _MePageCachedState {
     required this.localLibraryCount,
     required this.imageFavoriteCount,
     required this.historyItems,
+    required this.historyTotal,
     required this.historyLoaded,
     required this.localLibraryCountLoaded,
     required this.remoteSummaryResolved,
@@ -58,6 +62,10 @@ class _MePageCachedState {
   final int? localLibraryCount;
   final int? imageFavoriteCount;
   final List<History> historyItems;
+
+  /// 历史记录**全量**条数（[historyItems] 只是最多 20 条的前缀）。
+  final int historyTotal;
+
   final bool historyLoaded;
   final bool localLibraryCountLoaded;
   final bool remoteSummaryResolved;
@@ -65,6 +73,29 @@ class _MePageCachedState {
 }
 
 class _MePageState extends State<MePage> {
+  bool _clearingCache = false;
+
+  Future<void> _confirmClearCache() async {
+    if (_clearingCache) return;
+    _clearingCache = true;
+    try {
+      final cleared = await confirmCacheCleanup(context,
+          title: '清除缓存',
+          description: '清理可回收的图片和阅读缓存。历史、收藏等记录、本地封面和正在使用的文件保留。',
+          onConfirmed: eraseCache);
+      if (cleared && mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('清理完成，已保留受保护和正在使用的文件')));
+      }
+    } catch (_) {
+      if (mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(
+            const SnackBar(content: Text('清理未完成，请稍后重试')));
+      }
+    } finally {
+      _clearingCache = false;
+    }
+  }
   static const Duration _historyLoadDelay = Duration.zero;
   static const Duration _historyCoverRevealDelay =
       kDebugMode ? Duration(milliseconds: 420) : Duration.zero;
@@ -82,8 +113,17 @@ class _MePageState extends State<MePage> {
   int? _localLibraryCount;
   int? _imageFavoriteCount;
   List<History> _historyItems = const <History>[];
+
+  /// 历史记录**全量**条数。
+  ///
+  /// 不能用 `_historyItems.length` 代替：那个列表只保留最近
+  /// [HistoryManager.recentLimit] 条用于卡片预览，计数会卡在 20。
+  int _historyTotal = 0;
   bool _historyLoaded = false;
-  bool _loadingDownloadCount = false;
+  late final MePageDownloadCountLoader _downloadCountLoader;
+  // 新旧页面可能短暂共存；销毁时只注销本实例注册的控制器。
+  late final SimpleController _pageController;
+  late final SimpleController _readingPreviewController;
   bool _localLibraryCountLoaded = false;
   bool _loadingRemoteSummary = false;
   bool _remoteSummaryResolved = false;
@@ -101,20 +141,49 @@ class _MePageState extends State<MePage> {
   void initState() {
     super.initState();
     AppStartupTrace.log('MePage.initState');
+    _downloadCountLoader = MePageDownloadCountLoader(
+      sourceVersion: () => (
+        App.dataPath,
+        App.localDataVersion.value,
+        DownloadManager().databaseReadGeneration,
+        appdata.settings.join('\u0000'),
+      ),
+      resolve: _resolveDownloadCount,
+      onValue: (total) {
+        if (!mounted) return;
+        // A read that followed a path switch already covers the refresh timer
+        // scheduled by that switch's notification.
+        _downloadCountLoadTimer?.cancel();
+        _downloadCountLoadTimer = null;
+        setState(() => _downloadCount = total);
+        _cacheCurrentState();
+      },
+      onError: (error, stack) {
+        Log.warning('MePage', 'load download count failed: $error');
+      },
+    );
     _restoreCachedState();
-    StateController.putSimpleController(() {
+    _pageController = StateController.putSimpleController(() {
       if (!mounted) {
         return;
       }
       setState(() {});
       _scheduleProgressiveLoads(forceRefresh: true);
     }, "me_page");
+    _readingPreviewController = StateController.putSimpleController(() {
+      if (!mounted) return;
+      _historyLoadTimer?.cancel();
+      _historyLoadTimer = Timer(_historyLoadDelay, _loadHistoryPreview);
+    }, HistoryManager.readingPreviewTag);
     App.localDataVersion.addListener(_handleLocalDataChanged);
     App.serviceConfigVersion.addListener(_handleServiceStateChanged);
     App.serviceRuntimeVersion.addListener(_handleServiceStateChanged);
     App.toolDisplayConfigVersion.addListener(_handleToolDisplayConfigChanged);
-    OnlineDownloadManager.instance.version
-        .addListener(_handleDownloadVersionChanged);
+    // 我页的账号卡与在线工具 sheet 都按 `isListed` 过滤；开关切换或导入配置
+    // 后必须立即重建，不能只在进入页面时算一次。
+    ComicSource.availabilityChanges
+        .addListener(_handleSourceAvailabilityChanged);
+    App.displaySettingsVersion.addListener(_handleDisplaySettingsChanged);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       AppStartupTrace.log('MePage.firstPostFrame');
       if (!mounted) {
@@ -128,15 +197,18 @@ class _MePageState extends State<MePage> {
   @override
   void dispose() {
     _cacheCurrentState();
+    _downloadCountLoader.dispose();
     _cancelScheduledLoads();
     App.localDataVersion.removeListener(_handleLocalDataChanged);
     App.serviceConfigVersion.removeListener(_handleServiceStateChanged);
     App.serviceRuntimeVersion.removeListener(_handleServiceStateChanged);
     App.toolDisplayConfigVersion
         .removeListener(_handleToolDisplayConfigChanged);
-    OnlineDownloadManager.instance.version
-        .removeListener(_handleDownloadVersionChanged);
-    StateController.remove<SimpleController>("me_page");
+    ComicSource.availabilityChanges
+        .removeListener(_handleSourceAvailabilityChanged);
+    App.displaySettingsVersion.removeListener(_handleDisplaySettingsChanged);
+    _pageController.dispose();
+    _readingPreviewController.dispose();
     super.dispose();
   }
 
@@ -149,6 +221,7 @@ class _MePageState extends State<MePage> {
     _localLibraryCount = cached.localLibraryCount;
     _imageFavoriteCount = cached.imageFavoriteCount;
     _historyItems = List<History>.of(cached.historyItems);
+    _historyTotal = cached.historyTotal;
     _historyLoaded = cached.historyLoaded;
     _localLibraryCountLoaded = cached.localLibraryCountLoaded;
     _remoteSummaryResolved = cached.remoteSummaryResolved;
@@ -161,6 +234,7 @@ class _MePageState extends State<MePage> {
       localLibraryCount: _localLibraryCount,
       imageFavoriteCount: _imageFavoriteCount,
       historyItems: List<History>.of(_historyItems),
+      historyTotal: _historyTotal,
       historyLoaded: _historyLoaded,
       localLibraryCountLoaded: _localLibraryCountLoaded,
       remoteSummaryResolved: _remoteSummaryResolved,
@@ -234,10 +308,6 @@ class _MePageState extends State<MePage> {
     _scheduleProgressiveLoads(forceRefresh: true);
   }
 
-  void _handleDownloadVersionChanged() {
-    if (mounted) setState(() {});
-  }
-
   void _handleServiceStateChanged() {
     _remoteSummaryLoadTimer?.cancel();
     _remoteSummaryLoadTimer = Timer(
@@ -253,18 +323,35 @@ class _MePageState extends State<MePage> {
     setState(() {});
   }
 
+  /// 来源可见性变化（R18 开关、源启停、导入配置）后重建账号卡与工具入口。
+  void _handleSourceAvailabilityChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {});
+  }
+
+  /// 纯显示设置变化后重建，保证切换后账号卡/工具入口立即生效。
+  void _handleDisplaySettingsChanged() {
+    if (!mounted) {
+      return;
+    }
+    setState(() {});
+  }
+
   Future<void> _loadHistoryPreview() async {
     try {
       final manager = HistoryManager();
       if (!manager.isInitialized) {
         await manager.init();
       }
-      final history = manager.getRecent();
+      final snapshot = manager.getRecentWithTotal();
       if (!mounted) {
         return;
       }
       setState(() {
-        _historyItems = history;
+        _historyItems = snapshot.recent;
+        _historyTotal = snapshot.total;
         _historyLoaded = true;
       });
       _cacheCurrentState();
@@ -274,6 +361,7 @@ class _MePageState extends State<MePage> {
         setState(() {
           _historyLoaded = true;
           _historyItems = const <History>[];
+          _historyTotal = 0;
         });
         _cacheCurrentState();
       }
@@ -285,16 +373,21 @@ class _MePageState extends State<MePage> {
       appdata.settings[managedDataSourceModeSettingIndex],
     );
     if (mode == managedDataSourceModeCurrentOnly) {
+      // ⚠️ **这三条分支都要过滤 Pixiv**，不能只改最后一条。
+      // 38 号第一次只改了托管分支，真机上（currentOnly 档）走的却是前两条，
+      // 用户反馈「已下载外面依旧是 6 条」—— 同一个语义在三处各写一遍，
+      // 漏一处就是现在这种"改了但没生效"。
       final localLibraryManager = LocalLibraryManager();
       if (await localLibraryManager
           .shouldBypassDirectDownloadManagerForCurrentDownloads()) {
-        return (await localLibraryManager
-                .getCurrentDownloadsWithShizukuFallback())
-            .length;
+        final items =
+            await localLibraryManager.getCurrentDownloadsWithShizukuFallback();
+        return items.where((item) => !isPixivDownloadRecord(item)).length;
       }
       final manager = DownloadManager();
       await manager.init();
-      return manager.getAll().length;
+      final items = await manager.getAllAsync();
+      return items.where((item) => !isPixivDownloadRecord(item)).length;
     }
 
     if (forceRefresh) {
@@ -303,28 +396,16 @@ class _MePageState extends State<MePage> {
       await LocalLibraryManager().ensureLoaded();
     }
     final items = await LocalLibraryManager().getAll();
-    return items.where((item) => !item.isAlbum).length;
+    // 计数要与「已下载」页的**列表口径一致** —— 那个列表已按 37 号过滤掉 Pixiv，
+    // 计数不跟着过滤就会出现"里面 3 条、外面说 6 部"
+    // （用户真机反馈原话：「虽然里面不显示插画项了但还是显示外面的数量」）。
+    return items
+        .where((item) => !item.isAlbum && !isPixivDownloadRecord(item))
+        .length;
   }
 
-  Future<void> _loadDownloadCount({bool forceRefresh = false}) async {
-    if (_loadingDownloadCount) {
-      return;
-    }
-    _loadingDownloadCount = true;
-    try {
-      final total = await _resolveDownloadCount(forceRefresh: forceRefresh);
-      if (mounted) {
-        setState(() {
-          _downloadCount = total;
-        });
-        _cacheCurrentState();
-      }
-    } catch (e) {
-      print('[PicaKeep] MePage: load download count failed: $e');
-    } finally {
-      _loadingDownloadCount = false;
-    }
-  }
+  Future<void> _loadDownloadCount({bool forceRefresh = false}) =>
+      _downloadCountLoader.load(forceRefresh: forceRefresh);
 
   Future<void> _loadLocalLibraryCount({bool forceRefresh = false}) async {
     try {
@@ -474,6 +555,13 @@ class _MePageState extends State<MePage> {
   }
 
   void _showOnlineToolsSheet(BuildContext context) {
+    final config = ComicSourceSettings.fromSettings(appdata.settings);
+    final ehentaiVisible = config.isSourceListed('ehentai');
+    final jmVisible = config.isSourceListed('jm');
+    // 「打开链接」对话框只识别 EH/NH/JM 链接；四个内置 R18 源任一可见就保留
+    // 入口，具体链接所属源是否可见在提交时按 isListed 拒绝（防旧路由/深链）。
+    final openLinkVisible =
+        builtInR18ComicSourceKeys.any((key) => config.isSourceListed(key));
     showModalBottomSheet(
       context: context,
       builder: (sheetCtx) => SafeArea(
@@ -483,14 +571,15 @@ class _MePageState extends State<MePage> {
             ListTile(
               title: Text('工具'.tl),
             ),
-            ListTile(
-              leading: const Icon(Icons.subscriptions),
-              title: Text('EH订阅'.tl),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                App.pushInner(() => const EhSubscriptionPage());
-              },
-            ),
+            if (ehentaiVisible)
+              ListTile(
+                leading: const Icon(Icons.subscriptions),
+                title: Text('EH订阅'.tl),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  App.pushInner(() => const EhSubscriptionPage());
+                },
+              ),
             ListTile(
               leading: const Icon(Icons.image_search_outlined),
               title: Text('图片搜索 [搜图bot酱]'.tl),
@@ -515,26 +604,43 @@ class _MePageState extends State<MePage> {
                     ));
               },
             ),
-            ListTile(
-              leading: const Icon(Icons.link),
-              title: Text('打开链接'.tl),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _showOpenLinkSheet(context);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.numbers),
-              title: Text('禁漫漫画ID'.tl),
-              onTap: () {
-                Navigator.pop(sheetCtx);
-                _showJmIdSheet(context);
-              },
-            ),
+            if (openLinkVisible)
+              ListTile(
+                leading: const Icon(Icons.link),
+                title: Text('打开链接'.tl),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _showOpenLinkSheet(context);
+                },
+              ),
+            if (jmVisible)
+              ListTile(
+                leading: const Icon(Icons.numbers),
+                title: Text('禁漫漫画ID'.tl),
+                onTap: () {
+                  Navigator.pop(sheetCtx);
+                  _showJmIdSheet(context);
+                },
+              ),
           ],
         ),
       ),
     );
+  }
+
+  /// 链接/工具入口的来源可见性防御。
+  ///
+  /// 入口可能已按 `isListed` 隐藏，但旧路由、已弹出的 sheet 或系统返回仍可能
+  /// 把一个隐藏来源的链接带到这里；提交时再拦一次，避免「入口没了但深链仍能
+  /// 打开」。
+  bool _ensureSourceListed(BuildContext context, String sourceKey) {
+    final listed = ComicSourceSettings.fromSettings(appdata.settings)
+        .isSourceListed(sourceKey);
+    if (listed) return true;
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(content: Text('该来源已隐藏，请先在设置中开启 R18 内置源'.tl)),
+    );
+    return false;
   }
 
   Future<void> _showOpenLinkSheet(BuildContext context) async {
@@ -574,18 +680,25 @@ class _MePageState extends State<MePage> {
     if (host.contains('e-hentai.org') || host.contains('exhentai.org')) {
       final segs = uri.pathSegments;
       if (segs.length >= 3 && segs[0] == 'g') {
+        if (!_ensureSourceListed(context, 'ehentai')) return;
         App.pushInner(() => EhentaiComicPageV2(result));
       }
     } else if (host.contains('nhentai')) {
       final m = RegExp(r'/g/(\d+)').firstMatch(uri.path);
-      if (m != null) App.pushInner(() => NhentaiComicPageV2(m.group(1)!));
+      if (m != null) {
+        if (!_ensureSourceListed(context, 'nhentai')) return;
+        App.pushInner(() => NhentaiComicPageV2(m.group(1)!));
+      }
     } else if (host.contains('18comic') ||
         host.contains('jmcomic') ||
         result.toLowerCase().contains('jm')) {
       final m = RegExp(r'/album/(\d+)|/(\d+)').firstMatch(uri.path);
       if (m != null) {
         final id = m.group(1) ?? m.group(2);
-        if (id != null) App.pushInner(() => JmComicPageV2(id));
+        if (id != null) {
+          if (!_ensureSourceListed(context, 'jm')) return;
+          App.pushInner(() => JmComicPageV2(id));
+        }
       }
     }
   }
@@ -640,11 +753,11 @@ class _MePageState extends State<MePage> {
     );
   }
 
-  String _historyTitle(int recentCount) {
+  String _historyTitle(int total) {
     if (!_historyLoaded) {
       return "历史记录".tl;
     }
-    return "${"历史记录".tl}($recentCount)";
+    return "${"历史记录".tl}($total)";
   }
 
   Widget _historyPlaceholder(BuildContext context) {
@@ -759,54 +872,6 @@ class _MePageState extends State<MePage> {
     );
   }
 
-  File _coverFile(History item) {
-    final cover = item.cover.trim();
-    if (cover.isNotEmpty && (cover.startsWith('/') || cover.contains(':\\'))) {
-      return File(cover);
-    }
-    try {
-      final file =
-          DownloadManager().getCoverFromCandidates(item.candidateDownloadIds());
-      if (file.existsSync()) {
-        return file;
-      }
-    } catch (_) {}
-    final localComic = LocalLibraryManager()
-        .findCachedByCandidates(item.candidateDownloadIds());
-    if (localComic != null) {
-      final coverPath = resolveLocalComicCoverPath(
-        localComic,
-        legacyTargets: item.candidateDownloadIds(),
-      );
-      if (coverPath.isNotEmpty) {
-        return File(coverPath);
-      }
-    }
-    return File('');
-  }
-
-  ImageProvider<Object>? _coverImageProvider(History item) {
-    final cover = item.cover.trim();
-    if (cover.startsWith('http://') || cover.startsWith('https://')) {
-      return NetworkImage(cover);
-    }
-    if (cover.isNotEmpty && (cover.startsWith('/') || cover.contains(':\\'))) {
-      return FileImage(File(cover));
-    }
-    final localComic = LocalLibraryManager()
-        .findCachedByCandidates(item.candidateDownloadIds());
-    if (localComic != null) {
-      final coverPath = resolveLocalComicCoverPath(
-        localComic,
-        legacyTargets: item.candidateDownloadIds(),
-      );
-      if (coverPath.isNotEmpty) {
-        return FileImage(File(coverPath));
-      }
-    }
-    return null;
-  }
-
   @override
   Widget build(BuildContext context) {
     return SizedBox.expand(
@@ -909,7 +974,7 @@ class _MePageState extends State<MePage> {
             children: [
               ListTile(
                 leading: const Icon(Icons.history),
-                title: Text(_historyTitle(history.length)),
+                title: Text(_historyTitle(_historyTotal)),
                 trailing: const Icon(Icons.chevron_right),
                 mouseCursor: SystemMouseCursors.click,
               ),
@@ -958,98 +1023,38 @@ class _MePageState extends State<MePage> {
   }
 
   Widget _buildCoverImage(BuildContext context, History item) {
-    final imageProvider = _coverImageProvider(item);
-    if (imageProvider != null) {
-      return Image(
-        image: imageProvider,
-        width: 96,
-        height: 128,
-        fit: BoxFit.cover,
-        filterQuality: FilterQuality.medium,
-        frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-          if (wasSynchronouslyLoaded || frame != null) {
-            return child;
-          }
-          return _historyPlaceholder(context);
-        },
-        errorBuilder: (context, error, stackTrace) {
-          return _historyPlaceholder(context);
-        },
-      );
-    }
-
-    final cover = _coverFile(item);
-    if (!cover.existsSync()) {
-      return _historyPlaceholder(context);
-    }
-    return Image.file(
-      cover,
-      width: 96,
-      height: 128,
-      fit: BoxFit.cover,
-      filterQuality: FilterQuality.medium,
-      frameBuilder: (context, child, frame, wasSynchronouslyLoaded) {
-        if (wasSynchronouslyLoaded || frame != null) {
-          return child;
-        }
-        return _historyPlaceholder(context);
-      },
-      errorBuilder: (context, error, stackTrace) {
-        return _historyPlaceholder(context);
+    return HistoryCoverBuilder(
+      key: ValueKey(item.target),
+      item: item,
+      builder: (context, provider) {
+        if (provider == null) return _historyPlaceholder(context);
+        return WorkCoverImage(
+          provider: provider,
+          width: 96,
+          height: 128,
+          placeholderBuilder: _historyPlaceholder,
+        );
       },
     );
   }
 
-  void _openComicFromHistory(BuildContext context, History history) async {
-    try {
-      final localLibraryManager = LocalLibraryManager();
-      DownloadedItem? comic = await localLibraryManager
-          .findByCandidates(history.candidateDownloadIds());
-      if (comic == null &&
-          await localLibraryManager.shouldUseDirectCurrentDownloadManager()) {
-        final dm = DownloadManager();
-        await dm.init();
-        comic = await dm
-            .getComicOrNullFromCandidates(history.candidateDownloadIds());
-      }
-      comic ??= await const RemoteLibraryDataSource()
-          .findByCandidates(history.candidateDownloadIds());
-      if (comic != null) {
-        if (!context.mounted) return;
-        await ensureHistoryBeforeRead(
-          comic,
-          legacyTargets: history.candidateDownloadIds(),
-        );
-        if (mounted) {
-          setState(() {
-            final cover = resolveLocalComicCover(
-              comic!,
-              legacyTargets: history.candidateDownloadIds(),
-            );
-            history.target = comic.id;
-            history.title = comic.name;
-            history.subtitle = resolveDownloadedAuthors(comic).join(', ');
-            if (cover.existsSync()) {
-              history.cover = cover.path;
-            }
-          });
-          _cacheCurrentState();
-        }
-        if (!context.mounted) return;
-        await App.pushInner(
-          () => comic!.createReadingPage(ep: history.ep, page: history.page),
-        );
-      } else if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          SnackBar(content: Text("未找到该漫画".tl)),
-        );
-      }
-    } catch (e) {
-      print('[PicaKeep] MePage: _openComicFromHistory failed: $e');
-    }
+  Future<void> _openComicFromHistory(
+      BuildContext context, History history) async {
+    await openHistoryTarget(context, history);
+    if (!mounted) return;
+    // 最近 20 条 + 总数按 db 重查（阅读会更新 time/ep，卡片排序需刷新）。
+    await _loadHistoryPreview();
   }
 
   Widget _buildDownloadingCard(BuildContext context) {
+    // 下载进度只影响队列摘要，不能每次通知都重建历史封面横条。
+    return ValueListenableBuilder<int>(
+      valueListenable: OnlineDownloadManager.instance.version,
+      builder: (context, _, __) => _buildDownloadingSummary(context),
+    );
+  }
+
+  Widget _buildDownloadingSummary(BuildContext context) {
     final manager = OnlineDownloadManager.instance;
     final activeTasks = manager.tasks
         .where((t) => !t.completed && !t.cancelled && t.error == null)
@@ -1085,15 +1090,22 @@ class _MePageState extends State<MePage> {
   }
 
   Widget _buildAccountCard(BuildContext context) {
-    final loggedSources = ComicSource.sources
-        .where((source) => source.account != null && source.isLoggedIn)
-        .toList(growable: false);
+    final loggedSources = loggedInAccountSources();
     return _MePageCard(
-      icon: const Icon(Icons.account_circle_outlined),
-      title: '账号'.tl,
-      description: loggedSources.isEmpty
-          ? _buildCardDescriptionText('未登录 · 点击管理'.tl)
-          : Wrap(
+      icon: const Icon(Icons.switch_account),
+      title: '账号管理'.tl,
+      description: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          _buildCardDescriptionText(
+            '已登录 @n 个账号'.tlParams({'n': '${loggedSources.length}'}),
+          ),
+          const SizedBox(height: 6),
+          if (loggedSources.isEmpty)
+            _buildCardDescriptionText('未登录'.tl)
+          else
+            Wrap(
               spacing: 8,
               runSpacing: 6,
               children: [
@@ -1120,14 +1132,9 @@ class _MePageState extends State<MePage> {
                   ),
               ],
             ),
-      onTap: () => Navigator.of(context)
-          .push(
-        MaterialPageRoute(
-          settings: const RouteSettings(name: 'AccountsPage'),
-          builder: (_) => const AccountsPage(),
-        ),
-      )
-          .then((_) {
+        ],
+      ),
+      onTap: () => showAccountsPage(context).then((_) {
         if (mounted) {
           setState(() {});
         }
@@ -1239,30 +1246,14 @@ class _MePageState extends State<MePage> {
           return () => Navigator.of(context).push(
                 MaterialPageRoute(builder: (_) => const TrashPage()),
               );
-        case clearCacheToolId:
-          return () {
-            unawaited(eraseCache().then((_) {
-              if (!context.mounted) {
-                return;
-              }
-              final messenger = ScaffoldMessenger.of(context);
-              messenger.hideCurrentSnackBar();
-              messenger.showSnackBar(
-                SnackBar(
-                  content: Text('缓存已清理'.tl),
-                  duration: const Duration(seconds: 1),
-                ),
+        case lostDownloadsToolId:
+          // 084：不补这个 case 时 `quickLabel` 会在快捷区留一个点不动的 chip
+          // （未知 id 在这里 return null）。
+          return () => Navigator.of(context).push(
+                MaterialPageRoute(builder: (_) => const LostDownloadsPage()),
               );
-            }));
-            final messenger = ScaffoldMessenger.of(context);
-            messenger.hideCurrentSnackBar();
-            messenger.showSnackBar(
-              SnackBar(
-                content: Text('正在清理缓存'.tl),
-                duration: const Duration(seconds: 10),
-              ),
-            );
-          };
+        case clearCacheToolId:
+          return () => unawaited(_confirmClearCache());
         default:
           return null;
       }
@@ -1494,3 +1485,15 @@ class _MePageCard extends StatelessWidget {
     );
   }
 }
+
+/// 具备账号能力、当前已登录且来源应显示的源，顺序沿用注册表。
+///
+/// 我页「账号管理」卡片的数量与标签都取自这一个来源，保证二者不会分叉。
+/// `isListed` 过滤与账号页保持一致：R18 开关关闭时隐藏源账号不在这里计数。
+@visibleForTesting
+List<ComicSource> loggedInAccountSources() => ComicSource.sources
+    .where(
+      (source) =>
+          source.account != null && source.isLoggedIn && source.isListed,
+    )
+    .toList(growable: false);

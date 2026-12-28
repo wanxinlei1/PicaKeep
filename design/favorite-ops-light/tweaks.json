@@ -1,0 +1,47 @@
+{
+  "tweaks": [
+    {
+      "id": "sheet-height",
+      "label": "面板高度",
+      "var": "--sheet-height",
+      "min": 52,
+      "max": 86,
+      "step": 1,
+      "unit": "%",
+      "value": 68,
+      "note": "底部面板占屏幕高度的比例"
+    },
+    {
+      "id": "density",
+      "label": "疏密",
+      "var": "--density",
+      "min": 0.85,
+      "max": 1.2,
+      "step": 0.05,
+      "value": 1,
+      "note": "收藏夹行高、组头与组间距的倍数"
+    },
+    {
+      "id": "radius",
+      "label": "圆角",
+      "var": "--radius-md",
+      "min": 4,
+      "max": 20,
+      "step": 1,
+      "unit": "px",
+      "value": 12,
+      "note": "收藏夹行、按钮、输入框、封面的圆角"
+    },
+    {
+      "id": "gutter",
+      "label": "边距",
+      "var": "--gutter",
+      "min": 12,
+      "max": 28,
+      "step": 2,
+      "unit": "px",
+      "value": 16,
+      "note": "面板与列表内容的左右边距"
+    }
+  ]
+}

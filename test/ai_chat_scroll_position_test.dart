@@ -10,6 +10,8 @@ import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/pages/ai/ai_chat_page.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 /// 12/13/15号计划：AI 聊天页滚动定位语义的 widget 测试。
 ///
 /// 13号计划将"切 tab 回来到底部"改为"切 tab 也保存并恢复阅读位置"，
@@ -24,6 +26,10 @@ import 'package:shared_preferences/shared_preferences.dart';
 /// - 恢复历史位置改成断言"离开时顶部那条消息又回到了顶部"（index 语义），
 ///   像素值不再要求逐像素相等。
 ///
+/// 2026-12-14 真机反馈：正文滚到底时最后一行紧贴输入框上沿、没有任何间距。
+/// 消息列表 bottom padding 由 4 改成 52（≈ 右下两个悬浮按钮总高的一半），
+/// 本文件增加「滚到底后正文底边到输入区顶边 ≈52」的几何断言防回归。
+///
 /// 用真实 AiChatPage + 真实 AiConversationStore（数据目录指向临时目录）跑，
 /// 不打网络：只有 send() 会调 LLM，本测试全部走"预置会话文件 → 读取"路径。
 void main() {
@@ -36,6 +42,7 @@ void main() {
   late Directory tempDir;
 
   setUpAll(() async {
+    configureCoverLifecycleSqlite();
     tempDir = Directory.systemTemp.createTempSync('ai_chat_scroll_test');
     App.dataPath = tempDir.path;
     SharedPreferences.setMockInitialValues({});
@@ -49,7 +56,14 @@ void main() {
     await _seedConversation(id: _switchCaseAId, title: _switchCaseATitle);
     await _seedConversation(id: _switchCaseAId2, title: _switchCaseATitle2);
     await _seedConversation(id: _switchCaseBId, title: _switchCaseBTitle);
-    await _seedConversation(id: _anchorCaseLongId, title: _anchorCaseLongTitle);
+    // 111 号计划：AI 正文去气泡后按 v8 全宽排版，同一条消息比旧气泡更矮，
+    // 「锚点停在历史位置」用例需要更长的会话才够测出 >2 的深历史锚点。
+    // 这里只加深本用例的会话条数，断言语义不变。
+    await _seedConversation(
+      id: _anchorCaseLongId,
+      title: _anchorCaseLongTitle,
+      messageCount: 60,
+    );
     await _seedConversation(id: _anchorCaseMidId, title: _anchorCaseMidTitle);
     await _seedConversation(id: _anchorCaseMid2Id, title: _anchorCaseMid2Title);
     await _seedConversation(
@@ -57,9 +71,15 @@ void main() {
       title: _anchorCaseShortTitle,
       messageCount: 3,
     );
+    // 2026-12-14 真机反馈用例：正文底部与输入区之间的留白（列表 bottom padding）。
+    await _seedConversation(
+      id: _bottomPadCaseId,
+      title: _bottomPadCaseTitle,
+    );
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     try {
       tempDir.deleteSync(recursive: true);
     } catch (_) {}
@@ -71,7 +91,8 @@ void main() {
     await _pumpChatPage(tester);
 
     final first = _requireMessageController(tester);
-    expect(first.position.maxScrollExtent, greaterThan(0),
+    expect(first.position.maxScrollExtent - first.position.minScrollExtent,
+        greaterThan(0),
         reason: '预置 30 条消息应撑出可滚动区域');
     expect(first.offset, closeTo(first.position.maxScrollExtent, 1),
         reason: '首次加载（无记忆位置）应落在最底部');
@@ -155,6 +176,47 @@ void main() {
         reason: '短会话的首条消息应可见');
   });
 
+  testWidgets('滚到底后正文底边到输入区顶边保留约 52px 留白', (tester) async {
+    // 2026-12-14 真机反馈：正文滚到底时最后一行紧贴输入框上沿，没有任何间距。
+    // 目标留白 ≈ 右下两个悬浮按钮（下载队列 + 回到最新）总高的一半：
+    // 各 48 高、中间 8 → 104/2 = 52，故消息列表 bottom padding 由 4 提到 52。
+    await AiConversationStore.saveLastActiveId(_bottomPadCaseId);
+    await _pumpChatPage(tester);
+
+    final controller = _requireMessageController(tester);
+    expect(controller.offset, closeTo(controller.position.maxScrollExtent, 1),
+        reason: '首次访问应落在最底部，才量得到正文底边');
+
+    // 无错误条 / 队列行时，消息列表视口底边就是输入区外壳手势层顶边
+    // （外壳本体再往下 6 = composerOuterPadding.top）。
+    final listRect = tester.getRect(find.byType(ScrollablePositionedList).first);
+    final composerTop =
+        tester.getRect(find.byKey(const ValueKey('ai-composer-swipe'))).top;
+    expect(composerTop, closeTo(listRect.bottom, 0.5),
+        reason: '消息列表视口底边应与输入区顶边重合，实测 '
+            'list=${listRect.bottom} composer=$composerTop');
+
+    // 最后一条消息的 item 矩形：_MessageBubble 是 itemBuilder 返回的最外层，
+    // 私有类用 runtimeType 名匹配（与 initial_anchor 用例的 _MiniIndexBar 同法）。
+    final lastItemRect = tester.getRect(
+      find
+          .ancestor(
+            of: find.textContaining('第 29 条消息'),
+            matching: find.byWidgetPredicate(
+                (w) => w.runtimeType.toString() == '_MessageBubble'),
+          )
+          .first,
+    );
+
+    final gap = composerTop - lastItemRect.bottom;
+    expect(gap, greaterThanOrEqualTo(48),
+        reason: '正文底边到输入区顶边至少留 48px（约两个悬浮按钮总高一半），'
+            '实测 $gap');
+    expect(gap, closeTo(52, 1),
+        reason: '列表 bottom padding 52 应原样体现为正文底边到输入区顶边的'
+            '间距，实测 $gap');
+  });
+
   testWidgets('锚点停在历史位置时切到贴底会话仍落在真底部', (tester) async {
     // 15号计划专项用例：切会话不会重建 ScrollablePositionedList 的 State，
     // 锚点 positionedIndex 会带着上一个会话的历史 index 进入新会话。
@@ -230,6 +292,8 @@ const _anchorCaseMid2Id = 'scroll-case-anchor-mid2';
 const _anchorCaseMid2Title = '滚动用例-锚点中转会话2';
 const _anchorCaseShortId = 'scroll-case-anchor-short';
 const _anchorCaseShortTitle = '滚动用例-锚点短会话';
+const _bottomPadCaseId = 'scroll-case-bottom-pad';
+const _bottomPadCaseTitle = '滚动用例-底部留白';
 
 Future<void> _seedConversation({
   required String id,

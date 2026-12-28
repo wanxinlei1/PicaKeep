@@ -1,3 +1,4 @@
+import 'package:picakeep/foundation/ai/local_library_ai_query.dart';
 import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/download_author_resolver.dart';
 import 'package:picakeep/foundation/history.dart';
@@ -54,8 +55,12 @@ class SearchLocalTool extends AiTool {
     await localManager.ensureLoaded();
 
     if (scope == _Scope.all || scope == _Scope.favorites) {
+      // 只读工具：已 ready 就不再 init。`LocalFavoritesManager.init()` 会重开两库并
+      // 重跑 schema 修补/迁移/归属收敛，模型一轮里可能连续调多次本工具，无条件
+      // init 会把用户的收藏写操作反复挡在队列后面。`ensureReady()` 已 ready 时只等
+      // 一次上下文租约，未 ready 时才初始化。
       final favManager = LocalFavoritesManager();
-      await favManager.init();
+      await favManager.ensureReady();
       for (final fav in favManager.search(keyword)) {
         final comic = fav.comic;
         final localItem =
@@ -66,7 +71,7 @@ class SearchLocalTool extends AiTool {
           'id': comic.target,
           'title': comic.name,
           'author': comic.author,
-          'source': '${comic.type.name} · ${fav.folder}',
+          'source': _favoriteSourceLine(comic.type.name, fav.folder),
           'downloaded': localItem != null,
         });
       }
@@ -104,6 +109,18 @@ class SearchLocalTool extends AiTool {
     }
 
     return AiToolResult.success({'items': items});
+  }
+
+  /// 收藏项的人读来源行：`来源 · 分组/收藏夹`（分组取不到时退回 `来源 · 收藏夹`）。
+  ///
+  /// 分组只在**真取到**时才拼进去：服务未就绪或该夹不在已提交快照里就省略，
+  /// 不猜成默认分组。保持既有 `A · B` 的分隔风格，旧格式仍可被模型读懂。
+  String _favoriteSourceLine(String sourceName, String folder) {
+    final groupName = aiFavoriteGroupOf(folder).groupName;
+    if (groupName == null) {
+      return '$sourceName · $folder';
+    }
+    return '$sourceName · $groupName/$folder';
   }
 
   Map<String, Object?> _downloadedItemJson(DownloadedItem item) => {

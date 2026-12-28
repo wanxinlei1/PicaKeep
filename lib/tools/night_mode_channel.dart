@@ -21,7 +21,7 @@ class NightModeChannel {
   static final NightModeChannel instance = NightModeChannel._();
 
   static const MethodChannel _channel =
-      MethodChannel('lingxue.picakeep/night_mode');
+      MethodChannel('shiki.picakeep/night_mode');
 
   Future<void> setMode(String mode) async {
     if (!App.isAndroid) {

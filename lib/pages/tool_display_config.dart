@@ -39,6 +39,15 @@ const appCapabilitiesToolId = 'app_capabilities';
 const trashToolId = 'trash';
 const clearCacheToolId = 'clear_cache';
 const archiveSettingsToolId = 'archive_settings';
+
+/// 084：已丢失的漫画（download.db 有记录、磁盘页图已没）。
+const lostDownloadsToolId = 'lost_downloads';
+
+/// venera 导入管理：查看导入时匹配到的覆盖 / 未覆盖条目。
+const veneraImportManagementToolId = 'venera_import_management';
+
+/// 测试专用：图标动效实验室。**永远可见**，不受工具定制里的显隐设置影响。
+const iconMotionLabToolId = 'icon_motion_lab';
 const onlineToolsToolId = 'online_tools';
 // 在线工具子项
 const ehSubscriptionToolId = 'eh_subscription';
@@ -103,6 +112,27 @@ const List<ToolDisplayDefinition> allToolDisplayDefinitions = [
     title: '压缩包设置',
     subtitle: '自动解密、密码管理',
     quickLabel: '压缩包',
+  ),
+  ToolDisplayDefinition(
+    id: lostDownloadsToolId,
+    icon: Icons.heart_broken_outlined,
+    title: '已丢失的漫画',
+    subtitle: '下载记录还在，文件已经没了',
+    quickLabel: '丢失漫画',
+  ),
+  ToolDisplayDefinition(
+    id: iconMotionLabToolId,
+    icon: Icons.animation,
+    title: '动效实验室',
+    subtitle: '测试收藏轻提示的图标填充动效与配色（测试用）',
+    quickLabel: '动效实验室',
+  ),
+  ToolDisplayDefinition(
+    id: veneraImportManagementToolId,
+    icon: Icons.swap_horiz,
+    title: 'venera 导入管理',
+    subtitle: '管理从 venera 导入的覆盖 / 未覆盖条目',
+    quickLabel: '导入管理',
   ),
 ];
 
@@ -171,12 +201,16 @@ List<String> decodeExternalToolOrder(String? raw) {
 }
 
 List<String> decodeExternalToolVisibility(String? raw) {
-  if (raw == null || raw.trim().isEmpty) {
-    return List<String>.from(defaultVisibleExternalToolIds);
+  final visible = raw == null || raw.trim().isEmpty
+      ? List<String>.from(defaultVisibleExternalToolIds)
+      : _decodeToolIdList(
+          raw,
+        ).where(allExternalToolIds.contains).toList(growable: false);
+  // 测试入口强制可见：老用户的设置里没有它，也必须能看到。
+  if (!visible.contains(iconMotionLabToolId)) {
+    return <String>[...visible, iconMotionLabToolId];
   }
-  return _decodeToolIdList(
-    raw,
-  ).where(allExternalToolIds.contains).toList(growable: false);
+  return visible;
 }
 
 String normalizeExternalToolOrderSetting(String? raw) {

@@ -1,9 +1,6 @@
 part of pica_reader;
 
 extension ToolBar on ComicReadingPage {
-  bool get isReversed =>
-      appdata.settings[9] == "2" || appdata.settings[9] == "6";
-
   Future<void> _showLocalAlbumImageSortDialog(
     ComicReadingPageLogic logic,
     BuildContext context,
@@ -73,7 +70,7 @@ extension ToolBar on ComicReadingPage {
                       width: 8,
                     ),
                     IconButton.filledTonal(
-                        onPressed: () => !isReversed
+                        onPressed: () => !logic.isReversedPageMode
                             ? logic.jumpToLastChapter()
                             : logic.jumpToNextChapter(),
                         icon: const Icon(Icons.first_page)),
@@ -81,7 +78,7 @@ extension ToolBar on ComicReadingPage {
                       child: buildSlider(logic),
                     ),
                     IconButton.filledTonal(
-                        onPressed: () => !isReversed
+                        onPressed: () => !logic.isReversedPageMode
                             ? logic.jumpToNextChapter()
                             : logic.jumpToLastChapter(),
                         icon: const Icon(Icons.last_page)),
@@ -169,25 +166,27 @@ extension ToolBar on ComicReadingPage {
                         icon: const Icon(Icons.favorite_outline),
                         onPressed: () async {
                           try {
-                            final id =
-                                "${logic.data.sourceKey}-${logic.data.id}";
-                            var image = await _persistentCurrentImage();
+                            final image = await _persistentCurrentImage();
                             if (image != null) {
+                              final selected = image.selected;
+                              final identity = selected.source.identity;
+                              final id = selected.workId;
                               var otherInfo = <String, dynamic>{};
-                              otherInfo["eps"] =
-                                  readingData.eps?.keys.toList() ?? [];
-                              otherInfo["url"] = logic.urls[logic.index - 1];
-                              otherInfo["sourceKey"] = logic.data.sourceKey;
-                              otherInfo["downloadId"] = logic.data.downloadId;
+                              otherInfo["eps"] = selected.eps;
+                              otherInfo["url"] = selected.url;
+                              otherInfo["sourceKey"] = identity.sourceKey;
+                              otherInfo["downloadId"] = identity.downloadId;
+                              otherInfo["sourceVersion"] =
+                                  identity.sourceVersion;
                               var favorite = ImageFavorite(
                                   id,
-                                  image,
-                                  readingData.title,
-                                  logic.order,
-                                  logic.index,
+                                  image.path,
+                                  selected.title,
+                                  identity.episode,
+                                  identity.page + 1,
                                   otherInfo);
                               if (!ImageFavoriteManager.exist(
-                                  id, logic.order, logic.index)) {
+                                  id, identity.episode, identity.page + 1)) {
                                 ImageFavoriteManager.add(favorite);
                                 showToast(message: "已添加至图片收藏".tl);
                               } else {
@@ -195,6 +194,11 @@ extension ToolBar on ComicReadingPage {
                                 showToast(message: "已取消图片收藏".tl);
                               }
                             }
+                          } on HistoryWriteBlocked catch (e) {
+                            // 126：图片收藏与历史共用 history.db；合并/写屏障
+                            // 期间拒绝写入时给可读提示，不绕过屏障、不吞其它异常。
+                            showToast(
+                                message: '暂时不能修改图片收藏：${e.message}');
                           } catch (e) {
                             showToast(message: e.toString());
                           }
@@ -247,6 +251,7 @@ extension ToolBar on ComicReadingPage {
           );
 
           child = Material(
+            key: const ValueKey('reader-bottom-toolbar'),
             borderRadius: const BorderRadius.only(
                 topLeft: Radius.circular(16), topRight: Radius.circular(16)),
             surfaceTintColor: Theme.of(context).colorScheme.surfaceTint,
@@ -285,12 +290,14 @@ extension ToolBar on ComicReadingPage {
       return CustomSlider(
         value: logic.index.toDouble(),
         min: 1,
-        reversed: isReversed,
+        reversed: logic.isReversedPageMode,
         max: logic.urls.length.toDouble(),
         divisions: logic.urls.length - 1,
         onChanged: (i) {
-          logic.index = i.toInt();
-          logic.jumpToPage(i.toInt());
+          // 拖条是连续拖动：每次 move 都直接定位到最新目标（专用入口），
+          // 不经过通用的邻页预跳+300ms 动画；页码写入与预载/历史仍由
+          // scrubToPage 内部复用既有 index setter，同目标重复 move 会被去重。
+          logic.scrubToPage(i.toInt());
           logic.update(["ToolBar"]);
         },
       );
@@ -303,15 +310,19 @@ extension ToolBar on ComicReadingPage {
 
   Iterable<Widget> buildButtons(
       ComicReadingPageLogic logic, BuildContext context) sync* {
+    // 宽屏悬浮箭头/关闭按钮直接画在背景与图片上，没有 Material 的
+    // onSurfaceVariant 兜底；必须显式用当前阅读器背景的前景色。
+    final background = _readerBackgroundThemeOf(context);
     if (context.width > context.height &&
         appdata.appSettings.showButtonsInReader) {
-      if (appdata.settings[9] != "4" &&
+      if (!logic.isContinuousPageMode &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           left: 12,
           top: MediaQuery.of(context).size.height / 2 - 25,
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_left),
+            color: background.foreground,
             onPressed: () {
               if (appdata.appSettings.flipPageWithClick) {
                 return;
@@ -328,13 +339,14 @@ extension ToolBar on ComicReadingPage {
           ),
         );
       }
-      if (appdata.settings[9] != "4" &&
+      if (!logic.isContinuousPageMode &&
           logic.readingMethod != ReadingMethod.topToBottom) {
         yield Positioned(
           right: 12,
           top: MediaQuery.of(context).size.height / 2 - 25,
           child: Button.icon(
             icon: const Icon(Icons.keyboard_arrow_right),
+            color: background.foreground,
             onPressed: () {
               if (appdata.settings[0] == "1") {
                 return;
@@ -356,6 +368,7 @@ extension ToolBar on ComicReadingPage {
         top: 4 + MediaQuery.of(context).padding.top,
         child: IconButton(
           iconSize: 24,
+          color: background.foreground,
           icon: const Icon(Icons.close),
           onPressed: () => unawaited(App.maybePopActiveRoute(context: context)),
         ),
@@ -449,6 +462,7 @@ extension ToolBar on ComicReadingPage {
   ///显示当前的章节和页面位置
   Widget buildPageInfoText(
       ComicReadingPageLogic comicReadingPageLogic, BuildContext context) {
+    final background = _readerBackgroundThemeOf(context);
     return Positioned(
       bottom: 13,
       left: 25,
@@ -473,17 +487,14 @@ extension ToolBar on ComicReadingPage {
                   foreground: Paint()
                     ..style = PaintingStyle.stroke
                     ..strokeWidth = 1.4
-                    ..color = (useDarkBackground ||
-                            Theme.of(context).brightness == Brightness.dark)
-                        ? Colors.black
-                        : Colors.white,
+                    ..color = background.outline,
                 ),
               ),
               Text(
                 text,
                 style: TextStyle(
                   fontSize: 14,
-                  color: useDarkBackground ? Colors.white : null,
+                  color: background.foreground,
                 ),
               ),
             ],

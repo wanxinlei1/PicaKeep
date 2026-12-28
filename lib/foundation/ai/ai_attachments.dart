@@ -9,6 +9,7 @@
 library;
 
 import 'dart:io';
+import 'dart:convert';
 import 'dart:math' as math;
 import 'dart:ui' as ui;
 
@@ -22,6 +23,86 @@ const aiAttachmentMaxBytes = 1536 * 1024;
 
 /// 附件长边上限（px），超过则等比缩到该值再重编码。
 const aiAttachmentMaxEdge = 1600;
+const aiAttachmentMaxCount = 4;
+int _toolAttachmentSequence = 0;
+
+bool _ownedAttachmentRef(String id, String ref) =>
+    RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id) &&
+    ref.startsWith('$id/') &&
+    ref.split('/').length == 2 &&
+    !ref.contains('..') &&
+    !ref.contains('\\');
+
+Future<void> writeAiPendingAttachments(String id, Iterable<String> refs) async {
+  if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return;
+  final safe =
+      refs.where((ref) => _ownedAttachmentRef(id, ref)).toSet().toList();
+  try {
+    final file = File(
+        '${aiAttachmentsRoot()}${Platform.pathSeparator}$id${Platform.pathSeparator}pending.json');
+    if (safe.isEmpty) {
+      if (await file.exists()) await file.delete();
+    } else {
+      await file.parent.create(recursive: true);
+      await file.writeAsString(jsonEncode(safe), flush: true);
+    }
+  } catch (_) {
+    /* A text queue remains recoverable even if cleanup metadata fails. */
+  }
+}
+
+Future<void> cleanAiPendingAttachments(String id, Set<String> published) async {
+  if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(id)) return;
+  try {
+    final file = File(
+        '${aiAttachmentsRoot()}${Platform.pathSeparator}$id${Platform.pathSeparator}pending.json');
+    if (!await file.exists()) return;
+    final refs = (jsonDecode(await file.readAsString()) as List)
+        .whereType<String>()
+        .where(
+            (ref) => _ownedAttachmentRef(id, ref) && !published.contains(ref))
+        .toList();
+    await deleteAiAttachmentFiles(refs);
+    await file.delete();
+  } catch (_) {
+    /* Cold start cleanup must not prevent opening the conversation. */
+  }
+}
+
+/// Persists trusted tool bytes through the same compression path as user images.
+/// The caller owns publication: stale/aborted output is removed before return.
+Future<String> persistAiToolImage(String conversationId, Uint8List bytes,
+    {required bool Function() isCurrent}) async {
+  if (!RegExp(r'^[a-zA-Z0-9_-]+$').hasMatch(conversationId)) {
+    throw StateError('无效会话附件目录');
+  }
+  if (bytes.length > 8 * 1024 * 1024 || !isCurrent()) {
+    throw StateError('封面过大或请求已失效');
+  }
+  final processed = await _compressAiAttachment(bytes, maximumPixels: 16 << 20);
+  if (!isCurrent()) {
+    throw StateError('封面请求已失效');
+  }
+  final dir = Directory(
+      '${aiAttachmentsRoot()}${Platform.pathSeparator}$conversationId');
+  await dir.create(recursive: true);
+  final name =
+      'cover_${DateTime.now().microsecondsSinceEpoch}_${_toolAttachmentSequence++}${processed.ext}';
+  final ref = '$conversationId/$name';
+  final file = File(resolveAiAttachmentPath(ref));
+  try {
+    await file.writeAsBytes(processed.bytes, flush: true);
+    if (!isCurrent()) {
+      throw StateError('封面请求已失效');
+    }
+    return ref;
+  } catch (_) {
+    if (await file.exists()) {
+      await file.delete();
+    }
+    rethrow;
+  }
+}
 
 /// 附件根目录：{App.dataPath}/ai_conversations/attachments
 String aiAttachmentsRoot() =>
@@ -88,8 +169,7 @@ Future<List<String>> persistAiAttachments(
       final bytes = await File(source).readAsBytes();
       final processed = await _compressAiAttachment(bytes);
       final fileName = '${timestamp}_$i${processed.ext}';
-      final file =
-          File('${targetDir.path}${Platform.pathSeparator}$fileName');
+      final file = File('${targetDir.path}${Platform.pathSeparator}$fileName');
       await file.writeAsBytes(processed.bytes);
       writtenAbsolutePaths.add(file.path);
       relativePaths.add('$conversationId/$fileName');
@@ -119,8 +199,8 @@ Future<List<String>> persistAiAttachments(
 ///   仍超限抛异常拒绝该图）。重编码产物一律 .jpg。
 /// - GIF 会被 instantiateImageCodec 解出首帧，重编码后动画丢失——可接受，
 ///   视觉模型也只看首帧。
-Future<({Uint8List bytes, String ext})> _compressAiAttachment(
-    Uint8List bytes) async {
+Future<({Uint8List bytes, String ext})> _compressAiAttachment(Uint8List bytes,
+    {int? maximumPixels}) async {
   final type = detectAiImageType(bytes);
   final buffer = await ui.ImmutableBuffer.fromUint8List(bytes);
   final descriptor = await ui.ImageDescriptor.encoded(buffer);
@@ -128,6 +208,9 @@ Future<({Uint8List bytes, String ext})> _compressAiAttachment(
   final height = descriptor.height;
   descriptor.dispose();
   buffer.dispose();
+  if (maximumPixels != null && width * height > maximumPixels) {
+    throw StateError('封面像素超过安全上限');
+  }
   final longEdge = math.max(width, height);
   if (longEdge <= aiAttachmentMaxEdge && bytes.length <= aiAttachmentMaxBytes) {
     return (bytes: bytes, ext: type.ext);

@@ -1,17 +1,40 @@
+import 'dart:typed_data';
+
+import '../image_loader/stream_image_provider.dart';
+
+/// Internal image output. Bytes and local paths never enter tool JSON/schema.
+class AiToolImage {
+  const AiToolImage(
+      {required this.bytes,
+      required this.identity,
+      required this.caption,
+      required this.isCurrent});
+  final Uint8List bytes;
+  final String identity;
+  final String caption;
+  final bool Function() isCurrent;
+}
+
 class AiToolResult {
   const AiToolResult({
     required this.ok,
     this.data,
     this.message,
+    this.images = const [],
   });
 
-  const AiToolResult.success([this.data, this.message]) : ok = true;
+  const AiToolResult.success([this.data, this.message])
+      : ok = true,
+        images = const [];
 
-  const AiToolResult.failure(this.message, [this.data]) : ok = false;
+  const AiToolResult.failure(this.message, [this.data])
+      : ok = false,
+        images = const [];
 
   final bool ok;
   final Object? data;
   final String? message;
+  final List<AiToolImage> images;
 
   Map<String, Object?> toJson() => {
         'ok': ok,
@@ -24,9 +47,19 @@ class AiToolExecutionContext {
   const AiToolExecutionContext({
     required this.operationId,
     this.resolveAttachmentPath,
+    this.visionEnabled = false,
+    this.remainingImageSlots = 0,
+    this.imageAbortSignal,
+    this.isCurrent,
+    this.hasImage,
   });
 
   final String operationId;
+  final bool visionEnabled;
+  final int remainingImageSlots;
+  final StreamImageAbortSignal? imageAbortSignal;
+  final bool Function()? isCurrent;
+  final bool Function(String identity)? hasImage;
 
   /// 会话附件解析：把 turn_context.attachments 里的 ref 解析为本地文件绝对路径。
   /// 只有 AiConversationController 的工具循环会注入；null 表示当前执行环境

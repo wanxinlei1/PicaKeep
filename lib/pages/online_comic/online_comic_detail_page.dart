@@ -2,6 +2,8 @@ import 'package:flutter/material.dart';
 import 'package:photo_view/photo_view.dart';
 
 import 'package:picakeep/foundation/app_page_route.dart';
+import 'package:picakeep/foundation/cover_identity.dart';
+import '../online_common/online_comic_list_item.dart';
 import 'package:picakeep/foundation/download.dart';
 import 'package:picakeep/foundation/history.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
@@ -65,7 +67,8 @@ class _OnlineComicDetailPageState extends State<OnlineComicDetailPage> {
     if (!mounted) return;
     Navigator.of(context).push(
       AppPageRoute(
-        builder: (_) => ComicReadingPage(PicacgReadingData(comic: comic), 1, ep),
+        builder: (_) =>
+            ComicReadingPage(PicacgReadingData(comic: comic), 1, ep),
       ),
     );
   }
@@ -93,18 +96,31 @@ class _OnlineComicDetailPageState extends State<OnlineComicDetailPage> {
     } catch (_) {}
   }
 
+  /// 详情页的「收藏到本地」快捷动作。
+  ///
+  /// 写库全部是**持久完成 Future**：建夹、加条目都要 `await` 之后才算成功，
+  /// 否则用户点完立刻看到"已收藏"，重启却发现没写进去。失败时必须说清原因，
+  /// 且只用仍 mounted 的本页 context 弹提示。
   Future<void> _localFavorite(PicacgComicItem comic) async {
     if (_localFavBusy) return;
     setState(() => _localFavBusy = true);
     try {
       final mgr = LocalFavoritesManager();
-      var folders = mgr.folderNames;
+      var folders = List<String>.of(mgr.folderNames);
       if (folders.isEmpty) {
-        mgr.createFolder('默认收藏夹');
-        folders = mgr.folderNames;
+        // 新夹不带 groupId：进默认组（快捷收藏不属于分组移动/复制）。
+        await mgr.createFolder('默认收藏夹');
+        folders = List<String>.of(mgr.folderNames);
+      }
+      if (folders.isEmpty) {
+        if (!mounted) return;
+        ScaffoldMessenger.of(context).showSnackBar(
+          const SnackBar(content: Text('收藏失败：没有可用的收藏夹')),
+        );
+        return;
       }
       final folder = folders.first;
-      mgr.addComic(
+      final status = await mgr.addComic(
         folder,
         FavoriteItem(
           target: comic.id,
@@ -117,7 +133,13 @@ class _OnlineComicDetailPageState extends State<OnlineComicDetailPage> {
       );
       if (!mounted) return;
       ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('已收藏到本地')),
+        SnackBar(
+          content: Text(switch (status) {
+            LocalFavoriteAddStatus.added => '已收藏到本地',
+            LocalFavoriteAddStatus.alreadyPresent => '已在本地收藏夹中',
+            LocalFavoriteAddStatus.failed => '收藏失败，请重试',
+          }),
+        ),
       );
     } catch (e) {
       if (!mounted) return;
@@ -220,6 +242,9 @@ class _DetailView extends StatelessWidget {
   Widget build(BuildContext context) {
     final textTheme = Theme.of(context).textTheme;
     final colorScheme = Theme.of(context).colorScheme;
+    final cover = onlineCoverProvider(
+        url: comic.cover,
+        identity: CoverIdentity.fromSource('picacg', comic.id));
 
     return ListView(
       padding: const EdgeInsets.all(16),
@@ -233,7 +258,7 @@ class _DetailView extends StatelessWidget {
                 final heroTag = 'picacg-cover-${comic.id}';
                 Navigator.of(context).push(MaterialPageRoute(
                   builder: (_) => _CoverPreviewPage(
-                    imageProvider: NetworkImage(comic.cover),
+                    imageProvider: cover,
                     heroTag: heroTag,
                   ),
                 ));
@@ -242,8 +267,8 @@ class _DetailView extends StatelessWidget {
                 tag: 'picacg-cover-${comic.id}',
                 child: ClipRRect(
                   borderRadius: BorderRadius.circular(8),
-                  child: Image.network(
-                    comic.cover,
+                  child: Image(
+                    image: cover,
                     width: 120,
                     height: 168,
                     fit: BoxFit.cover,
@@ -341,7 +366,9 @@ class _DetailView extends StatelessWidget {
             runSpacing: 6,
             children: [
               for (final cat in comic.categories)
-                _InfoChip(label: cat, color: colorScheme.primaryContainer,
+                _InfoChip(
+                    label: cat,
+                    color: colorScheme.primaryContainer,
                     textColor: colorScheme.onPrimaryContainer),
             ],
           ),
@@ -356,7 +383,9 @@ class _DetailView extends StatelessWidget {
             runSpacing: 6,
             children: [
               for (final tag in comic.tags.take(30))
-                _InfoChip(label: tag, color: colorScheme.secondaryContainer,
+                _InfoChip(
+                    label: tag,
+                    color: colorScheme.secondaryContainer,
                     textColor: colorScheme.onSecondaryContainer),
             ],
           ),
@@ -467,10 +496,8 @@ class _InfoChip extends StatelessWidget {
       ),
       child: Text(
         label,
-        style: Theme.of(context)
-            .textTheme
-            .labelSmall
-            ?.copyWith(color: textColor),
+        style:
+            Theme.of(context).textTheme.labelSmall?.copyWith(color: textColor),
       ),
     );
   }

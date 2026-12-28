@@ -71,6 +71,39 @@ extension DownloadExportFieldDetails on DownloadExportField {
   }
 }
 
+/// 导出清单的样式。
+///
+/// 「样式一」沿用历史输出：每条记录先写 `=== <标题> ===` 横幅；「样式二」把
+/// 这条横幅换成一行无标题纯等号线（`kStyle2Separator`，定义在
+/// `download_export_formatter.dart`）。**两个样式的字段写法完全相同**
+/// （`字段名: 值` / 多值 `  - 值` / 空值 `无`），差异只在记录头，因此切换样式
+/// 不改变任何字段的语义，也不影响按字段解析清单的外部脚本。
+///
+/// [parse] 的兜底值是 [style1]，不是应用层出厂默认的 [style2]：本枚举属于
+/// 纯模型层，formatter / `buildManifestText` / `exportAndDeliver` 等纯函数的
+/// 默认参数必须是样式一，才能保证「不传 style 时输出与历史逐字节一致」这条
+/// 向后兼容契约；应用层的「默认样式二」由 prefs 层
+/// （`DownloadExportPreferences.defaults()`）负责，需要应用层兜底时由调用方
+/// 显式传 `fallback`（见 `download_export_preferences.dart` 的归一化规则）。
+enum DownloadExportStyle {
+  style1('1'),
+  style2('2');
+
+  const DownloadExportStyle(this.value);
+
+  /// 持久化与日志里使用的稳定标识。
+  ///
+  /// 不用枚举 `name`（`style1`）：存储格式在用户设备上已经存在，值 `'1'`/`'2'`
+  /// 必须与 Dart 标识符解耦，否则一次重命名就会让旧偏好静默失效。
+  final String value;
+
+  static DownloadExportStyle parse(
+    String? raw, {
+    DownloadExportStyle fallback = DownloadExportStyle.style1,
+  }) =>
+      values.firstWhere((style) => style.value == raw, orElse: () => fallback);
+}
+
 class DownloadExportFieldConfiguration {
   factory DownloadExportFieldConfiguration(
     Iterable<DownloadExportField> fields,

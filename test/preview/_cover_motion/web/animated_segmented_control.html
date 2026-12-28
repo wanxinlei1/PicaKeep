@@ -1,0 +1,1533 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>分段控件 · 手感调参器（弹簧 / easeOutBack）</title>
+<style>
+  :root {
+    color-scheme: light dark;
+    --bg: #f2f2f7;
+    --bg-soft: #fafafc;
+    --card: #ffffff;
+    --text: #1c1c1e;
+    --text-soft: #3a3a3c;
+    /* 对比度按 WCAG AA 选过：正文 ≥4.5:1，辅助文字 ≥5:1 */
+    --muted: #5c5c62;
+    --faint: #6f6f75;
+    --line: rgba(0, 0, 0, .08);
+    --track: #e5e5ea;
+    --track-shadow: inset 0 1px 2px rgba(0, 0, 0, .06);
+    --accent: #52749a;
+    --accent-strong: #3f6288;
+    --accent-soft: rgba(82, 116, 154, .14);
+    --label-off: #5c5c62;
+    --label-on: #ffffff;
+    --shadow-card: 0 1px 2px rgba(0, 0, 0, .04), 0 6px 20px rgba(0, 0, 0, .05);
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+    --mono: ui-monospace, "SF Mono", "Cascadia Mono", Consolas, monospace;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root {
+      --bg: #151517;
+      --bg-soft: #1b1b1e;
+      --card: #212124;
+      --text: #f2f2f7;
+      --text-soft: #e0e0e5;
+      --muted: #a1a1a6;
+      --faint: #8e8e93;
+      --line: rgba(255, 255, 255, .09);
+      --track: #2c2c30;
+      --track-shadow: inset 0 1px 2px rgba(0, 0, 0, .35);
+      --accent: #7fa6cf;
+      --accent-strong: #9dbfe3;
+      --accent-soft: rgba(127, 166, 207, .16);
+      --label-off: #9a9aa0;
+      --label-on: #10141a;
+      --shadow-card: 0 1px 2px rgba(0, 0, 0, .3), 0 8px 24px rgba(0, 0, 0, .35);
+    }
+  }
+
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+
+  body {
+    margin: 0;
+    background: var(--bg);
+    color: var(--text);
+    font-family: var(--font);
+    -webkit-font-smoothing: antialiased;
+    line-height: 1.5;
+  }
+
+  code {
+    font-family: var(--mono);
+    font-size: 12.5px;
+    color: var(--muted);
+    background: var(--accent-soft);
+    padding: 1px 4px;
+    border-radius: 4px;
+    word-break: break-all;
+  }
+
+  .page {
+    max-width: 1120px;
+    margin: 0 auto;
+    padding: 40px 24px 64px;
+  }
+
+  /* ── 页面头 ─────────────────────────────────────────────────────────── */
+
+  .intro h1 {
+    margin: 0 0 8px;
+    font-size: 22px;
+    font-weight: 650;
+    letter-spacing: -.01em;
+  }
+  .lede {
+    max-width: 760px;
+    margin: 0;
+    font-size: 13px;
+    line-height: 1.8;
+    color: var(--muted);
+  }
+
+  /* ── 两栏：左演示 / 右面板 ─────────────────────────────────────────── */
+
+  .layout {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 336px;
+    gap: 24px;
+    align-items: start;
+    margin-top: 26px;
+  }
+
+  .stage { min-width: 0; }
+
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 18px 18px 20px;
+    box-shadow: var(--shadow-card);
+  }
+  .card + .card { margin-top: 16px; }
+
+  .card-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+  }
+  .card-head h2 {
+    margin: 0;
+    font-size: 13px;
+    font-weight: 600;
+    letter-spacing: .01em;
+  }
+  .card-head .meta {
+    flex: none;
+    font-size: 12px;
+    color: var(--faint);
+    font-variant-numeric: tabular-nums;
+  }
+  .demo-note {
+    margin: 12px 0 0;
+    font-size: 12px;
+    line-height: 1.7;
+    color: var(--faint);
+  }
+
+  /* ── 分段控件本体 ───────────────────────────────────────────────────── */
+  /* 尺寸与 animated_segmented_control.dart 一致：高 34 / 字号 12 /
+     外圆角 11 / 指示器圆角 8 / 内边距 3。演示区限宽 462px，接近手机上的
+     真实档宽（弹簧只看归一化位置，和像素宽度无关，但档宽太宽看着不像 App）。 */
+
+  .segmented {
+    position: relative;
+    display: flex;
+    align-items: stretch;
+    width: 100%;
+    max-width: 462px;
+    height: var(--seg-h, 34px);
+    margin: 0 auto;
+    padding: 3px;
+    background: var(--track);
+    border-radius: var(--seg-outer, 11px);
+    box-shadow: var(--track-shadow);
+    overflow: hidden;     /* 双保险：极端参数下指示器不会画到轨道外面 */
+    user-select: none;
+  }
+
+  .seg-item {
+    position: relative;
+    z-index: 1;
+    flex: 1 1 0;
+    min-width: 0;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin: 0;
+    padding: 0 2px;
+    border: 0;
+    background: transparent;
+    font-family: inherit;
+    font-size: var(--seg-fs, 12px);
+    font-weight: 500;
+    line-height: 1.1;
+    color: var(--label-off);
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+  .seg-item:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: -2px;
+    border-radius: 6px;
+  }
+
+  /* 不等宽演示：档位按文字宽度分，指示器宽度也跟着弹 */
+  .segmented[data-fluid] .seg-item {
+    flex: 1 1 auto;
+    padding: 0 12px;
+  }
+
+  .seg-indicator {
+    position: absolute;
+    left: 0;
+    top: 0;
+    z-index: 0;
+    width: 0;
+    height: 0;
+    border-radius: var(--seg-inner, 8px);
+    background: var(--accent);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .18);
+    pointer-events: none;
+    will-change: left, width;
+  }
+
+  /* ── 右侧控制面板 ───────────────────────────────────────────────────── */
+
+  .panel {
+    position: sticky;
+    top: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 14px;
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 16px;
+    padding: 18px;
+    box-shadow: var(--shadow-card);
+  }
+
+  .panel-block + .panel-block {
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+
+  .panel-title {
+    margin-bottom: 10px;
+    font-size: 12px;
+    font-weight: 600;
+    letter-spacing: .06em;
+    color: var(--faint);
+  }
+
+  .feel-head {
+    display: flex;
+    align-items: baseline;
+    gap: 10px;
+  }
+  .feel-value {
+    font-size: 30px;
+    font-weight: 650;
+    line-height: 1;
+    letter-spacing: -.02em;
+    font-variant-numeric: tabular-nums;
+  }
+  .feel-flavor {
+    font-size: 12px;
+    color: var(--muted);
+  }
+
+  input[type="range"] {
+    width: 100%;
+    height: 26px;
+    margin: 6px 0 4px;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .readouts {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px 12px;
+    margin: 6px 0 0;
+    font-size: 12px;
+  }
+  .readouts > div {
+    display: flex;
+    justify-content: space-between;
+    gap: 6px;
+    padding: 3px 0;
+  }
+  .readouts dt { color: var(--faint); }
+  .readouts dd {
+    margin: 0;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-soft);
+  }
+
+  .mode-toggle {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 4px;
+    padding: 4px;
+    background: var(--track);
+    border-radius: 10px;
+    box-shadow: var(--track-shadow);
+  }
+  .mode-btn {
+    padding: 7px 8px;
+    border: 0;
+    border-radius: 7px;
+    background: transparent;
+    color: var(--muted);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .mode-btn[aria-pressed="true"] {
+    background: var(--card);
+    color: var(--text);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, .14);
+  }
+  .mode-btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .slider-row {
+    display: flex;
+    justify-content: space-between;
+    align-items: baseline;
+    margin: 10px 0 0;
+    font-size: 12px;
+    color: var(--muted);
+  }
+  .slider-row output {
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    color: var(--text-soft);
+  }
+
+  .switch-row {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    min-height: 24px;
+    padding: 2px 0;
+    font-size: 12px;
+    color: var(--text-soft);
+    cursor: pointer;
+  }
+  input[type="checkbox"] {
+    flex: none;
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    accent-color: var(--accent);
+    cursor: pointer;
+  }
+
+  .panel-actions {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 8px;
+    margin-top: 12px;
+  }
+  .btn {
+    padding: 7px 10px;
+    border: 1px solid var(--line);
+    border-radius: 9px;
+    background: var(--bg-soft);
+    color: var(--text);
+    font-family: inherit;
+    font-size: 12px;
+    font-weight: 600;
+    cursor: pointer;
+  }
+  .btn:hover {
+    border-color: var(--accent);
+    color: var(--accent-strong);
+  }
+  .btn:active { transform: translateY(.5px); }
+  .btn:focus-visible {
+    outline: 2px solid var(--accent);
+    outline-offset: 1px;
+  }
+
+  .param-out {
+    margin: 12px 0 0;
+    padding: 10px 12px;
+    background: var(--bg-soft);
+    border: 1px dashed var(--line);
+    border-radius: 10px;
+    font-family: var(--mono);
+    font-size: 12px;
+    line-height: 1.65;
+    color: var(--text-soft);
+    white-space: pre-wrap;
+    word-break: break-word;
+  }
+
+  .hint {
+    margin: 0;
+    font-size: 12px;
+    line-height: 1.75;
+    color: var(--faint);
+  }
+
+  /* ── 诊断：脚本错误 / 自检结果（默认不显示） ───────────────────────── */
+
+  #js-error {
+    display: none;
+    position: fixed;
+    top: 12px;
+    left: 12px;
+    right: 12px;
+    z-index: 99;
+    padding: 10px 14px;
+    border-radius: 10px;
+    background: #b3261e;
+    color: #fff;
+    font-family: var(--mono);
+    font-size: 12px;
+    white-space: pre-wrap;
+  }
+
+  #selfcheck {
+    display: none;
+    position: fixed;
+    right: 12px;
+    bottom: 12px;
+    z-index: 99;
+    max-width: 460px;
+    margin: 0;
+    padding: 10px 12px;
+    border-radius: 10px;
+    background: #101014;
+    color: #7dff8a;
+    font-family: var(--mono);
+    font-size: 10.5px;
+    line-height: 1.5;
+    white-space: pre-wrap;
+  }
+
+  @media (max-width: 920px) {
+    .page { padding: 28px 16px 48px; }
+    .layout { grid-template-columns: minmax(0, 1fr); }
+    .panel { position: static; }
+  }
+</style>
+</head>
+<body>
+
+<pre id="js-error"></pre>
+<pre id="selfcheck"></pre>
+
+<main class="page">
+  <header class="intro">
+    <h1>分段控件 · 手感调参器</h1>
+    <p class="lede">
+      弹簧物理驱动指示器的 <b>位置</b> 和 <b>宽度</b>：会冲过头、会回弹、中途再点会顺势拐过去。
+      手感 0–100 与 <code>test/preview/_cover_motion/animated_segmented_control.dart</code> 里的
+      <code>SegmentedSpringFeel</code> 用同一套映射——这里调出来的数字可以直接填回去。
+      默认 35 即项目当前默认手感。
+    </p>
+  </header>
+
+  <div class="layout">
+    <section class="stage" aria-label="演示">
+
+      <article class="card">
+        <div class="card-head">
+          <h2>4 档 · 等宽（预览模式条同尺寸）</h2>
+          <span class="meta">h34 · 12px · r11/8</span>
+        </div>
+        <div class="segmented"
+             data-demo="mode"
+             data-labels="列表卡片|瀑布流卡片|加载过渡|设置页"
+             data-height="34" data-font="12" data-outer="11" data-inner="8"></div>
+        <p class="demo-note">对齐真实组件参数：高 34、字号 12、外圆角 11、指示器圆角 8、内边距 3。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>6 档 · 窄条</h2>
+          <span class="meta">h32 · 12px</span>
+        </div>
+        <div class="segmented"
+             data-demo="six"
+             data-labels="一档|二档|三档|四档|五档|六档"
+             data-height="32" data-font="12" data-outer="10" data-inner="7"></div>
+        <p class="demo-note">同一套弹簧参数在 3–6 档都成立：弹簧作用在归一化位置 0..1 上，与档数无关。</p>
+      </article>
+
+      <article class="card">
+        <div class="card-head">
+          <h2>3 档 · 不等宽（宽度也一起弹）</h2>
+          <span class="meta">h34 · left + width 插值</span>
+        </div>
+        <div class="segmented"
+             data-demo="fluid" data-fluid="1"
+             data-labels="全部|未读 12|已下载 8"
+             data-height="34" data-font="12" data-outer="11" data-inner="8"></div>
+        <p class="demo-note">
+          档位宽度不等时，指示器的 <b>left 和 width 同时</b>由弹簧驱动，宽度也会过冲——
+          纯 CSS transition 做不到的就是这一段（它只能把 width 硬切过去）。
+        </p>
+      </article>
+
+    </section>
+
+    <aside class="panel" aria-label="参数面板">
+
+      <section class="panel-block">
+        <div class="panel-title">切换手感</div>
+        <div class="feel-head">
+          <span class="feel-value" id="feelValue">35</span>
+          <span class="feel-flavor" id="feelFlavor">轻微 Q 弹</span>
+        </div>
+        <input id="feelSlider" type="range" min="0" max="100" step="1" value="35"
+               aria-label="切换手感，0 到 100">
+        <dl class="readouts">
+          <div><dt>刚度 k</dt><dd id="roStiffness">–</dd></div>
+          <div><dt>阻尼 c</dt><dd id="roDamping">–</dd></div>
+          <div><dt>阻尼比 ζ</dt><dd id="roZeta">–</dd></div>
+          <div><dt>过冲</dt><dd id="roOvershoot">–</dd></div>
+          <div><dt>收敛</dt><dd id="roSettle">–</dd></div>
+          <div><dt>质量 m</dt><dd>1</dd></div>
+        </dl>
+      </section>
+
+      <section class="panel-block">
+        <div class="panel-title">驱动方式</div>
+        <div class="mode-toggle" role="group" aria-label="驱动方式">
+          <button type="button" class="mode-btn" data-mode="spring" aria-pressed="true">弹簧物理</button>
+          <button type="button" class="mode-btn" data-mode="back" aria-pressed="false">easeOutBack</button>
+        </div>
+        <div id="backControls" hidden>
+          <div class="slider-row">
+            <label for="easeS">弹力 s</label>
+            <output id="easeSOut">1.80</output>
+          </div>
+          <input id="easeS" type="range" min="1" max="4" step="0.05" value="1.8">
+          <div class="slider-row">
+            <label for="easeDur">时长</label>
+            <output id="easeDurOut">600</output>
+          </div>
+          <input id="easeDur" type="range" min="150" max="900" step="10" value="600">
+          <p class="hint" style="margin-top:10px">
+            文案里那版算法：一次冲过头再回来，没有振荡；宽度按同一进度插值。
+          </p>
+        </div>
+      </section>
+
+      <section class="panel-block">
+        <label class="switch-row">
+          <input id="autoPlay" type="checkbox" checked>
+          自动播放（拖滑条时实时对比手感）
+        </label>
+        <div class="panel-actions">
+          <button type="button" class="btn" id="tryBtn">试一下</button>
+          <button type="button" class="btn" id="resetBtn">重置 35</button>
+        </div>
+        <div class="panel-actions" style="grid-template-columns:1fr">
+          <button type="button" class="btn" id="copyBtn">复制参数</button>
+        </div>
+        <pre class="param-out" id="paramOut">SegmentedSpringFeel(35)</pre>
+      </section>
+
+      <p class="hint">
+        用法：开着自动播放拖「切换手感」，看指示器冲过头多少、几次收敛。
+        满意后把读数里的数字填回 <code>SegmentedSpringFeel(value)</code>；
+        Flutter 侧滑条步长是 5，取整到 5 的倍数即可。
+        系统开了「减少动态效果」时直接落位、不播动画。
+      </p>
+
+    </aside>
+  </div>
+</main>
+
+<script>
+(function () {
+  'use strict';
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 1. 手感映射：必须与 SegmentedSpringFeel 完全一致
+  //
+  //    t   = value / 100
+  //    k   = 220 + (900 - 220) * t²      （t² 缓入：低段更细腻）
+  //    ζ   = 0.50 + 0.45 * t             （0.50 明显回弹 → 0.95 几乎不弹）
+  //    c   = 2ζ√(k·m)，m 固定 1
+  //
+  //    ⚠ 这个文件只是预览稿；如果 animated_segmented_control.dart 里的
+  //      SegmentedSpringFeel 改了映射，这里要同步改，否则调出来的数字对不上。
+  // ═══════════════════════════════════════════════════════════════════════
+
+  var FEEL_MIN = 0;
+  var FEEL_MAX = 100;
+  var FEEL_DEFAULT = 35;
+  var EASE_S_DEFAULT = 1.8;
+  var EASE_DUR_DEFAULT = 600;
+
+  function springParams(feel) {
+    var t = clamp(feel, FEEL_MIN, FEEL_MAX) / 100;
+    var stiffness = 220 + (900 - 220) * t * t;
+    var dampingRatio = 0.50 + 0.45 * t;
+    var mass = 1;
+    var damping = 2 * dampingRatio * Math.sqrt(stiffness * mass);
+    return {
+      stiffness: stiffness,
+      dampingRatio: dampingRatio,
+      damping: damping,
+      mass: mass,
+    };
+  }
+
+  function feelFlavor(feel) {
+    if (feel < 25) return '很弹（明显回弹）';
+    if (feel < 55) return '轻微 Q 弹';
+    if (feel < 80) return '偏干脆';
+    return '几乎不弹';
+  }
+
+  // 与 settings_page.dart 里 _buildSegmentedFeelSection 的文案保持一致。
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 2. 弹簧解析解（与 Flutter SpringSimulation 同一组公式）
+  //
+  //    spring = { x0, v0, k, c, m }，x 是**相对目标的位移**，
+  //    v 是「归一化位置 / 秒」。用解析解而不是逐帧积分：
+  //      · 任意时刻可求值 → 打断时用当前位置 + 当前速度重新起算，天然平滑；
+  //      · 没有累积误差，和 Flutter 侧逐帧求值的结果一致。
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function springState(spring, t) {
+    var k = spring.k;
+    var c = spring.c;
+    var m = spring.m;
+    var x0 = spring.x0;
+    var v0 = spring.v0;
+    var w0 = Math.sqrt(k / m);
+    var zeta = c / (2 * Math.sqrt(k * m));
+
+    if (Math.abs(zeta - 1) < 1e-9) {
+      // 临界阻尼
+      var ac = x0;
+      var bc = v0 + w0 * x0;
+      var ec = Math.exp(-w0 * t);
+      return {
+        x: (ac + bc * t) * ec,
+        v: (bc - w0 * (ac + bc * t)) * ec,
+      };
+    }
+
+    if (zeta < 1) {
+      // 欠阻尼（本项目 ζ∈[0.50, 0.95]，实际上永远走这一支）
+      var wd = w0 * Math.sqrt(1 - zeta * zeta);
+      var a = x0;
+      var b = (v0 + zeta * w0 * x0) / wd;
+      var e = Math.exp(-zeta * w0 * t);
+      var cos = Math.cos(wd * t);
+      var sin = Math.sin(wd * t);
+      return {
+        x: e * (a * cos + b * sin),
+        v: e * ((-zeta * w0 * a + wd * b) * cos + (-zeta * w0 * b - wd * a) * sin),
+      };
+    }
+
+    // 过阻尼（保留分支：以后如果把 ζ 上限放开到 1 以上不会算错）
+    var sq = Math.sqrt(zeta * zeta - 1);
+    var r1 = -w0 * (zeta - sq);
+    var r2 = -w0 * (zeta + sq);
+    var c2 = (v0 - r1 * x0) / (r2 - r1);
+    var c1 = x0 - c2;
+    var e1 = Math.exp(r1 * t);
+    var e2 = Math.exp(r2 * t);
+    return {
+      x: c1 * e1 + c2 * e2,
+      v: c1 * r1 * e1 + c2 * r2 * e2,
+    };
+  }
+
+  // 经典 easeOutBack：u∈[0,1] → 0..1，中途会超过 1 再退回。
+  // 就是文案里那版算法（b=0, c=1, d=1 的特例）。
+  function easeOutBack(u, s) {
+    var t = u - 1;
+    return t * t * ((s + 1) * t + s) + 1;
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 3. 小工具
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function clamp(value, lo, hi) {
+    return value < lo ? lo : value > hi ? hi : value;
+  }
+
+  function lerp(a, b, t) {
+    return a + (b - a) * t;
+  }
+
+  function parseColor(raw) {
+    var value = (raw || '').trim();
+    if (!value) return [0, 0, 0];
+    if (value.charAt(0) === '#') {
+      var hex = value.slice(1);
+      if (hex.length === 3) {
+        return [
+          parseInt(hex.charAt(0) + hex.charAt(0), 16),
+          parseInt(hex.charAt(1) + hex.charAt(1), 16),
+          parseInt(hex.charAt(2) + hex.charAt(2), 16),
+        ];
+      }
+      if (hex.length >= 6) {
+        return [
+          parseInt(hex.slice(0, 2), 16),
+          parseInt(hex.slice(2, 4), 16),
+          parseInt(hex.slice(4, 6), 16),
+        ];
+      }
+    }
+    var m = value.match(/rgba?\(([^)]+)\)/);
+    if (m) {
+      var parts = m[1].split(/[,/]/);
+      return [
+        parseInt(parts[0], 10) || 0,
+        parseInt(parts[1], 10) || 0,
+        parseInt(parts[2], 10) || 0,
+      ];
+    }
+    return [0, 0, 0];
+  }
+
+  var COLORS = { off: [107, 107, 112], on: [255, 255, 255] };
+
+  // 文字颜色用 CSS 变量读出来（深色模式是另一组值），切换系统主题时要重读。
+  function refreshColors() {
+    var css = getComputedStyle(document.documentElement);
+    COLORS.off = parseColor(css.getPropertyValue('--label-off'));
+    COLORS.on = parseColor(css.getPropertyValue('--label-on'));
+  }
+
+  function mixColor(t) {
+    var k = clamp(t, 0, 1);
+    return 'rgb(' +
+      Math.round(lerp(COLORS.off[0], COLORS.on[0], k)) + ', ' +
+      Math.round(lerp(COLORS.off[1], COLORS.on[1], k)) + ', ' +
+      Math.round(lerp(COLORS.off[2], COLORS.on[2], k)) + ')';
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 4. 动画帧调度：一个 rAF 循环驱动所有演示条，全部停下就退出
+  // ═══════════════════════════════════════════════════════════════════════
+
+  var activeDemos = new Set();
+  var frameRequest = 0;
+
+  function frameLoop(now) {
+    frameRequest = 0;
+    activeDemos.forEach(function (demo) {
+      demo.frame(now);
+    });
+    if (activeDemos.size > 0) {
+      frameRequest = requestAnimationFrame(frameLoop);
+    }
+  }
+
+  function ensureFrameLoop(demo) {
+    activeDemos.add(demo);
+    if (!frameRequest) {
+      frameRequest = requestAnimationFrame(frameLoop);
+    }
+  }
+
+  var reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 5. 一条演示条
+  //
+  //    核心：只维护**一个归一化进度 p**（0..1，允许过冲），指示器的
+  //    left / width 都由 p 插值出来。好处：
+  //      · 打断时只需继承 (p, v) 两个数，位置和宽度不会各弹各的；
+  //      · 等宽 / 不等宽走同一份代码，不等宽时 width 自然跟着弹。
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function SegmentedDemo(el, options) {
+    this.el = el;
+    this.labels = options.labels;
+    this.count = options.labels.length;
+    this.fluid = !!options.fluid;
+    this.state = options.state;
+    this.index = clamp(options.index || 0, 0, this.count - 1);
+
+    // 归一化进度：第 i 档 = i / (count - 1)
+    this.progress = this.normIndex(this.index);
+    this.velocity = 0;      // 归一化位置 / 秒
+    this.anim = null;
+    this.rects = [];
+    this.lastColors = new Array(this.count);
+    this.lastWeights = new Array(this.count);
+    this.measureQueued = false;
+
+    if (options.height) el.style.setProperty('--seg-h', options.height + 'px');
+    if (options.font) el.style.setProperty('--seg-fs', options.font + 'px');
+    if (options.outer) el.style.setProperty('--seg-outer', options.outer + 'px');
+    if (options.inner) el.style.setProperty('--seg-inner', options.inner + 'px');
+
+    // 指示器先插进去，档位按钮压在上面（z-index）。
+    this.indicator = document.createElement('div');
+    this.indicator.className = 'seg-indicator';
+    el.appendChild(this.indicator);
+
+    this.items = [];
+    for (var i = 0; i < this.count; i++) {
+      var btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'seg-item';
+      btn.textContent = this.labels[i];
+      btn.setAttribute('aria-selected', String(i === this.index));
+      btn.dataset.index = String(i);
+      this.addItemTap(btn, i);
+      el.appendChild(btn);
+      this.items.push(btn);
+    }
+
+    var self = this;
+
+    // 容器宽度变化（窗口缩放 / 字体加载完成）→ 重新量一次并落位。
+    if (typeof ResizeObserver !== 'undefined') {
+      this.resizeObserver = new ResizeObserver(function () {
+        if (self.measureQueued) return;
+        self.measureQueued = true;
+        requestAnimationFrame(function () {
+          self.measureQueued = false;
+          self.measure();
+        });
+      });
+      this.resizeObserver.observe(el);
+    }
+  }
+
+  SegmentedDemo.prototype.addItemTap = function (btn, index) {
+    var self = this;
+    btn.addEventListener('click', function () {
+      self.select(index);
+    });
+  };
+
+  SegmentedDemo.prototype.normIndex = function (index) {
+    return this.count <= 1 ? 0 : index / (this.count - 1);
+  };
+
+  // 量每个档位的盒子（相对容器）——指示器的目标矩形就是它。
+  // 用 offsetLeft / offsetWidth 而不是自己算 flex 分配，等宽/不等宽通吃。
+  SegmentedDemo.prototype.measure = function () {
+    var first = this.items[0];
+    if (!first || !first.offsetWidth) return;   // 还没布局，等下一次
+
+    this.rects = this.items.map(function (item) {
+      return { left: item.offsetLeft, width: item.offsetWidth };
+    });
+    this.indicator.style.top = first.offsetTop + 'px';
+    this.indicator.style.height = first.offsetHeight + 'px';
+    this.render(this.progress);
+  };
+
+  // p: 归一化进度（可 <0 或 >1，弹簧会过冲）
+  SegmentedDemo.prototype.render = function (p) {
+    if (!this.rects.length) return;
+
+    var maxPos = this.count - 1;
+    var rawPos = p * maxPos;                    // 带过冲的「小数索引」
+    var pos = clamp(rawPos, 0, maxPos);         // 画的时候夹在轨道内
+    var i0 = clamp(Math.floor(pos), 0, maxPos);
+    var i1 = Math.min(i0 + 1, maxPos);
+    var f = pos - i0;
+
+    var left = lerp(this.rects[i0].left, this.rects[i1].left, f);
+    var width = lerp(this.rects[i0].width, this.rects[i1].width, f);
+    this.indicator.style.left = left.toFixed(2) + 'px';
+    this.indicator.style.width = width.toFixed(2) + 'px';
+
+    // 文字颜色跟「未夹过的进度」走：过冲时下一档会提前亮一点再退回去，
+    // 这是 Q 弹手感的一部分（和 Flutter 版 build 里的 selectedness 一致）。
+    for (var i = 0; i < this.count; i++) {
+      var selectedness = clamp(1 - Math.abs(rawPos - i), 0, 1);
+      var color = mixColor(selectedness);
+      if (color !== this.lastColors[i]) {
+        this.items[i].style.color = color;
+        this.lastColors[i] = color;
+      }
+      // 等宽条里字重可以渐变；不等宽条里字重会改档位宽度 → 会让指示器
+      // 抖动，所以那边固定 500，只做颜色渐变。
+      if (!this.fluid) {
+        var weight = selectedness > 0.5 ? 600 : 500;
+        if (weight !== this.lastWeights[i]) {
+          this.items[i].style.fontWeight = String(weight);
+          this.lastWeights[i] = weight;
+        }
+      }
+    }
+  };
+
+  SegmentedDemo.prototype.select = function (index, options) {
+    var next = clamp(index, 0, this.count - 1);
+    var silent = !!(options && options.silent);
+    if (!silent && next === this.index) return;
+
+    this.index = next;
+    for (var i = 0; i < this.count; i++) {
+      this.items[i].setAttribute('aria-selected', String(i === next));
+    }
+
+    if (reduceMotion.matches) {
+      // 系统「减少动态效果」：直接落位，不播弹簧。
+      this.anim = null;
+      activeDemos.delete(this);
+      this.progress = this.normIndex(next);
+      this.velocity = 0;
+      this.render(this.progress);
+      return;
+    }
+
+    this.startAnim(this.normIndex(next));
+  };
+
+  // 启动一段到 target 的动画。打断时用「当前位置 + 当前速度」继续，
+  // 而不是从 0 重新缓动 —— 中途再点才会是「顺势拐过去」。
+  SegmentedDemo.prototype.startAnim = function (target) {
+    var now = performance.now();
+    var params = springParams(this.state.feel);
+    var state = this.state;
+
+    if (state.mode === 'back') {
+      this.anim = {
+        kind: 'back',
+        t0: now,
+        from: this.progress,
+        target: target,
+        duration: Math.max(1, state.easeDur),
+        s: state.easeS,
+      };
+    } else {
+      var omega = Math.sqrt(params.stiffness / params.mass);
+      // 保守收敛上限（和 SegmentedSpringFeel.settleUpperBound 同式）：
+      // 欠阻尼包络衰减到 0.1% 约 6.9 / (ζ·ω0)，留 100ms 余量做兜底。
+      var settleMs = (6.9 / (params.dampingRatio * omega) + 0.1) * 1000;
+      this.anim = {
+        kind: 'spring',
+        t0: now,
+        target: target,
+        spring: {
+          x0: this.progress - target,
+          v0: this.velocity,
+          k: params.stiffness,
+          c: params.damping,
+          m: params.mass,
+        },
+        deadline: settleMs,
+      };
+    }
+    ensureFrameLoop(this);
+  };
+
+  SegmentedDemo.prototype.frame = function (now) {
+    var anim = this.anim;
+    if (!anim) {
+      activeDemos.delete(this);
+      return;
+    }
+
+    if (anim.kind === 'spring') {
+      var seconds = (now - anim.t0) / 1000;
+      var state = springState(anim.spring, seconds);
+      this.progress = anim.target + state.x;
+      this.velocity = state.v;
+      this.render(this.progress);
+
+      // 和 Flutter Simulation.isDone 同口径：位置、速度都进入 1e-3 容差。
+      var done = Math.abs(state.x) < 1e-3 && Math.abs(state.v) < 1e-3;
+      if (done || (seconds * 1000 > anim.deadline)) {
+        this.finish(anim.target);
+      }
+      return;
+    }
+
+    // easeOutBack：固定时长，一次冲过头再回来（没有振荡）。
+    var u = Math.min((now - anim.t0) / anim.duration, 1);
+    this.progress = lerp(anim.from, anim.target, easeOutBack(u, anim.s));
+    this.velocity = 0;
+    this.render(this.progress);
+    if (u >= 1) this.finish(anim.target);
+  };
+
+  SegmentedDemo.prototype.finish = function (target) {
+    this.anim = null;
+    this.progress = target;
+    this.velocity = 0;
+    activeDemos.delete(this);
+    // 收敛后按最终字重再量一次：等宽条里字重从 600 回到 500 只影响文字，
+    // 但不等宽条里会影响档位宽度，重测保证指示器和档位严丝合缝。
+    this.measure();
+  };
+
+  // 参数变了（拖滑条 / 切驱动方式）：正在飞的动画从当前状态继续。
+  SegmentedDemo.prototype.retune = function () {
+    if (!this.anim) return;
+    this.startAnim(this.anim.target);
+  };
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 6. 参数读数：过冲百分比 / 收敛时间（同一段 0→1 行程上数值采样）
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function responseStats(state) {
+    var i;
+    var maxP = 0;
+
+    if (state.mode === 'back') {
+      // easeOutBack 是固定时长曲线：到点就停在目标，过冲取采样峰值。
+      var dur = Math.max(1, state.easeDur);
+      for (i = 0; i <= dur + 300; i++) {
+        var u = Math.min(i / dur, 1);
+        var pe = easeOutBack(u, state.easeS);
+        if (pe > maxP) maxP = pe;
+      }
+      return {
+        overshoot: Math.max(0, maxP - 1),
+        settleMs: dur,
+      };
+    }
+
+    // 收敛时间用和 SegmentedSpringFeel.settleUpperBound **同一个公式**，
+    // 这样面板里的数字和 Flutter 设置页显示的一致：
+    // 欠阻尼包络衰减到 0.1% 约 6.9 / (ζ·ω0) 秒，再加 100ms 余量。
+    var params = springParams(state.feel);
+    var omega = Math.sqrt(params.stiffness / params.mass);
+    var settleMs = (6.9 / (params.dampingRatio * omega) + 0.1) * 1000;
+
+    // 过冲按「0→1 一次档距」的阶跃响应采样峰值。
+    var spring = {
+      x0: -1,
+      v0: 0,
+      k: params.stiffness,
+      c: params.damping,
+      m: params.mass,
+    };
+    for (i = 0; i <= 3000; i++) {
+      var st = springState(spring, i / 1000);
+      var p = 1 + st.x;
+      if (p > maxP) maxP = p;
+    }
+    return {
+      overshoot: Math.max(0, maxP - 1),
+      settleMs: settleMs,
+    };
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 7. 页面装配与面板
+  // ═══════════════════════════════════════════════════════════════════════
+
+  var params = new URLSearchParams(window.location.search);
+  var state = {
+    mode: 'spring',
+    feel: FEEL_DEFAULT,
+    easeS: EASE_S_DEFAULT,
+    easeDur: EASE_DUR_DEFAULT,
+  };
+
+  var demos = [];
+  var el = {
+    feelSlider: document.getElementById('feelSlider'),
+    feelValue: document.getElementById('feelValue'),
+    feelFlavor: document.getElementById('feelFlavor'),
+    roStiffness: document.getElementById('roStiffness'),
+    roDamping: document.getElementById('roDamping'),
+    roZeta: document.getElementById('roZeta'),
+    roOvershoot: document.getElementById('roOvershoot'),
+    roSettle: document.getElementById('roSettle'),
+    backControls: document.getElementById('backControls'),
+    easeS: document.getElementById('easeS'),
+    easeSOut: document.getElementById('easeSOut'),
+    easeDur: document.getElementById('easeDur'),
+    easeDurOut: document.getElementById('easeDurOut'),
+    autoPlay: document.getElementById('autoPlay'),
+    paramOut: document.getElementById('paramOut'),
+    selfcheck: document.getElementById('selfcheck'),
+  };
+
+  function mountDemos() {
+    var nodes = document.querySelectorAll('.segmented');
+    for (var i = 0; i < nodes.length; i++) {
+      var node = nodes[i];
+      var labels = (node.dataset.labels || '').split('|');
+      var cleaned = [];
+      for (var j = 0; j < labels.length; j++) {
+        var label = labels[j].trim();
+        if (label) cleaned.push(label);
+      }
+      if (cleaned.length < 2) continue;
+
+      demos.push(new SegmentedDemo(node, {
+        labels: cleaned,
+        fluid: node.dataset.fluid === '1',
+        index: Number(node.dataset.index || 0),
+        height: node.dataset.height,
+        font: node.dataset.font,
+        outer: node.dataset.outer,
+        inner: node.dataset.inner,
+        state: state,
+      }));
+    }
+  }
+
+  function paramText() {
+    if (state.mode === 'back') {
+      return 'easeOutBack\n' +
+        's = ' + state.easeS.toFixed(2) + '\n' +
+        'duration = ' + Math.round(state.easeDur) + 'ms';
+    }
+    var feel = Math.round(state.feel / 5) * 5;   // Flutter 侧滑条 20 档（步长 5）
+    var p = springParams(feel);
+    return 'SegmentedSpringFeel(' + feel + ')\n\n' +
+      '// 等价 k=' + p.stiffness.toFixed(0) +
+      '  c=' + p.damping.toFixed(1) +
+      '  ζ=' + p.dampingRatio.toFixed(2);
+  }
+
+  function syncPanel() {
+    var p = springParams(state.feel);
+    var stats = responseStats(state);
+
+    el.feelValue.textContent = String(Math.round(state.feel));
+    el.feelFlavor.textContent = feelFlavor(state.feel);
+    el.roStiffness.textContent = p.stiffness.toFixed(0);
+    el.roDamping.textContent = p.damping.toFixed(1);
+    el.roZeta.textContent = p.dampingRatio.toFixed(2);
+    el.roOvershoot.textContent = stats.overshoot > 0.002
+      ? '+' + (stats.overshoot * 100).toFixed(1) + '%'
+      : '0%';
+    el.roSettle.textContent = Math.round(stats.settleMs) + 'ms';
+    el.paramOut.textContent = paramText();
+    el.easeSOut.textContent = state.easeS.toFixed(2);
+    el.easeDurOut.textContent = String(Math.round(state.easeDur));
+  }
+
+  function retuneDemos() {
+    for (var i = 0; i < demos.length; i++) demos[i].retune();
+  }
+
+  function bindPanel() {
+    // 自动播放开关必须绑 change：漏了这一步的话取消勾选只是改了 checked，
+    // interval 还在跑，页面会继续自己跳档。
+    el.autoPlay.addEventListener('change', function () {
+      setAutoPlay(el.autoPlay.checked);
+    });
+
+    el.feelSlider.addEventListener('input', function () {
+      state.feel = Number(el.feelSlider.value);
+      retuneDemos();
+      syncPanel();
+    });
+
+    var modeButtons = document.querySelectorAll('.mode-btn');
+    for (var i = 0; i < modeButtons.length; i++) {
+      (function (btn) {
+        btn.addEventListener('click', function () {
+          state.mode = btn.dataset.mode;
+          for (var k = 0; k < modeButtons.length; k++) {
+            modeButtons[k].setAttribute('aria-pressed', String(modeButtons[k] === btn));
+          }
+          el.backControls.hidden = state.mode !== 'back';
+          retuneDemos();
+          syncPanel();
+        });
+      })(modeButtons[i]);
+    }
+
+    el.easeS.addEventListener('input', function () {
+      state.easeS = Number(el.easeS.value);
+      retuneDemos();
+      syncPanel();
+    });
+
+    el.easeDur.addEventListener('input', function () {
+      state.easeDur = Number(el.easeDur.value);
+      retuneDemos();
+      syncPanel();
+    });
+
+    document.getElementById('tryBtn').addEventListener('click', function () {
+      for (var i = 0; i < demos.length; i++) {
+        var demo = demos[i];
+        demo.select((demo.index + 1) % demo.count);
+      }
+    });
+
+    document.getElementById('resetBtn').addEventListener('click', function () {
+      state.mode = 'spring';
+      state.feel = FEEL_DEFAULT;
+      state.easeS = EASE_S_DEFAULT;
+      state.easeDur = EASE_DUR_DEFAULT;
+      el.feelSlider.value = String(FEEL_DEFAULT);
+      el.easeS.value = String(EASE_S_DEFAULT);
+      el.easeDur.value = String(EASE_DUR_DEFAULT);
+      el.backControls.hidden = true;
+      for (var i = 0; i < modeButtons.length; i++) {
+        modeButtons[i].setAttribute('aria-pressed', String(modeButtons[i].dataset.mode === 'spring'));
+      }
+      retuneDemos();
+      syncPanel();
+    });
+
+    document.getElementById('copyBtn').addEventListener('click', function () {
+      var text = paramText();
+      var done = function () {
+        var btn = document.getElementById('copyBtn');
+        var original = btn.textContent;
+        btn.textContent = '已复制';
+        setTimeout(function () { btn.textContent = original; }, 1200);
+      };
+      // file:// 下 clipboard API 可能被拒，退回「选中临时 textarea 执行 copy」。
+      var fallback = function () {
+        try {
+          var area = document.createElement('textarea');
+          area.value = text;
+          area.setAttribute('readonly', '');
+          area.style.position = 'fixed';
+          area.style.opacity = '0';
+          document.body.appendChild(area);
+          area.select();
+          document.execCommand('copy');
+          document.body.removeChild(area);
+          done();
+        } catch (err) {
+          // 复制失败不阻塞页面：参数本来就在面板里能直接选中。
+        }
+      };
+      if (navigator.clipboard && navigator.clipboard.writeText) {
+        navigator.clipboard.writeText(text).then(done, fallback);
+      } else {
+        fallback();
+      }
+    });
+  }
+
+  // 自动播放：每 1.5s 让每条演示切到下一档。开着才能一边拖滑条一边看手感，
+  // 所以默认打开；?static=1 时关掉（截图/静态检查用）。
+  var autoTimer = 0;
+
+  function setAutoPlay(on) {
+    el.autoPlay.checked = on;
+    if (autoTimer) {
+      clearInterval(autoTimer);
+      autoTimer = 0;
+    }
+    if (!on) return;
+    autoTimer = setInterval(function () {
+      for (var i = 0; i < demos.length; i++) {
+        var demo = demos[i];
+        demo.select((demo.index + 1) % demo.count);
+      }
+    }, 1500);
+  }
+
+  function boot() {
+    refreshColors();
+    mountDemos();
+    bindPanel();
+    syncPanel();
+
+    // 首帧量一次；字体准备好 + load 后再各量一次（中文字宽变化会改档位尺寸）。
+    requestAnimationFrame(function () {
+      for (var i = 0; i < demos.length; i++) demos[i].measure();
+    });
+    if (document.fonts && document.fonts.ready) {
+      document.fonts.ready.then(function () {
+        for (var i = 0; i < demos.length; i++) demos[i].measure();
+      });
+    }
+
+    var media = window.matchMedia('(prefers-color-scheme: dark)');
+    if (media.addEventListener) {
+      media.addEventListener('change', function () { refreshColors(); });
+    }
+
+    var wantAuto = params.get('autoplay') !== '0' && !params.has('static');
+    setAutoPlay(wantAuto);
+
+    // 只在 ?selfcheck=1 时跑自检。**同步执行**：结果立即写进 DOM，
+    // 不依赖 rAF / load 时序，无头浏览器 --dump-dom 一抓就有。
+    if (params.has('selfcheck')) {
+      runSelfcheck();
+    }
+    // ?selftest=auto：异步回归自动播放开关（取消勾选后必须不再切档）。
+    if (params.get('selftest') === 'auto') {
+      runAutoPlayCheck();
+    }
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 8. 自检：几何 / 数值 / 动画 / 打断 四层，全部同步执行
+  //
+  //    无头浏览器跑：chrome --headless --virtual-time-budget=4000
+  //    --dump-dom "file:///...html?selfcheck=1&autoplay=0"
+  //    结果写在 #selfcheck 的文本里（title 也会变）。动画靠手动喂时间戳
+  //    推进，不吃浏览器帧率，所以结果确定。
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function runSelfcheck() {
+    var lines = [];
+    var failed = [];
+    var i;
+
+    function check(name, ok, detail) {
+      if (!ok) failed.push(name);
+      lines.push((ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' · ' + detail : ''));
+    }
+
+    setAutoPlay(false);
+    if (demos.length === 0) {
+      lines.push('FAIL 没有找到任何 .segmented');
+      el.selfcheck.hidden = false;
+      el.selfcheck.textContent = 'SELFCHECK FAILED: 没有演示条\n' + lines.join('\n');
+      return;
+    }
+
+    // 同步强制量一次（读 offsetWidth 会立刻完成布局），保证初始态可断言。
+    for (i = 0; i < demos.length; i++) demos[i].measure();
+
+    // ── 1. 数值层：默认手感 35 的过冲 / 收敛 ────────────────────────────
+    var feelParams = springParams(FEEL_DEFAULT);
+    var probeSpring = {
+      x0: -1, v0: 0,
+      k: feelParams.stiffness, c: feelParams.damping, m: feelParams.mass,
+    };
+    var peakNorm = 0;
+    for (i = 0; i <= 3000; i++) {
+      var st = springState(probeSpring, i / 1000);
+      if (1 + st.x > peakNorm) peakNorm = 1 + st.x;
+    }
+    check('默认 35 有 overshoot',
+      peakNorm > 1.005,
+      '峰值=+' + ((peakNorm - 1) * 100).toFixed(1) + '%');
+    check('默认 35 过冲不过头',
+      peakNorm < 1.25,
+      '峰值=+' + ((peakNorm - 1) * 100).toFixed(1) + '%（应 <25%）');
+
+    var omega = Math.sqrt(feelParams.stiffness / feelParams.mass);
+    var settleSeconds = 6.9 / (feelParams.dampingRatio * omega) + 0.1;
+    check('收敛时间合理',
+      settleSeconds > 0.3 && settleSeconds < 2,
+      '≈' + Math.round(settleSeconds * 1000) + 'ms');
+
+    // ── 2. 几何层：轨道宽度 / max-width 生效 / 着档准确 ────────────────
+    for (i = 0; i < demos.length; i++) {
+      var demo = demos[i];
+      var trackWidth = demo.el.getBoundingClientRect().width;
+      var maxWidth = getComputedStyle(demo.el).maxWidth;
+      var widths = [];
+      for (var j = 0; j < demo.items.length; j++) {
+        widths.push(demo.items[j].offsetWidth);
+      }
+      lines.push('[' + demo.el.dataset.demo + '] 轨道=' + trackWidth.toFixed(1) +
+        ' maxWidth=' + maxWidth + ' 档宽=' + widths.join('/'));
+
+      check('[' + demo.el.dataset.demo + '] 轨道不超过 max-width',
+        trackWidth <= 462.5, trackWidth.toFixed(1) + 'px');
+      check('[' + demo.el.dataset.demo + '] 指示器初始落在第 0 档',
+        Math.abs(parseFloat(demo.indicator.style.left) - demo.items[0].offsetLeft) < 0.6,
+        demo.indicator.style.left + ' vs offsetLeft=' + demo.items[0].offsetLeft);
+    }
+
+    // ── 3. 动画层：第 1 条切到第 2 档，手动推进整个动画 ────────────────
+    var main = demos[0];
+    var targetLeft = main.items[2].offsetLeft;
+    var targetWidth = main.items[2].offsetWidth;
+
+    main.select(2);
+    var anim = main.anim;
+    var peakLeft = -Infinity;
+
+    if (!anim) {
+      lines.push('（减少动态效果开着：动画被跳过，只校验落位）');
+    } else {
+      var t0 = anim.t0;
+      for (var ms = 0; ms <= 2000; ms += 4) {
+        main.frame(t0 + ms);
+        var leftNow = parseFloat(main.indicator.style.left);
+        if (leftNow > peakLeft) peakLeft = leftNow;
+        if (!main.anim) break;
+      }
+      check('过程中冲过目标（overshoot 可见）',
+        peakLeft > targetLeft + 0.3,
+        '峰值 left=' + peakLeft.toFixed(2) + ' 目标=' + targetLeft.toFixed(2));
+    }
+
+    check('收敛到第 2 档 left',
+      Math.abs(parseFloat(main.indicator.style.left) - targetLeft) < 0.6,
+      parseFloat(main.indicator.style.left).toFixed(2) + ' vs ' + targetLeft);
+    check('收敛到第 2 档 width',
+      Math.abs(parseFloat(main.indicator.style.width) - targetWidth) < 0.6,
+      parseFloat(main.indicator.style.width).toFixed(2) + ' vs ' + targetWidth);
+
+    // ── 4. 打断层：飞一半改指第 3 档，位置不跳、仍能收敛 ───────────────
+    main.select(0);
+    var animBack = main.anim;
+    if (animBack) {
+      var tBack = animBack.t0;
+      for (var k = 0; k <= 120; k += 4) main.frame(tBack + k);
+      var midLeft = parseFloat(main.indicator.style.left);
+
+      main.select(3);
+      var animCut = main.anim;
+      if (animCut) {
+        var tCut = animCut.t0;
+        main.frame(tCut);                       // 打断瞬间：应仍在原处
+        var cutLeft = parseFloat(main.indicator.style.left);
+        check('打断瞬间位置连续（不跳回起点）',
+          Math.abs(cutLeft - midLeft) < 1.0,
+          '打断前=' + midLeft.toFixed(2) + ' 打断后=' + cutLeft.toFixed(2));
+
+        for (var n = 0; n <= 2400; n += 4) {
+          main.frame(tCut + n);
+          if (!main.anim) break;
+        }
+        check('打断后收敛到第 3 档',
+          Math.abs(parseFloat(main.indicator.style.left) - main.items[3].offsetLeft) < 0.6,
+          parseFloat(main.indicator.style.left).toFixed(2) + ' vs ' + main.items[3].offsetLeft);
+      } else {
+        lines.push('（打断测试跳过：没有新动画）');
+      }
+    } else {
+      lines.push('（打断测试跳过：动画未启动）');
+    }
+
+    // ── 5. easeOutBack 层 ──────────────────────────────────────────────
+    var easePeak = 0;
+    for (i = 0; i <= 600; i++) {
+      var pe = easeOutBack(i / 600, EASE_S_DEFAULT);
+      if (pe > easePeak) easePeak = pe;
+    }
+    check('easeOutBack 有 overshoot',
+      easePeak > 1.01, '峰值=+' + ((easePeak - 1) * 100).toFixed(1) + '%');
+
+    el.selfcheck.hidden = false;
+    el.selfcheck.textContent =
+      (failed.length === 0 ? 'SELFCHECK OK' : 'SELFCHECK FAILED: ' + failed.join(' | ')) +
+      '\n' + lines.join('\n');
+    document.title = failed.length === 0 ? 'SELFCHECK OK' : 'SELFCHECK FAILED';
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 8b. 自动播放开关的回归测试（异步，靠 setTimeout 推进虚拟时间）
+  //
+  //     chrome --headless --virtual-time-budget=9000
+  //     --dump-dom "file:///...html?selftest=auto"
+  //
+  //     检查两件事：①自动播放确实会切档；②取消勾选后不再切档。
+  // ═══════════════════════════════════════════════════════════════════════
+
+  function runAutoPlayCheck() {
+    var lines = [];
+    var failed = [];
+
+    function check(name, ok, detail) {
+      if (!ok) failed.push(name);
+      lines.push((ok ? 'PASS ' : 'FAIL ') + name + (detail ? ' · ' + detail : ''));
+    }
+
+    function finish() {
+      el.selfcheck.hidden = false;
+      el.selfcheck.textContent =
+        (failed.length === 0 ? 'AUTOPLAY OK' : 'AUTOPLAY FAILED: ' + failed.join(' | ')) +
+        '\n' + lines.join('\n');
+      document.title = failed.length === 0 ? 'AUTOPLAY OK' : 'AUTOPLAY FAILED';
+    }
+
+    var demo = demos[0];
+    var startIndex = demo.index;
+
+    // 把当前正在飞的动画手动推到收敛。headless --dump-dom 没有合成帧，
+    // rAF 不保证推进（真实浏览器里当然会），所以测试自己喂时间戳，
+    // 等价于「等这一段动画播完」。
+    function drainAnim() {
+      if (!demo.anim) return;
+      var t0 = demo.anim.t0;
+      for (var ms = 0; ms <= 2000; ms += 4) {
+        demo.frame(t0 + ms);
+        if (!demo.anim) break;
+      }
+    }
+
+    // 比一个 interval 周期（1500ms）多一点，确认真的在自动切档。
+    setTimeout(function () {
+      check('自动播放会切档',
+        demo.index !== startIndex,
+        'index ' + startIndex + ' -> ' + demo.index);
+
+      // 模拟用户取消勾选：和真实点击一样走 change 事件。
+      el.autoPlay.checked = false;
+      el.autoPlay.dispatchEvent(new Event('change', { bubbles: true }));
+
+      var frozenIndex = demo.index;
+      drainAnim();
+
+      // 取消后再等两个多周期：应该一直停在这一档。
+      setTimeout(function () {
+        check('取消勾选后不再切档',
+          demo.index === frozenIndex,
+          'index 冻结在 ' + frozenIndex + '，现在 ' + demo.index);
+
+        var left = parseFloat(demo.indicator.style.left);
+        check('取消勾选后指示器停在冻结档',
+          Math.abs(left - demo.items[frozenIndex].offsetLeft) < 0.6,
+          'left=' + left.toFixed(2) + ' 期望=' + demo.items[frozenIndex].offsetLeft);
+
+        finish();
+      }, 3200);
+    }, 1800);
+  }
+
+  // ═══════════════════════════════════════════════════════════════════════
+  // 9. 兜底：任何脚本错误直接显示在页面上（无头浏览器截图能看见）
+  // ═══════════════════════════════════════════════════════════════════════
+
+  window.addEventListener('error', function (event) {
+    var box = document.getElementById('js-error');
+    if (!box) return;
+    box.textContent = 'JS ERROR: ' + (event.message || event.error) +
+      '\n' + (event.filename || '') + ':' + (event.lineno || '');
+    box.style.display = 'block';
+  });
+
+  if (document.readyState === 'loading') {
+    document.addEventListener('DOMContentLoaded', boot);
+  } else {
+    boot();
+  }
+})();
+</script>
+
+</body>
+</html>

@@ -1,19 +1,31 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:url_launcher/url_launcher_string.dart';
+import 'package:picakeep/base.dart';
+import '../../comic_source/comic_source.dart';
+import '../../comic_source/js_source/lookup.dart';
 import '../../foundation/ai/ai_result_item.dart';
+import '../../foundation/cover_lifecycle_store.dart';
 import '../../foundation/ai/ai_sources.dart';
 import '../../foundation/ai/ai_download_queue.dart';
+import '../../foundation/app.dart';
 import '../../foundation/app_page_route.dart';
+import '../../foundation/comic_source_settings.dart';
+import '../../foundation/pixiv_detail_session.dart';
 import '../../foundation/remote_library_data_source.dart';
 import '../../foundation/download_model.dart';
+import 'package:picakeep/foundation/cover_motion/cover_motion_entrance.dart';
 import '../../components/comic_tile.dart';
+import '../../components/ai_result_cover.dart';
 import '../../components/layout.dart';
 import '../download_page.dart';
 import '../online_comic/picacg_comic_page_v2.dart';
 import '../online_comic/jm_comic_page_v2.dart';
 import '../online_comic/nhentai_comic_page_v2.dart';
 import '../online_comic/eh_comic_page_v2.dart';
+import '../online_comic/pixiv_comic_page_v2.dart';
+import '../online_comic/pixiv_detail_pager.dart';
+import '../online_comic/komiic_comic_page_v2.dart';
 import 'ai_download_list_page.dart';
 
 class AiItemListPage extends StatefulWidget {
@@ -39,6 +51,21 @@ class _AiItemListPageState extends State<AiItemListPage> {
   void initState() {
     super.initState();
     _selected = List.filled(widget.items.length, false);
+    // 40 号计划 §6.5.7：R18 开关/`.picadata` 导入等显示设置变化会改变下载
+    // 队列入口的可见性，页面打开期间也必须立即重算。
+    App.displaySettingsVersion.addListener(_onDisplaySettingsChanged);
+  }
+
+  @override
+  void dispose() {
+    App.displaySettingsVersion.removeListener(_onDisplaySettingsChanged);
+    super.dispose();
+  }
+
+  /// 只重建页面，入口条件在 build 的 [ListenableBuilder] 内按最新配置重算。
+  void _onDisplaySettingsChanged() {
+    if (!mounted) return;
+    setState(() {});
   }
 
   void _onTap(int index) {
@@ -82,9 +109,43 @@ class _AiItemListPageState extends State<AiItemListPage> {
         page = NhentaiComicPageV2(item.id);
       case aiSourceEhentai:
         page = EhentaiComicPageV2(item.id);
-      default:
-        _showFallbackSheet(item);
+      // 第十八轮新增源：不补这两支会走 default，点击清单卡会**静默回落**到
+      // 占位 sheet（无报错），表现为"点了没反应"。
+      case aiSourcePixiv:
+        final session = PixivDetailSession(
+          scope: PixivDetailScope.aiResults,
+          entries: [
+            for (final value in widget.items)
+              if (value.source == aiSourcePixiv &&
+                  RegExp(r'^\d+$').hasMatch(value.id))
+                PixivDetailEntry(
+                  key: 'online:${value.id}',
+                  comicId: value.id,
+                  builder: (_) => PixivComicPageV2(value.id),
+                ),
+          ],
+        );
+        if (session.indexOf('online:${item.id}') < 0) {
+          session.dispose();
+          _showFallbackSheet(item);
+          return;
+        }
+        openPixivDetailSession(context, session, 'online:${item.id}');
         return;
+      case aiSourceKomiic:
+        page = KomiicComicPageV2(item.id);
+      default:
+        // 127 号计划：JS 自定源结果走 `JsComicPage`（按 jsKey 直接构造：源未
+        // 注册也能打开带原因的 JS 入口页）。落到 fallback sheet 对 JS 源只能查
+        // 本地库 / 开原网页，等于「点结果打不开详情」。
+        final jsKey = jsKeyOfSourceKey(item.source);
+        if (jsKey == null) {
+          _showFallbackSheet(item);
+          return;
+        }
+        page = ComicSource.jsComicPageBuilderFor(jsKey)(
+          aiResultItemToComic(item),
+        );
     }
     Navigator.of(context).push(AppPageRoute(builder: (_) => page));
   }
@@ -157,30 +218,12 @@ class _AiItemListPageState extends State<AiItemListPage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   // 封面图
-                  if (item.coverUrl.isNotEmpty)
-                    Center(
-                      child: Image(
-                        image: NetworkImage(item.coverUrl),
-                        height: 120,
-                        errorBuilder: (context, error, stackTrace) {
-                          return Container(
-                            height: 120,
-                            width: 80,
-                            color: Colors.grey[300],
-                            child: const Icon(Icons.image_not_supported),
-                          );
-                        },
-                      ),
-                    )
-                  else
-                    Center(
-                      child: Container(
-                        height: 120,
-                        width: 80,
-                        color: Colors.grey[300],
-                        child: const Icon(Icons.image),
-                      ),
-                    ),
+                  Center(
+                      child: AiResultCover(
+                          item: item,
+                          width: 80,
+                          height: 120,
+                          requestCategory: CoverOwnerKind.aiConversation)),
                   const SizedBox(height: 16),
 
                   // 标题
@@ -295,8 +338,7 @@ class _AiItemListPageState extends State<AiItemListPage> {
     return Scaffold(
       appBar: _selecting
           ? AppBar(
-              backgroundColor:
-                  Theme.of(context).colorScheme.primaryContainer,
+              backgroundColor: Theme.of(context).colorScheme.primaryContainer,
               leading: IconButton(
                 icon: const Icon(Icons.close),
                 onPressed: _exitSelection,
@@ -313,13 +355,29 @@ class _AiItemListPageState extends State<AiItemListPage> {
           : AppBar(
               title: Text('${widget.title} (${widget.items.length}条)'),
               actions: [
-                IconButton(
-                  icon: const Icon(Icons.queue),
-                  tooltip: '下载队列',
-                  onPressed: () {
-                    Navigator.of(context).push(
-                      AppPageRoute(
-                          builder: (_) => const AiDownloadListPage()),
+                // 40 号计划 §6.5.7：下载队列入口与聊天页 FAB 同一条件——R18 关闭
+                // 且队列里没有可见来源条目时没有可展示内容，入口隐藏；列表本身是
+                // 历史结果，不回删。
+                ListenableBuilder(
+                  listenable: AiDownloadQueue.instance,
+                  builder: (context, _) {
+                    final config =
+                        ComicSourceSettings.fromSettings(appdata.settings);
+                    final hasVisibleItems = AiDownloadQueue.instance.items.any(
+                      (item) => config.isSourceListed(item.source),
+                    );
+                    if (!config.r18SourcesVisible && !hasVisibleItems) {
+                      return const SizedBox.shrink();
+                    }
+                    return IconButton(
+                      icon: const Icon(Icons.queue),
+                      tooltip: '下载队列',
+                      onPressed: () {
+                        Navigator.of(context).push(
+                          AppPageRoute(
+                              builder: (_) => const AiDownloadListPage()),
+                        );
+                      },
                     );
                   },
                 ),
@@ -329,70 +387,80 @@ class _AiItemListPageState extends State<AiItemListPage> {
           ? const Center(
               child: Text('暂无结果'),
             )
-          : CustomScrollView(
-              slivers: [
-                SliverPadding(
-                  padding: const EdgeInsets.all(4),
-                  sliver: SliverGrid(
-                    gridDelegate: SliverGridDelegateWithComics(),
-                    delegate: SliverChildBuilderDelegate(
-                      (context, index) {
-                        final item = widget.items[index];
-                        return Padding(
-                          padding: const EdgeInsets.all(2),
-                          child: Stack(
-                            children: [
-                              DownloadedComicTile(
-                                name: item.title,
-                                author: item.author,
-                                imagePath: File(''),
-                                imageProvider: item.coverUrl.isNotEmpty
-                                    ? NetworkImage(item.coverUrl)
-                                    : null,
-                                type: item.source,
-                                tag: item.tags,
-                                size: item.availability['remoteDownloaded'] ==
-                                        true
-                                    ? '远程已下载'
-                                    : '',
-                                onTap: () => _onTap(index),
-                                onLongTap: () => _onLongTap(index),
-                                onSecondaryTap: (_) {},
-                              ),
-                              if (_selecting)
-                                IgnorePointer(
-                                  child: AnimatedContainer(
-                                    duration:
-                                        const Duration(milliseconds: 150),
-                                    color: _selected[index]
-                                        ? Theme.of(context)
-                                            .colorScheme
-                                            .primary
-                                            .withValues(alpha: 0.3)
-                                        : Colors.transparent,
-                                    child: _selected[index]
-                                        ? const Align(
-                                            alignment: Alignment.topRight,
-                                            child: Padding(
-                                              padding: EdgeInsets.all(6),
-                                              child: Icon(
-                                                Icons.check_circle,
-                                                color: Colors.white,
-                                              ),
-                                            ),
-                                          )
-                                        : null,
+          : CoverMotionPageHost(
+              itemScopeKey: Object.hashAll(widget.items.map((item) => item.id)),
+              child: CustomScrollView(
+                slivers: [
+                  SliverPadding(
+                    padding: const EdgeInsets.all(4),
+                    sliver: SliverGrid(
+                      gridDelegate: SliverGridDelegateWithComics(),
+                      delegate: SliverChildBuilderDelegate(
+                        (context, index) {
+                          final item = widget.items[index];
+                          return Padding(
+                            padding: const EdgeInsets.all(2),
+                            child: Stack(
+                              children: [
+                                AiResultCoverBuilder(
+                                  item: item,
+                                  requestCategory:
+                                      CoverOwnerKind.aiConversation,
+                                  builder: (_, provider) => DownloadedComicTile(
+                                    name: item.title,
+                                    author: item.author,
+                                    imagePath: File(''),
+                                    imageProvider: provider,
+                                    optimizeCoverDecode: true,
+                                    // 127 号计划：JS 自定源显示源名（如「绅士漫画」），
+                                    // 内置源沿用原 key；不把 custom_js_<key> 原样贴给用户。
+                                    type: aiResultSourceLabel(item.source),
+                                    tag: item.tags,
+                                    size:
+                                        item.availability['remoteDownloaded'] ==
+                                                true
+                                            ? '远程已下载'
+                                            : '',
+                                    onTap: () => _onTap(index),
+                                    onLongTap: () => _onLongTap(index),
+                                    onSecondaryTap: (_) {},
                                   ),
                                 ),
-                            ],
-                          ),
-                        );
-                      },
-                      childCount: widget.items.length,
+                                if (_selecting)
+                                  IgnorePointer(
+                                    child: AnimatedContainer(
+                                      duration:
+                                          const Duration(milliseconds: 150),
+                                      color: _selected[index]
+                                          ? Theme.of(context)
+                                              .colorScheme
+                                              .primary
+                                              .withValues(alpha: 0.3)
+                                          : Colors.transparent,
+                                      child: _selected[index]
+                                          ? const Align(
+                                              alignment: Alignment.topRight,
+                                              child: Padding(
+                                                padding: EdgeInsets.all(6),
+                                                child: Icon(
+                                                  Icons.check_circle,
+                                                  color: Colors.white,
+                                                ),
+                                              ),
+                                            )
+                                          : null,
+                                    ),
+                                  ),
+                              ],
+                            ),
+                          );
+                        },
+                        childCount: widget.items.length,
+                      ),
                     ),
                   ),
-                ),
-              ],
+                ],
+              ),
             ),
     );
   }

@@ -2,7 +2,10 @@ import 'dart:io';
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/base.dart';
 import 'package:picakeep/components/comic_tile.dart';
+import 'package:picakeep/foundation/comic_tile_display_config.dart';
+import 'package:picakeep/foundation/history.dart';
 
 void main() {
   const author = 'Always visible author';
@@ -178,7 +181,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('retains the historical expanded empty-list layout by default',
+    testWidgets('empty tag lists keep both layout footers at the same bottom',
         (tester) async {
       await tester.pumpWidget(
         _tile(
@@ -197,9 +200,367 @@ void main() {
       );
       final limitedFooterY = tester.getTopLeft(find.text(size)).dy;
 
-      expect(unrestrictedFooterY, greaterThan(limitedFooterY));
+      expect(unrestrictedFooterY, closeTo(limitedFooterY, 0.01));
+      expect(tester.getBottomLeft(find.text(size)).dy, closeTo(272, 0.01));
       expect(tester.takeException(), isNull);
     });
+  });
+  // 04 计划：JM 列表卡片同时有分类标签与 jm 号时的布局回归。
+  group('标签 + 描述位同显时不出卡片', () {
+    const jmTitle = '【ばんばんべいん（ばんばん）】るりちゃ'
+        'んは調教済み【中國翻譯】[DL版]';
+    const jmTags = <String>['同人'];
+
+    testWidgets('JM 卡片：jm 号与标签都在卡片高度内', (tester) async {
+      const cardHeight = 164.0;
+      await tester.pumpWidget(
+        _tile(
+          height: cardHeight,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: 'jm1473622',
+          tags: jmTags,
+          maxTagRows: 2,
+        ),
+      );
+
+      final footerBottom = tester.getBottomLeft(find.text('jm1473622')).dy;
+      expect(footerBottom, lessThanOrEqualTo(cardHeight),
+          reason: 'jm 号底部 $footerBottom 超出卡片高度 $cardHeight');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('对照：描述位为空时同样不出卡片', (tester) async {
+      const cardHeight = 164.0;
+      await tester.pumpWidget(
+        _tile(
+          height: cardHeight,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: '',
+          tags: jmTags,
+          maxTagRows: 2,
+        ),
+      );
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('真机宽度 544dp：jm 号底部落在卡片内', (tester) async {
+      const cardHeight = 164.0;
+      await tester.pumpWidget(
+        _tile(
+          width: 544,
+          height: cardHeight,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: 'jm1473622',
+          tags: jmTags,
+          maxTagRows: 2,
+        ),
+      );
+
+      final footerBottom = tester.getBottomLeft(find.text('jm1473622')).dy;
+      expect(footerBottom, lessThanOrEqualTo(cardHeight),
+          reason: 'jm 号底部 $footerBottom 超出卡片高度 $cardHeight');
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('诊断：空间受压时 jm 号不被挤出卡片', (tester) async {
+      const cardHeight = 164.0;
+      for (final scale in <double>[1.0, 1.3, 1.6, 1.8]) {
+        await tester.pumpWidget(
+          _tile(
+            width: 411,
+            height: cardHeight,
+            textScale: scale,
+            title: jmTitle,
+            author: 'ばんばん',
+            size: 'jm1473622',
+            tags: jmTags,
+            maxTagRows: 2,
+          ),
+        );
+        final footerBottom = tester.getBottomLeft(find.text('jm1473622')).dy;
+        expect(footerBottom, lessThanOrEqualTo(cardHeight),
+            reason: 'textScale=$scale 时 jm 号底部 $footerBottom 超出 '
+                '卡片高度 $cardHeight');
+      }
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('描述位贴内容排布：标签区不抢占 footer 所需高度', (tester) async {
+      const cardHeight = 164.0;
+      await tester.pumpWidget(
+        _tile(
+          width: 544,
+          height: cardHeight,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: 'jm1473622',
+          tags: jmTags,
+          maxTagRows: 2,
+        ),
+      );
+
+      final footerBottom = tester.getBottomLeft(find.text('jm1473622')).dy;
+      final cardBottom =
+          tester.getBottomLeft(find.byType(DownloadedComicTile)).dy;
+      // 关键性质：footer 底部必须留在卡片高度内。标签区若用 Expanded 抢满
+      // 剩余高度，footer 会被顶到定高之外（真机超出约 6.6dp）。
+      expect(footerBottom, lessThanOrEqualTo(cardBottom),
+          reason: '描述位被挤出卡片：footer=$footerBottom card=$cardBottom');
+      expect(footerBottom, lessThan(cardHeight));
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('单行标签保持紧凑，空余高度留在标签和贴底描述之间', (tester) async {
+      await tester.pumpWidget(
+        _tile(
+          width: 544,
+          height: 164,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: 'jm1473622',
+          tags: jmTags,
+          maxTagRows: 2,
+        ),
+      );
+      final tagWrap = find.ancestor(
+        of: find.text('同人'),
+        matching: find.byType(Wrap),
+      );
+      final tagBlock = tester.getRect(tagWrap);
+      final footer = tester.getRect(find.text('jm1473622'));
+      // 页脚与标签之间允许留白；标签本身仍只占一行，不能被空余高度拉伸。
+      expect(tagBlock.height, inInclusiveRange(20.0, 32.0));
+      expect(tagBlock.bottom, lessThan(footer.top));
+      expect(footer.bottom, closeTo(156, 0.01));
+      expect(tester.takeException(), isNull);
+    });
+
+    // 网络收藏页与搜索结果页都不传 maxTagRows，走的是"无限制"布局分支；
+    // 上面的用例走 _buildLimitedLayout，两者必须分别覆盖。
+    testWidgets('不传 maxTagRows 时（收藏/搜索实际路径）描述位仍在卡片内', (tester) async {
+      const cardHeight = 164.0;
+      await tester.pumpWidget(
+        _tile(
+          width: 544,
+          height: cardHeight,
+          title: jmTitle,
+          author: 'ばんばん',
+          size: 'jm1473622',
+          tags: jmTags,
+        ),
+      );
+
+      final tagTop = tester.getTopLeft(find.text('同人')).dy;
+      final footerTop = tester.getTopLeft(find.text('jm1473622')).dy;
+      final footerBottom = tester.getBottomLeft(find.text('jm1473622')).dy;
+      final cardBottom =
+          tester.getBottomLeft(find.byType(DownloadedComicTile)).dy;
+      // 标签与描述行之间仍有实际间距（标签区没被压成 0 高）。
+      expect(footerTop - tagTop, greaterThanOrEqualTo(20.0),
+          reason: '标签与描述行间距异常：${footerTop - tagTop}');
+      // 关键性质：描述位整体留在卡片高度内，不被顶出去。
+      expect(footerBottom, lessThanOrEqualTo(cardBottom),
+          reason: '描述位被挤出卡片：footer=$footerBottom card=$cardBottom');
+      expect(tester.takeException(), isNull);
+    });
+  });
+
+  group('底部信息固定在卡片底部', () {
+    const id = 'jm123456';
+    const description = '2026-09-22 | JM';
+    final manyTags = List<String>.generate(24, (index) => 'topic-$index');
+    final tagCases = <({List<String> tags, bool showTags})>[
+      (tags: const [], showTags: true),
+      (tags: const ['topic'], showTags: true),
+      (tags: manyTags, showTags: true),
+      (tags: manyTags, showTags: false),
+    ];
+    const headers = <({String title, String author})>[
+      (title: 'Short title', author: ''),
+      (title: 'Short title', author: 'Author'),
+      (
+        title: 'A longer archive entry title that wraps onto a second line',
+        author: 'An author name long enough to require truncation on this card',
+      ),
+    ];
+
+    for (final maxTagRows in <int?>[null, 2, 3]) {
+      testWidgets('tagRows=${maxTagRows ?? '不限'}：标题作者和标签变化不移动底部信息',
+          (tester) async {
+        double? idOffset;
+        double? descriptionOffset;
+        for (final header in headers) {
+          for (final tagCase in tagCases) {
+            await tester.pumpWidget(_tile(
+              width: 411,
+              title: header.title,
+              author: header.author,
+              tags: tagCase.tags,
+              maxTagRows: maxTagRows,
+              cardDisplayConfig: ComicTileDisplayConfig(
+                tagRows: maxTagRows ?? 0,
+                showTags: tagCase.showTags,
+                showId: true,
+              ),
+              descriptionLeading: const Text(id),
+              size: description,
+            ));
+
+            final card = tester.getRect(find.byType(DownloadedComicTile));
+            final idRect = tester.getRect(find.text(id));
+            final descriptionRect = tester.getRect(find.text(description));
+            final badgeRect = tester.getRect(find.byWidgetPredicate(
+              (widget) =>
+                  widget is Container &&
+                  widget.child is Text &&
+                  (widget.child! as Text).data == badge,
+            ));
+            idOffset ??= card.bottom - idRect.top;
+            descriptionOffset ??= descriptionRect.top - idRect.bottom;
+            expect(card.bottom - descriptionRect.bottom, closeTo(8, 0.01));
+            expect(card.bottom - badgeRect.bottom, closeTo(8, 0.01));
+            expect(card.bottom - idRect.top, closeTo(idOffset, 0.01));
+            expect(descriptionRect.top - idRect.bottom,
+                closeTo(descriptionOffset, 0.01));
+            // 不限档会构建被裁剪的标签；检查实际标签容器边界而非隐藏子项坐标。
+            for (final wrap in find.byType(Wrap).evaluate()) {
+              expect(tester.getRect(find.byWidget(wrap.widget)).bottom,
+                  lessThanOrEqualTo(idRect.top));
+            }
+            if (!tagCase.showTags) {
+              for (final tag in tagCase.tags) {
+                expect(find.text(tag), findsNothing);
+              }
+            }
+            expect(tester.takeException(), isNull);
+          }
+        }
+      });
+
+      testWidgets('tagRows=${maxTagRows ?? '不限'}：阅读进度与底部信息整块贴底',
+          (tester) async {
+        final previous = appdata.settings[73];
+        appdata.settings[73] = '1';
+        addTearDown(() => appdata.settings[73] = previous);
+        final history = History(HistoryType.jmComic, DateTime(2026, 9, 22),
+            'Archive entry', '', '', 2, 7, '123456');
+        double? idOffset;
+        for (final tags in <List<String>>[
+          const [],
+          const ['topic'],
+          manyTags
+        ]) {
+          await tester.pumpWidget(_tile(
+            width: 411,
+            height: 190,
+            tags: tags,
+            maxTagRows: maxTagRows,
+            descriptionLeading: const Text(id),
+            size: description,
+            readingHistory: history,
+          ));
+          final card = tester.getRect(find.byType(DownloadedComicTile));
+          final idRect = tester.getRect(find.text(id));
+          final progress = tester.getRect(find.text('E2 · P7'));
+          final footer = tester.getRect(find.text(description));
+          idOffset ??= card.bottom - idRect.top;
+          expect(card.bottom - idRect.top, closeTo(idOffset, 0.01));
+          expect(idRect.bottom, lessThanOrEqualTo(progress.top));
+          expect(progress.bottom, lessThanOrEqualTo(footer.top));
+          expect(card.bottom - footer.bottom, closeTo(8, 0.01));
+          expect(tester.takeException(), isNull);
+        }
+      });
+    }
+  });
+  // 070：底部整行"有内容才占高"的组件级契约。
+  //
+  // 管理器的单章任务靠 `description: ''` + `type: null` 把重复的「已下载 x/y」
+  // 整行去掉；这条契约属于 `DownloadedComicTile` 自己（所有调用方共享），所以
+  // 必须在组件层守，而不是只靠页面测试间接覆盖。
+  group('070 底部信息为空时整行不占高', () {
+    // 用 `footer` 槽塞一个已知高度的探针，量"探针底边 → 卡片底边"的距离：
+    // 有底部行时 = 8（卡片下 padding）+ 2（间隔）+ 行高；
+    // 无底部行时 = 8（只剩 padding）。这就是"整行占不占高"的直接证据。
+    const probeKey = ValueKey('bottom-probe');
+    const probe = SizedBox(key: probeKey, height: 10, width: 10);
+
+    double gapUnderProbe(WidgetTester tester) {
+      final card = tester.getRect(find.byType(DownloadedComicTile));
+      return card.bottom - tester.getRect(find.byKey(probeKey)).bottom;
+    }
+
+    for (final maxTagRows in <int?>[null, 2]) {
+      testWidgets(
+          'tagRows=${maxTagRows ?? '不限'}：description 空 + type null → 底部整行消失',
+          (tester) async {
+        // 基线：有 description 时底部行存在（探针下方还有行高 + 2dp）。
+        await tester.pumpWidget(_tile(
+          width: 411,
+          title: 'Short title',
+          tags: const [],
+          maxTagRows: maxTagRows,
+          size: '128 MB',
+          footer: probe,
+        ));
+        final withFooter = gapUnderProbe(tester);
+        expect(withFooter, greaterThan(10),
+            reason: '有 description 时底部行必须占高（基线），实测 $withFooter');
+        expect(find.text('128 MB'), findsOneWidget);
+
+        // 空底部：`description: ''` + `type: null`。
+        await tester.pumpWidget(_tile(
+          width: 411,
+          title: 'Short title',
+          tags: const [],
+          maxTagRows: maxTagRows,
+          size: '',
+          type: null,
+          footer: probe,
+        ));
+        final emptyFooter = gapUnderProbe(tester);
+        expect(emptyFooter, closeTo(8, 0.01),
+            reason: '070：底部空时整行（含 2dp 间隔）都不占高，只剩卡片下 padding 8；'
+                '实测 $emptyFooter（有底部行时为 $withFooter）');
+
+        // 关键：不能有"空 Text 占位"。空 description 不该再建一个 Text。
+        expect(find.text(''), findsNothing,
+            reason: '070：空 description 不得渲染空 Text');
+        expect(tester.takeException(), isNull);
+      });
+
+      testWidgets(
+          'tagRows=${maxTagRows ?? '不限'}：description 空但 type 非空 → 角标仍在',
+          (tester) async {
+        await tester.pumpWidget(_tile(
+          width: 411,
+          title: 'Short title',
+          tags: const [],
+          maxTagRows: maxTagRows,
+          size: '',
+          type: badge,
+          footer: probe,
+        ));
+        expect(find.text(badge), findsOneWidget,
+            reason: '070：description 为空不影响右侧角标');
+        final card = tester.getRect(find.byType(DownloadedComicTile));
+        final badgeRect = tester.getRect(find.byWidgetPredicate(
+          (widget) =>
+              widget is Container &&
+              widget.child is Text &&
+              (widget.child! as Text).data == badge,
+        ));
+        expect(card.bottom - badgeRect.bottom, closeTo(8, 0.01),
+            reason: '角标仍贴卡片底部（与其它调用方同款）');
+        // 角标非空 → 底部行必须占高（不能被"空 description"顺手一起省掉）。
+        expect(gapUnderProbe(tester), greaterThan(10),
+            reason: '070：只要角标还在，底部行就必须占高');
+        expect(tester.takeException(), isNull);
+      });
+    }
   });
 }
 
@@ -210,6 +571,14 @@ Widget _tile({
   double height = 164,
   double textScale = 1,
   String title = 'Downloaded comic',
+  String author = 'Always visible author',
+  String size = '128 MB',
+  String? type = 'EH',
+  bool? isFavorite = false,
+  ComicTileDisplayConfig? cardDisplayConfig,
+  Widget? descriptionLeading,
+  Widget? footer,
+  History? readingHistory,
 }) {
   return MaterialApp(
     home: MediaQuery(
@@ -222,13 +591,17 @@ Widget _tile({
             height: height,
             child: DownloadedComicTile(
               name: title,
-              author: 'Always visible author',
+              author: author,
               imagePath: File(''),
-              isFavoriteOverride: false,
-              type: 'EH',
+              isFavoriteOverride: isFavorite,
+              type: type,
               tag: tags,
-              size: '128 MB',
+              size: size,
               maxTagRows: maxTagRows,
+              cardDisplayConfig: cardDisplayConfig,
+              descriptionLeading: descriptionLeading,
+              footer: footer,
+              readingHistoryOverride: readingHistory,
               onTap: () {},
               onLongTap: () {},
               onSecondaryTap: (_) {},

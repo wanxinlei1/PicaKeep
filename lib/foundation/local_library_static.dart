@@ -1,7 +1,7 @@
 part of 'local_library.dart';
 
 const MethodChannel _storageAccessChannel =
-    MethodChannel('lingxue.picakeep/storage_access');
+    MethodChannel('shiki.picakeep/storage_access');
 
 String _albumDisplayTitleForLeafDirectory(String dirPath) {
   final leafTitle = _basename(dirPath).trim();
@@ -77,7 +77,26 @@ String _displayNameForDownloaded(
   return downloadTypeDisplayName(resolvedType);
 }
 
-int _rescanManagedDownloadSource(String rootPath) {
+Future<int> _rescanManagedDownloadSourceInBackground(String rootPath) {
+  if (IOOverrides.current != null || isMigrationIoWorker) {
+    return _rescanManagedDownloadSource(rootPath);
+  }
+  final dataPath = App.dataPath;
+  return runMigrationIo(() async {
+    // Isolate statics are independent; the trash index opens its own SQLite DB.
+    App.dataPath = dataPath;
+    try {
+      return await _rescanManagedDownloadSource(rootPath);
+    } finally {
+      LocalTrashStore.instance.dispose();
+    }
+  });
+}
+
+Future<int> _rescanManagedDownloadSource(String rootPath) async {
+  // 合并 admission/hold/journal 期间不在源/目标根补录（不 insert or replace，
+  // 也不为了补录创建 download.db）；其它根照常。
+  if (_pixivMergeProtectsLocalPath(rootPath)) return 0;
   final root = Directory(rootPath);
   if (!root.existsSync()) {
     return 0;
@@ -104,7 +123,7 @@ int _rescanManagedDownloadSource(String rootPath) {
         .toSet();
     final knownDirectories = db
         .select('select directory from download')
-        .map((row) => (row['directory'] as String? ?? '').trim())
+        .map((row) => row['directory'] as String? ?? '')
         .where((directory) => directory.isNotEmpty)
         .toSet();
 
@@ -113,6 +132,8 @@ int _rescanManagedDownloadSource(String rootPath) {
     for (final entry in _safeList(root).whereType<Directory>()) {
       final dirName = _basename(entry.path);
       if (dirName.isEmpty ||
+          dirName.startsWith('.pixiv_') ||
+          _isRegisteredPixivFolder(entry.path) ||
           dirName == _localTrashDirectoryName ||
           hiddenIndex.matchesPath(entry.path) ||
           knownIds.contains(dirName) ||
@@ -149,7 +170,7 @@ int _rescanManagedDownloadSource(String rootPath) {
         author: '',
         chapters: chapters,
         downloadedChapters: downloadedChapters,
-        size: _computeDirectorySizeMb(entry),
+        size: await readDirectorySizeMb(entry.path),
         tagList: const <String>[],
       )
         ..time = DateTime.now()
@@ -220,6 +241,15 @@ Future<List<String>> _buildDownloadedEpisodeFilesForEp(
   String itemDirectory,
   int ep,
 ) async {
+  // 产物可能**不是目录**：Pixiv 的"多图打包、单图直放"（`settings[148]`）会把一个
+  // 作品落成**一个 zip 文件**或**一个图片文件**，此时 `itemDirectory` 指向文件。
+  // 判断放在最前面，既省掉对文件路径白做一次目录枚举，也让"这不是文件产物"的
+  // 情况**原样落回下面的目录逻辑** —— 老内容（目录形态）与图集等路径的行为不变。
+  final fileArtifact = await _buildFileArtifactEpisodeFiles(itemDirectory, ep);
+  if (fileArtifact != null) {
+    return fileArtifact;
+  }
+
   final entries = await _listDirectoryEntries(itemDirectory);
   final childDirs = entries.where((entry) => entry.isDirectory).toList()
     ..sort((a, b) => _naturalCompare(a.name, b.name));
@@ -243,12 +273,134 @@ Future<List<String>> _buildDownloadedEpisodeFilesForEp(
     }
   }
   if (ep == 0 || ep == 1) {
-    return _sortedImageFilesForPath(
+    final files = await _sortedImageFilesForPath(
       itemDirectory,
       sortMode: localAlbumImageSortNameAsc,
     );
+    if (files.isEmpty) {
+      _logEmptyEpisodeFiles(
+          itemDirectory, ep, entries.length, childDirs.length);
+    }
+    return files;
+  }
+  // 走到这里说明：既没有可定位的子目录，`ep` 也不是 0/1 —— 属于"章节号超出
+  // 实际结构"的情况，**同样是静默返回空**，所以也留一条日志。
+  _logEmptyEpisodeFiles(itemDirectory, ep, entries.length, childDirs.length);
+  return const <String>[];
+}
+
+/// 本地列页得到空结果时记一条 warning（41 号）。
+///
+/// 为什么需要：这条链路**不抛异常**，空列表在阅读器里只表现为「未知错误」
+/// （`comic_reading_page.dart:499` 的 `errorMessage ?? "未知错误"`），
+/// 等于"失败完全无声"。41 号排查真机故障时，就是因为没有任何痕迹而绕了很多轮。
+///
+/// 触发它的两种现实成因：目录被搬走/删除后记录残留；或这条记录来自一个
+/// **已被搬空的旧下载根**（同一个 id 在多个根的 db 里各有一份时）。
+///
+/// 返回值语义不变（仍然是空列表）——"目录真的不在"是合法状态，不该抛错。
+void _logEmptyEpisodeFiles(
+  String itemDirectory,
+  int ep,
+  int entryCount,
+  int childDirCount,
+) {
+  LogManager.addLog(
+    LogLevel.warning,
+    'LocalLibrary',
+    '本地列页结果为空。\n'
+        '  itemDirectory=$itemDirectory\n'
+        '  ep=$ep  目录条目数=$entryCount  子目录数=$childDirCount\n'
+        '提示：目录可能已被搬走或删除；若该 id 在多个下载根的 download.db 里'
+        '各有一份，说明这条记录来自已被搬空的旧根。',
+  );
+}
+
+/// [itemDirectory] 是**文件产物**（压缩包 / 单图）时按页列页。
+///
+/// 返回 `null` 表示"这不是文件产物" —— 调用方必须落回原来的目录逻辑。
+/// 三种情况返回空列表而不是 `null`：路径确实是文件产物、但页号取不到内容。
+Future<List<String>?> _buildFileArtifactEpisodeFiles(
+  String itemDirectory,
+  int ep,
+) async {
+  final isArchive = isArchivePath(itemDirectory);
+  if (!isArchive && !_isVisibleImagePath(itemDirectory)) {
+    return null;
+  }
+  // 只看 dart:io：`PrivilegedStorageAccess` 的 exists 对文件与目录都返回 true，
+  // 用它就无法区分"这是个 zip"和"这是个同名目录"，会把老内容判错。
+  bool isFile;
+  try {
+    isFile = File(itemDirectory).existsSync();
+  } catch (_) {
+    isFile = false;
+  }
+  if (!isFile) {
+    return null;
+  }
+  if (!isArchive) {
+    // 单图产物：整个作品就是这一个文件（目录形态里的 `1.jpg` 已被改名成它）。
+    return (ep == 0 || ep == 1) ? <String>[itemDirectory] : const <String>[];
+  }
+  return _buildArchiveEpisodeFilesForEp(itemDirectory, ep);
+}
+
+/// 压缩包产物按页列页。
+///
+/// 条目名就是打包时写进去的 `1.jpg`、`2.jpg`…，所以复用阅读侧既有的
+/// [buildArchiveEpisodes]（分组 + 自然排序）即可，不必自己再排一遍 ——
+/// 两处各排一份的话，zip 阅读顺序迟早与目录形态对不上。
+///
+/// ⚠️ 必须**剔除封面**：打包时 `cover.jpg` 也写进了 zip（与目录形态的产物一致），
+/// 不剔除它会混进页面列表，整本页序从第一页起就错位。目录形态由
+/// `_sortedImageFilesForPath` 做同一件事，这里保持同口径。
+Future<List<String>> _buildArchiveEpisodeFilesForEp(
+  String archivePath,
+  int ep,
+) async {
+  final ArchiveIndex index;
+  try {
+    index = await ArchiveReadingService.instance
+        .getIndex(archivePath, readerInput: true);
+  } on ReaderImageLimit {
+    rethrow;
+  } on StateError {
+    // Reader cancellation is not an empty chapter and must not be cached as one.
+    rethrow;
+  } catch (_) {
+    // 打不开（损坏 / 无权限）就当没有内容：调用方渲染空白，而不是抛到阅读页。
+    return const <String>[];
+  }
+  final episodes = buildArchiveEpisodes(index).episodeFiles;
+  if (episodes.isEmpty) {
+    return const <String>[];
+  }
+  final exact = episodes[ep];
+  if (exact != null && exact.isNotEmpty) {
+    return _withoutArchiveCoverEntries(exact);
+  }
+  if (episodes.length == 1 && (ep == 0 || ep == 1)) {
+    return _withoutArchiveCoverEntries(episodes.values.first);
+  }
+  if (ep == 0 || ep == 1) {
+    final keys = episodes.keys.toList()..sort();
+    for (final key in keys) {
+      final files = episodes[key];
+      if (files != null && files.isNotEmpty) {
+        return _withoutArchiveCoverEntries(files);
+      }
+    }
   }
   return const <String>[];
+}
+
+/// 从 archive URI 列表里剔除封面条目。
+///
+/// 与 [_sortedImageFilesForPath] 同口径：**全被剔光时回退到原列表** ——
+/// 一个"只有 cover.jpg"的包该显示那一页，而不是变成打不开的空列表。
+List<String> _withoutArchiveCoverEntries(List<String> archiveUris) {
+  return archiveReadingPageUris(archiveUris);
 }
 
 List<String> _buildLocalEpisodeNames(int episodeCount) {
@@ -444,22 +596,10 @@ Future<DateTime> _computeAlbumTimeForPath(
   }
 }
 
-double _computeDirectorySizeMb(Directory dir) {
-  double bytes = 0;
-  for (final entity in dir.listSync(recursive: true)) {
-    if (entity is File) {
-      try {
-        bytes += entity.lengthSync();
-      } catch (_) {}
-    }
-  }
-  return bytes / 1024 / 1024;
-}
-
 Future<double> _computeDirectorySizeMbForPath(String path) async {
   try {
-    if (Directory(path).existsSync()) {
-      return _computeDirectorySizeMb(Directory(path));
+    if (await Directory(path).exists()) {
+      return await readDirectorySizeMb(path);
     }
   } catch (_) {}
 
@@ -480,52 +620,79 @@ Future<double> _computeDirectorySizeMbForPath(String path) async {
   return bytes / 1024 / 1024;
 }
 
-String _resolveDownloadItemDirectoryFromMetadata(
+Future<String> _resolveDownloadItemDirectoryFromMetadata(
   String rootPath,
   String rawId,
   String rawDirectory,
   DownloadedItem item,
-) {
+  Set<String> sourceDirectoryNames, {
+  bool trustStorageFromDatabase = false,
+}) async {
   final candidates = <String>[
+    // Directory fields are filesystem identities; normalization is fallback only.
+    if (rawDirectory.isNotEmpty) rawDirectory,
+    if (item.directory?.isNotEmpty == true) item.directory!,
     if (rawDirectory.trim().isNotEmpty) rawDirectory.trim(),
     if (item.directory?.trim().isNotEmpty == true) item.directory!.trim(),
-    rawId,
-    item.id,
-    _sanitizeFileName(rawDirectory.trim().isNotEmpty ? rawDirectory : rawId),
-    _sanitizeFileName(item.name),
+    rawId.trim(),
+    item.id.trim(),
+    _sanitizeFileName(rawDirectory.trim().isNotEmpty ? rawDirectory : rawId)
+        .trim(),
+    _sanitizeFileName(item.name).trim(),
   ];
 
-  String? candidate;
+  String? firstCandidate;
+  final seenPaths = <String>{};
   for (final value in candidates) {
-    final normalized = value.trim();
-    if (normalized.isNotEmpty) {
-      candidate = normalized;
-      break;
+    if (value.isEmpty) continue;
+    final candidate = p.normalize(
+      p.isAbsolute(value) ? value : p.join(rootPath, value),
+    );
+    firstCandidate ??= candidate;
+    if (!seenPaths.add(candidate)) continue;
+    // 优先复用已经列出的真实目录；显式字段失效后才尝试 ID/清理后的名称。
+    final indexed = _indexedManagedDownloadDirectory(
+      rootPath,
+      candidate,
+      sourceDirectoryNames,
+    );
+    if (indexed != null) return indexed;
+    if (!trustStorageFromDatabase && await _directoryExists(candidate)) {
+      return candidate;
     }
   }
-  if (candidate == null) {
-    return rootPath;
+  // 没有真实目录时保留原路径，交由“显示全部数据库记录”决定是否展示占位。
+  return firstCandidate ?? rootPath;
+}
+
+String? _indexedManagedDownloadDirectory(
+  String rootPath,
+  String itemDirectory,
+  Set<String> sourceDirectoryNames,
+) {
+  final normalizedRoot = p.normalize(rootPath);
+  final normalizedItem = p.normalize(itemDirectory);
+  // 索引仅列出根目录的直接子项，不能用父目录或同名目录证明其他路径存在。
+  if (!p.equals(p.dirname(normalizedItem), normalizedRoot)) return null;
+  final candidateName = p.basename(normalizedItem);
+  final key = Platform.isWindows ? candidateName.toLowerCase() : candidateName;
+  if (sourceDirectoryNames.contains(key)) {
+    return p.join(normalizedRoot, candidateName);
   }
-  return candidate.startsWith('/') ? candidate : _joinPath(rootPath, candidate);
+  return null;
 }
 
 bool _managedDownloadDirectoryExistsInIndex(
   String rootPath,
   String itemDirectory,
   Set<String> sourceDirectoryNames,
-) {
-  if (sourceDirectoryNames.isEmpty) {
-    return false;
-  }
-  final normalizedRoot =
-      rootPath.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
-  final normalizedItem =
-      itemDirectory.replaceAll('\\', '/').replaceFirst(RegExp(r'/+$'), '');
-  final candidateName = normalizedItem.startsWith('$normalizedRoot/')
-      ? normalizedItem.substring(normalizedRoot.length + 1).split('/').first
-      : _basename(normalizedItem);
-  return sourceDirectoryNames.contains(candidateName.toLowerCase());
-}
+) =>
+    _indexedManagedDownloadDirectory(
+      rootPath,
+      itemDirectory,
+      sourceDirectoryNames,
+    ) !=
+    null;
 
 Future<bool> _managedDownloadDirectoryExists(
   String rootPath,
@@ -811,7 +978,7 @@ DownloadedItem? _parseDownloadedItem(
 }
 
 DownloadedItem? _downloadedItemFromDbRow(
-  Row row,
+  Map<String, Object?> row,
   DateTime time,
   String directory,
 ) {
@@ -819,6 +986,42 @@ DownloadedItem? _downloadedItemFromDbRow(
   if (rawId.isEmpty) {
     return null;
   }
+
+  // **优先解析 db 的 `json` 列。**
+  //
+  // 注意 `download` 表**有 7 列**：`id / title / subtitle / time / directory /
+  // size / json`（建表语句见 online_download_manager.dart:2173-2183 与
+  // local_library_static.dart:88-98），调用方的查询也是
+  // `select rowid as __rowid__, * from download`（local_library_scan.dart:186-188、
+  // :408-410），所以这些列**都是可读的**。
+  //
+  // 之所以仍要优先读 `json`：**完整字段只写进 `json` 列** —— `sourceKey` /
+  // `sourceName` / `tags` / `cover` / `chapters` / `comicId` 在表里没有对应列，
+  // 靠下面按列名猜永远拿不回来，只能构造出 `ScannedDownloadedComic`（"扫描到的
+  // 本地漫画"）；而那个类不读 `sourceName` / `comicSize`，源标签于是显示成
+  // "本地扫描"、大小显示"未知"。真机上 Pixiv 的下载项正是这个样子（而它的 json 里
+  // sourceName / comicSize 明明都有）。
+  //
+  // 本函数是**兜底**：调用方先试 `_parseDownloadedItem`（它已直接委托唯一权威实现
+  // `parseDownloadedItemRecordJson`），只有返回 null 时才走到这里。
+  //
+  // ⚠️ 本条注释曾写作"download 表的列只有 `id / json / time / directory`，按列名猜
+  // 一律取不到值"——那个说法**不成立**（表有 7 列、列也都选得到），真实原因如上。
+  // 教训：判断"某列不存在"必须回读建表语句，不要从"取值取不到"反推。
+  final rawJson = row['json']?.toString() ?? '';
+  if (rawJson.isNotEmpty) {
+    final parsed = parseDownloadedItemRecordJson(
+      rawId,
+      rawJson,
+      time: time,
+      directory: directory,
+    );
+    if (parsed != null) {
+      return parsed;
+    }
+  }
+
+  // 兜底：老式行没有可解析的 json，只能按列名猜（保持原行为）。
   final title = _downloadRowText(row, const [
         'title',
         'name',
@@ -865,7 +1068,7 @@ DownloadedItem? _downloadedItemFromDbRow(
   return comic;
 }
 
-double? _downloadRowDouble(Row row, Iterable<String> keys) {
+double? _downloadRowDouble(Map<String, Object?> row, Iterable<String> keys) {
   for (final key in keys) {
     try {
       final raw = row[key];
@@ -882,7 +1085,7 @@ double? _downloadRowDouble(Row row, Iterable<String> keys) {
 }
 
 String _metadataTitleForDownloadedRow(
-  Row row,
+  Map<String, Object?> row,
   DownloadedItem fallback,
 ) {
   final fromRow = _downloadRowText(row, const [
@@ -898,7 +1101,7 @@ String _metadataTitleForDownloadedRow(
   return fallback.name;
 }
 
-String? _downloadRowText(Row row, Iterable<String> keys) {
+String? _downloadRowText(Map<String, Object?> row, Iterable<String> keys) {
   for (final key in keys) {
     try {
       final value = row[key]?.toString().trim();
@@ -943,7 +1146,7 @@ List<String> _parseTagValues(Object? raw) {
       .toList(growable: false);
 }
 
-List<String> _downloadRowTags(Row row, Iterable<String> keys) {
+List<String> _downloadRowTags(Map<String, Object?> row, Iterable<String> keys) {
   for (final key in keys) {
     try {
       final values = _parseTagValues(row[key]);
@@ -955,28 +1158,28 @@ List<String> _downloadRowTags(Row row, Iterable<String> keys) {
   return const <String>[];
 }
 
+/// 托管下载行的作者文本（列表卡片 `subTitle` 位）。
+///
+/// 判定逻辑本身抽在 foundation 层的纯函数 [resolveDownloadedRowAuthor]（那里有
+/// 测试，也写清了"自定义源直取 subTitle、EH/NH 走分类元数据、拿不到就留空"
+/// 这三条优先级）。
+///
+/// 为什么必须走那一份而不是在这里就地写：本函数被 `local_library_scan.dart:323`
+/// 与 `:540` **两处**调用（托管下载路径与子目录路径），逻辑放两份必然分叉 ——
+/// `_parseDownloadedItem` 上面那段注释记的正是上一次分叉（EH 画廊 id 被误判成
+/// 自定义源）造成的真机症状。所以这里只做转调，一处改、两处生效。
+///
+/// `row` 参数保留是为了不动两个调用点；本函数的取值**只用 `json` 与 `fallback`**。
 String _metadataAuthorForDownloadedRow(
-  Row row,
+  Map<String, Object?> row,
   String json,
   DownloadedItem fallback,
 ) {
-  final resolved = resolveDownloadedAuthorsFromRecord(
-    fallback.id,
-    json,
-    fallback: fallback,
-  );
-  if (resolved.isNotEmpty) {
-    return resolved.join(', ');
-  }
-  if (fallback.type == DownloadType.ehentai ||
-      fallback.type == DownloadType.nhentai) {
-    return '';
-  }
-  return resolveDownloadedAuthors(fallback).join(', ');
+  return resolveDownloadedRowAuthor(rawJson: json, fallback: fallback);
 }
 
 List<String> _metadataTagsForDownloadedRow(
-  Row row,
+  Map<String, Object?> row,
   String json,
   DownloadedItem fallback,
 ) {
@@ -1056,6 +1259,9 @@ String? _favoriteTargetForDownloaded(DownloadedItem comic, String rawId) {
       return rawId;
     case DownloadType.nhentai:
       return rawId.startsWith('nhentai') ? rawId.substring(7) : rawId;
+    case DownloadType.pixiv:
+      // Pixiv 下载 id 形如 `pixiv{illustId}`，取裸 illustId 作为来源标识号。
+      return rawId.startsWith('pixiv') ? rawId.substring(5) : rawId;
     case DownloadType.other:
     case DownloadType.copyManga:
     case DownloadType.komiic:
@@ -1066,29 +1272,14 @@ String? _favoriteTargetForDownloaded(DownloadedItem comic, String rawId) {
   }
 }
 
+/// 来源标识（`sourceKey`）映射，实现已下沉到 `download_model.dart` 的公开
+/// 单值入口 [sourceKeyForDownloadType]（068）。
+///
+/// ⚠️ 不要再在这里写一份 switch：本地库阅读数据（`sourceKey` / `tagSource`）与
+/// 068 的推荐 scope 归类必须同源，两份表迟早分叉（参见本文件 `:949-955` 记的
+/// 上一次分叉事故）。保留本函数只为「既有 2 个调用点不变」。
 String _sourceKeyForDownloadType(DownloadType type) {
-  switch (type) {
-    case DownloadType.picacg:
-      return 'picacg';
-    case DownloadType.ehentai:
-      return 'ehentai';
-    case DownloadType.jm:
-      return 'jm';
-    case DownloadType.hitomi:
-      return 'hitomi';
-    case DownloadType.htmanga:
-      return 'htmanga';
-    case DownloadType.nhentai:
-      return 'nhentai';
-    case DownloadType.copyManga:
-      return 'copy_manga';
-    case DownloadType.komiic:
-      return 'Komiic';
-    case DownloadType.favorite:
-      return 'local_album';
-    case DownloadType.other:
-      return 'other';
-  }
+  return sourceKeyForDownloadType(type);
 }
 
 FavoriteType _favoriteTypeForDownloadType(DownloadType type) {
@@ -1109,6 +1300,8 @@ FavoriteType _favoriteTypeForDownloadType(DownloadType type) {
       return FavoriteType.copyManga;
     case DownloadType.komiic:
       return FavoriteType.komiic;
+    case DownloadType.pixiv:
+      return FavoriteType.pixiv;
     case DownloadType.favorite:
     case DownloadType.other:
       return const FavoriteType(0);
@@ -1139,4 +1332,13 @@ void _sortItems(List<LocalLibraryComicItem> items, String sortMode) {
           .compareTo(a.time ?? DateTime.fromMillisecondsSinceEpoch(0)));
       break;
   }
+}
+
+// A registered child is a download root, never a directory-shaped work.
+bool _isRegisteredPixivFolder(String path) {
+  final library = PixivLibrary(p.dirname(path));
+  if (!library.registered) return false;
+  return library
+      .folders(includeInactive: true)
+      .any((f) => !f.isRoot && p.equals(f.path, path));
 }

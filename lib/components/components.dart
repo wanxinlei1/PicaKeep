@@ -9,9 +9,14 @@ import '../foundation/def.dart';
 import '../foundation/ui_mode.dart';
 import '../base.dart';
 import '../tools/translations.dart';
+// 通用轻提示（OverlayEntry 实现，不依赖 Scaffold）。
+// 本库的 `navigation_bar.dart` 等 part 需要通过它显示状态提示——
+// 主 tab 树里没有 Scaffold，`ScaffoldMessenger.showSnackBar` 会静默丢弃。
+import 'operation_feedback.dart';
 
 part 'consts.dart';
 part 'message.dart';
+part 'ai_main_nav_bridge.dart';
 part 'navigation_bar.dart';
 part 'appbar.dart';
 

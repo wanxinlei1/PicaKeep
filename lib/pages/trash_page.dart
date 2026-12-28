@@ -1,8 +1,14 @@
-import 'dart:io';
-
+import 'package:picakeep/pages/pixiv_folders_page.dart';
 import 'package:flutter/material.dart';
+import 'package:picakeep/base.dart';
+import 'package:picakeep/components/work_cover.dart';
 import 'package:picakeep/foundation/app.dart';
+import 'package:picakeep/foundation/app_runtime_mode.dart';
+import 'package:picakeep/foundation/work_cover_resolver.dart';
+import 'package:picakeep/foundation/image_pipeline/cover_decode_target.dart';
 import 'package:picakeep/foundation/remote_library_data_source.dart';
+import 'package:picakeep/components/library_view_selector.dart';
+import 'package:picakeep/foundation/service_data_source.dart';
 import 'package:picakeep/foundation/trash.dart';
 import 'package:picakeep/tools/translations.dart';
 
@@ -14,6 +20,49 @@ enum _TrashPageView {
 enum _TrashItemKindView {
   comic,
   album,
+}
+
+/// 来源档位文案（36 号：原来内联在 `SegmentedButton` 的 segment 里）。
+String _trashPageViewLabel(_TrashPageView view) {
+  switch (view) {
+    case _TrashPageView.local:
+      return '本地';
+    case _TrashPageView.remote:
+      return '远程';
+  }
+}
+
+/// 来源档位图标：与图集页 / 已下载页 / 图片收藏页 / 图库页**逐字相同**。
+IconData _trashPageViewIcon(_TrashPageView view) {
+  switch (view) {
+    case _TrashPageView.local:
+      return Icons.folder_outlined;
+    case _TrashPageView.remote:
+      return Icons.cloud_outlined;
+  }
+}
+
+/// 内容类型筛选文案。
+String _trashItemKindViewLabel(_TrashItemKindView view) {
+  switch (view) {
+    case _TrashItemKindView.comic:
+      return '漫画';
+    case _TrashItemKindView.album:
+      return '图集';
+  }
+}
+
+/// 内容类型筛选图标。
+///
+/// 刻意**不与档位图标重复**：用户在 AppBar 上要能一眼分辨"哪个按钮管来源、
+/// 哪个管类型"。书籍 / 相册是一组天然对立且不与文件夹、云混淆的图标。
+IconData _trashItemKindViewIcon(_TrashItemKindView view) {
+  switch (view) {
+    case _TrashItemKindView.comic:
+      return Icons.menu_book_outlined;
+    case _TrashItemKindView.album:
+      return Icons.photo_library_outlined;
+  }
 }
 
 class TrashPage extends StatefulWidget {
@@ -93,10 +142,21 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
       );
       List<RemoteLibraryTrashItem> remoteItems =
           const <RemoteLibraryTrashItem>[];
-      try {
-        remoteItems = await TrashManager.instance.listRemoteItems();
-      } catch (_) {
-        remoteItems = const <RemoteLibraryTrashItem>[];
+      // **先探远程可用性，不可用就不发远程请求。**
+      //
+      // 这里原本是无条件 `await listRemoteItems()`。远程不可达时那个 await 可能
+      // **永不返回**，而外层 `catch` 只能接住"抛错"、接不住"卡住"，于是
+      // `_loadTask` 永不完成 → 整页一直转圈，**连本地档也打不开**。
+      // 真机已复现：断开远程后回收站立即恢复正常。
+      //
+      // 探活走的 `fetchSnapshot()` 自带 3s 超时，所以它本身不会卡；
+      // "配了远程地址但连不上"的最坏代价只是多等 3 秒。
+      if (await _checkRemoteAvailability()) {
+        try {
+          remoteItems = await TrashManager.instance.listRemoteItems();
+        } catch (_) {
+          remoteItems = const <RemoteLibraryTrashItem>[];
+        }
       }
       if (!mounted) {
         return;
@@ -114,6 +174,27 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
       setState(() {
         _errorText = e.toString();
       });
+    }
+  }
+
+  /// 远程是否可用。
+  ///
+  /// 与 `main_favorites_page.dart` / `image_favorites.dart` /
+  /// `download_page_logic_loading.dart` / `local_library_page.dart` 里的同名方法
+  /// **同构** —— 回收站此前是唯一漏接这个判据的页面，结果本地档被远程请求拖死。
+  /// 再遇到"某页在远程不可达时整页转圈"，先查它有没有接这个判据。
+  Future<bool> _checkRemoteAvailability() async {
+    final normalizedAddress = normalizeRemoteServerAddressValue(
+      appdata.settings[remoteServerAddressSettingIndex],
+    );
+    if (normalizedAddress.isEmpty) {
+      return false;
+    }
+    try {
+      final snapshot = await RemoteRuntimeServiceDataSource().fetchSnapshot();
+      return snapshot.connectionState == ServiceConnectionState.online;
+    } catch (_) {
+      return false;
     }
   }
 
@@ -517,6 +598,13 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
+    // 两个档位面板都只有两个字档位（本地 / 远程、漫画 / 图集）：宽度按内容实测，
+    // 复用收藏页同一条公共算式（短档位版），默认字号实测同为 170。此前用默认
+    // 280，两字档位会空出近一半，用户真机反馈这类面板「宽过头」。
+    // 标题只写一处，面板宽度与面板标题不会因为两处手写而分叉。
+    const sourcePanelTitle = '回收站 · 来源';
+    const kindPanelTitle = '回收站 · 内容类型';
+
     Widget page = Scaffold(
       appBar: AppBar(
         title: _selecting
@@ -554,7 +642,80 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
                 ),
               ]
             : [
+                if (_view == _TrashPageView.local)
+                  IconButton(
+                    tooltip: '下载文件夹回收站',
+                    icon: const Icon(Icons.folder_delete_outlined),
+                    onPressed: () async {
+                      await Navigator.push<String>(
+                          context,
+                          MaterialPageRoute(
+                              builder: (_) => const PixivFoldersPage()));
+                      if (mounted) await _reload();
+                    },
+                  ),
+                // 36 号：档位与内容类型筛选从内容区那两行 `SegmentedButton`
+                // 挪到这里，改用与图集页同一套的圆角面板选择器。
+                //
+                // 两个按钮都保留：**来源档位**（本地 / 远程）与**内容类型**
+                // （漫画 / 图集）是两个正交维度，合成一个面板反而会让用户
+                // 以为"选了远程就不能看图集"。图标不同、面板标题不同。
+                LibraryViewSelectorAction<_TrashPageView>(
+                  title: sourcePanelTitle,
+                  entries: <LibraryViewSelectorEntry<_TrashPageView>>[
+                    for (final view in _TrashPageView.values)
+                      LibraryViewSelectorEntry<_TrashPageView>(
+                        value: view,
+                        label: _trashPageViewLabel(view),
+                        icon: _trashPageViewIcon(view),
+                      ),
+                  ],
+                  selected: _view,
+                  panelWidth: libraryViewSelectorCompactPanelWidth(
+                    context: context,
+                    title: sourcePanelTitle,
+                    labels: <String>[
+                      for (final view in _TrashPageView.values)
+                        _trashPageViewLabel(view),
+                    ],
+                  ),
+                  onSelected: (view) {
+                    setState(() {
+                      _view = view;
+                      _clearSelectionState();
+                      _loadTask = _reload();
+                    });
+                  },
+                ),
+                LibraryViewSelectorAction<_TrashItemKindView>(
+                  title: kindPanelTitle,
+                  entries: <LibraryViewSelectorEntry<_TrashItemKindView>>[
+                    for (final view in _TrashItemKindView.values)
+                      LibraryViewSelectorEntry<_TrashItemKindView>(
+                        value: view,
+                        label: _trashItemKindViewLabel(view),
+                        icon: _trashItemKindViewIcon(view),
+                      ),
+                  ],
+                  selected: _kindView,
+                  panelWidth: libraryViewSelectorCompactPanelWidth(
+                    context: context,
+                    title: kindPanelTitle,
+                    labels: <String>[
+                      for (final view in _TrashItemKindView.values)
+                        _trashItemKindViewLabel(view),
+                    ],
+                  ),
+                  onSelected: (view) {
+                    setState(() {
+                      _kindView = view;
+                      _clearSelectionState();
+                      _loadTask = _reload();
+                    });
+                  },
+                ),
                 IconButton(
+                  tooltip: '刷新'.tl,
                   onPressed: () {
                     setState(() {
                       _loadTask = _reload();
@@ -575,67 +736,9 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
           }
           return Column(
             children: [
-              Padding(
-                padding: const EdgeInsets.fromLTRB(12, 12, 12, 8),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      SegmentedButton<_TrashPageView>(
-                        showSelectedIcon: false,
-                        segments: [
-                          ButtonSegment<_TrashPageView>(
-                            value: _TrashPageView.local,
-                            label: Text('本地'.tl),
-                          ),
-                          ButtonSegment<_TrashPageView>(
-                            value: _TrashPageView.remote,
-                            label: Text('远程'.tl),
-                          ),
-                        ],
-                        selected: {_view},
-                        onSelectionChanged: (selection) {
-                          if (selection.isEmpty) {
-                            return;
-                          }
-                          final nextView = selection.first;
-                          setState(() {
-                            _view = nextView;
-                            _clearSelectionState();
-                            _loadTask = _reload();
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 8),
-                      SegmentedButton<_TrashItemKindView>(
-                        showSelectedIcon: false,
-                        segments: [
-                          ButtonSegment<_TrashItemKindView>(
-                            value: _TrashItemKindView.comic,
-                            label: Text('漫画'.tl),
-                          ),
-                          ButtonSegment<_TrashItemKindView>(
-                            value: _TrashItemKindView.album,
-                            label: Text('图集'.tl),
-                          ),
-                        ],
-                        selected: {_kindView},
-                        onSelectionChanged: (selection) {
-                          if (selection.isEmpty) {
-                            return;
-                          }
-                          setState(() {
-                            _kindView = selection.first;
-                            _clearSelectionState();
-                            _loadTask = _reload();
-                          });
-                        },
-                      ),
-                    ],
-                  ),
-                ),
-              ),
+              // 36 号：原来这里有两行 `SegmentedButton`（来源档位 + 内容类型），
+              // 现在都挪到了 AppBar 的 actions 上（见上面的
+              // `LibraryViewSelectorAction`），内容区不再占用高度。
               Expanded(
                 child: _errorText != null
                     ? Center(child: Text(_errorText!))
@@ -820,30 +923,48 @@ class _TrashPageState extends State<TrashPage> with WidgetsBindingObserver {
   }
 
   Widget _buildLocalCover(String path) {
-    final file = path.trim().isEmpty ? null : File(path.trim());
-    if (file != null && file.existsSync()) {
-      return ClipRRect(
+    final normalized = path.trim();
+    return WorkCoverBuilder(
+      identity: ('trash-local-cover', normalized),
+      resolve: () => normalized.isEmpty
+          ? Future.value(null)
+          : resolveWorkCover(
+              candidates: [normalized],
+              fallbackCover: normalized,
+              headersBuilder: (_) => null,
+            ),
+      builder: (context, provider) => ClipRRect(
         borderRadius: BorderRadius.circular(8),
-        child: Image.file(
-          file,
-          width: 72,
-          height: 104,
-          fit: BoxFit.cover,
-          errorBuilder: (_, __, ___) => _coverPlaceholder(),
-        ),
-      );
-    }
-    return _coverPlaceholder();
+        child: provider == null
+            ? _coverPlaceholder()
+            : Image(
+                image: provider,
+                width: 72,
+                height: 104,
+                fit: BoxFit.cover,
+                errorBuilder: (_, __, ___) => _coverPlaceholder(),
+              ),
+      ),
+    );
   }
 
   Widget _buildRemoteCover(String url) {
     if (url.trim().isEmpty) {
       return _coverPlaceholder(icon: Icons.cloud_off_outlined);
     }
+    final provider = RemoteLibraryClient.tryFromCurrentSettings()
+        ?.coverImageProviderForUrl(url);
+    if (provider == null) {
+      return _coverPlaceholder(icon: Icons.cloud_off_outlined);
+    }
+    final ratio = MediaQuery.devicePixelRatioOf(context);
     return ClipRRect(
       borderRadius: BorderRadius.circular(8),
-      child: Image.network(
-        url,
+      child: Image(
+        image: CoverDecodeTarget(provider,
+            frameWidth: (72 * ratio).ceil(),
+            frameHeight: (104 * ratio).ceil(),
+            fit: BoxFit.cover),
         width: 72,
         height: 104,
         fit: BoxFit.cover,

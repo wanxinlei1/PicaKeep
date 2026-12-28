@@ -36,10 +36,16 @@ extension ServerAppFavorites on PicaKeepAdminServer {
           return _jsonResponse({'error': 'invalid folder name'},
               statusCode: 400);
         }
-        favorites.createFolder(name);
-        _state.addLog('favorites', '已新建收藏夹 $name');
-        _notifyLibraryChanged();
-        return _jsonResponse({'ok': true, 'name': name});
+        return _runFavoriteWrite(
+          label: '新建收藏夹 $name',
+          operation: () =>
+              LocalFavoriteGroupService.instance.createFolder(name),
+          onSuccess: () {
+            _state.addLog('favorites', '已新建收藏夹 $name');
+            _notifyLibraryChanged();
+            return _jsonResponse({'ok': true, 'name': name});
+          },
+        );
       }
       return _jsonResponse({'error': 'method not allowed'}, statusCode: 405);
     }
@@ -64,10 +70,30 @@ extension ServerAppFavorites on PicaKeepAdminServer {
       if (request.method == 'POST') {
         final payload = await _readJsonMapFromBody(request);
         final item = _favoriteItemFromPayload(payload);
-        favorites.addComic(folder, item);
-        _state.addLog('favorites', '已添加收藏 ${item.name} -> $folder');
-        _notifyLibraryChanged();
-        return _jsonResponse({'ok': true});
+        return _runFavoriteWrite(
+          label: '添加收藏 ${item.name} -> $folder',
+          operation: () async {
+            await LocalFavoriteGroupService.instance.ensureReady();
+            final status =
+                await LocalFavoriteGroupService.instance.addComicAsync(
+              folder,
+              item,
+            );
+            // `failed` 是业务失败（夹不存在/存储失效），不能当成功回报。
+            if (status == LocalFavoriteAddStatus.failed) {
+              throw const _FavoriteWriteFailure(
+                code: 'favorite_write_failed',
+                message: '收藏未能写入该收藏夹，请稍后重试',
+                retryable: true,
+              );
+            }
+          },
+          onSuccess: () {
+            _state.addLog('favorites', '已添加收藏 ${item.name} -> $folder');
+            _notifyLibraryChanged();
+            return _jsonResponse({'ok': true});
+          },
+        );
       }
       if (request.method == 'PUT') {
         final payload = await _readJsonMapFromBody(request);
@@ -76,16 +102,28 @@ extension ServerAppFavorites on PicaKeepAdminServer {
           return _jsonResponse({'error': 'invalid folder name'},
               statusCode: 400);
         }
-        favorites.rename(folder, newName);
-        _state.addLog('favorites', '已重命名收藏夹 $folder -> $newName');
-        _notifyLibraryChanged();
-        return _jsonResponse({'ok': true, 'name': newName});
+        return _runFavoriteWrite(
+          label: '重命名收藏夹 $folder -> $newName',
+          operation: () =>
+              LocalFavoriteGroupService.instance.renameFolder(folder, newName),
+          onSuccess: () {
+            _state.addLog('favorites', '已重命名收藏夹 $folder -> $newName');
+            _notifyLibraryChanged();
+            return _jsonResponse({'ok': true, 'name': newName});
+          },
+        );
       }
       if (request.method == 'DELETE') {
-        favorites.deleteFolder(folder);
-        _state.addLog('favorites', '已删除收藏夹 $folder');
-        _notifyLibraryChanged();
-        return _jsonResponse({'ok': true});
+        return _runFavoriteWrite(
+          label: '删除收藏夹 $folder',
+          operation: () =>
+              LocalFavoriteGroupService.instance.deleteFolder(folder),
+          onSuccess: () {
+            _state.addLog('favorites', '已删除收藏夹 $folder');
+            _notifyLibraryChanged();
+            return _jsonResponse({'ok': true});
+          },
+        );
       }
       return _jsonResponse({'error': 'method not allowed'}, statusCode: 405);
     }
@@ -165,13 +203,73 @@ extension ServerAppFavorites on PicaKeepAdminServer {
       if (item == null) {
         return _jsonResponse({'error': 'favorite not found'}, statusCode: 404);
       }
-      favorites.deleteComic(folder, item);
-      _state.addLog('favorites', '已删除收藏 ${item.name} <- $folder');
-      _notifyLibraryChanged();
-      return _jsonResponse({'ok': true});
+      return _runFavoriteWrite(
+        label: '删除收藏 ${item.name} <- $folder',
+        operation: () => LocalFavoriteGroupService.instance
+            .deleteComicWithTargetAsync(folder, item.target, item.type.key),
+        onSuccess: () {
+          _state.addLog('favorites', '已删除收藏 ${item.name} <- $folder');
+          _notifyLibraryChanged();
+          return _jsonResponse({'ok': true});
+        },
+      );
     }
 
     return _jsonResponse({'error': 'not found'}, statusCode: 404);
+  }
+
+  /// 执行一次**必须等持久完成**的收藏写操作。
+  ///
+  /// 契约（见 06 计划 §5.3.5）：
+  /// - 成功响应只在操作 resolve 之后产生，`_notifyLibraryChanged()` 同样后置；
+  /// - 失败映射为可恢复的 HTTP 状态：冲突 409、忙/存储不可用 503、其余 500，
+  ///   响应体带稳定 `code` 与 `retryable`，让客户端能区分"重试有用"与"参数错"；
+  /// - 入队、启动恢复中、journal pending 都不算成功。
+  Future<Response> _runFavoriteWrite({
+    required String label,
+    required Future<void> Function() operation,
+    required Response Function() onSuccess,
+  }) async {
+    try {
+      await LocalFavoriteGroupService.instance.ensureReady();
+      await operation();
+    } on _FavoriteWriteFailure catch (error) {
+      _state.addLog('favorites', '$label 失败：${error.message} [${error.code}]');
+      return _jsonResponse(
+        {
+          'error': error.message,
+          'code': error.code,
+          'retryable': error.retryable,
+        },
+        statusCode: error.retryable ? 503 : 409,
+      );
+    } on LocalFavoriteGroupException catch (error) {
+      _state.addLog(
+        'favorites',
+        '$label 失败：${error.message} [${error.code}]',
+      );
+      return _jsonResponse(
+        {
+          'error': error.message,
+          'code': error.code,
+          'retryable': error.retryable,
+          if (error.opId != null && error.opId!.isNotEmpty) 'opId': error.opId,
+        },
+        statusCode:
+            favoriteWriteStatusCode(error.code, retryable: error.retryable),
+      );
+    } catch (error) {
+      _state.addLog('favorites', '$label 失败：$error');
+      return _jsonResponse(
+        {
+          'error': '收藏操作失败：$error',
+          'code': 'favorite_write_failed',
+          'retryable': true,
+        },
+        statusCode: 500,
+      );
+    }
+    return onSuccess();
   }
 
   Future<Response?> _handleImageFavoritesRequest(Request request) async {
@@ -398,5 +496,55 @@ extension ServerAppFavorites on PicaKeepAdminServer {
       _readIntValue(payload['page']) ?? 0,
       _readJsonLikeMap(payload['otherInfo']),
     );
+  }
+}
+
+/// 收藏写操作在"没有领域异常、但业务上确实失败"时抛出的可恢复错误。
+///
+/// 典型场景：`addComicAsync` 返回 `LocalFavoriteAddStatus.failed`（夹不存在、
+/// 存储已切换）。它不是参数错误，但也不能报 200 —— 客户端据此提示"稍后重试"。
+///
+/// `retryable` 表示重试同一请求是否可能成功。当前唯一的构造点都是可重试失败，
+/// 故默认 `true`；该可选参数保留给未来"业务失败但重试无意义"的场景，不要删。
+class _FavoriteWriteFailure implements Exception {
+  const _FavoriteWriteFailure({
+    required this.code,
+    required this.message,
+    this.retryable = true,
+  });
+
+  final String code;
+  final String message;
+  final bool retryable;
+
+  @override
+  String toString() => '_FavoriteWriteFailure($code): $message';
+}
+
+/// 领域错误码 → HTTP 状态码。
+///
+/// 忙、存储未就绪、journal 待恢复这类"只差时间"的错误返回 503；
+/// 重名/受保护/不存在/序号非法等冲突类返回 409（重试同一输入不会成功）。
+/// 判定集中在服务端一处，避免每个路由各写一套。
+int favoriteWriteStatusCode(String code, {required bool retryable}) {
+  switch (code) {
+    case 'group_busy':
+    case 'group_unavailable':
+    case 'group_pending_recovery':
+    case 'store_not_ready':
+    case 'store_open_failed':
+    case 'favorite_write_failed':
+      return 503;
+    case 'group_name_conflict':
+    case 'group_journal_conflict':
+    case 'group_order_invalid':
+    case 'group_binding_invalid':
+    case 'group_not_found':
+    case 'group_protected':
+    case 'group_name_invalid':
+    case 'group_cancelled':
+      return 409;
+    default:
+      return retryable ? 503 : 409;
   }
 }

@@ -1,4 +1,10 @@
 import 'package:flutter/material.dart';
+import 'package:picakeep/components/operation_feedback.dart';
+import 'package:picakeep/foundation/local_favorites.dart';
+import 'local_favorite_actions.dart';
+import 'platform_favorite_panel.dart';
+import 'download_feedback.dart';
+import 'chapter_download_selection.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/foundation/app_page_route.dart';
 import 'package:picakeep/foundation/history.dart';
@@ -77,6 +83,7 @@ class PicacgComicPageV2 extends BaseOnlineComicPage<PicacgComicItem> {
     if (data.recommendation.isEmpty) return null;
     return data.recommendation
         .map((item) => OnlineComicRecommendation(
+              id: item.id,
               title: item.title,
               cover: item.cover,
             ))
@@ -183,31 +190,100 @@ class PicacgComicPageV2 extends BaseOnlineComicPage<PicacgComicItem> {
 
   @override
   Future<void> onDownload(BuildContext context, PicacgComicItem data) async {
-    final res = await OnlineDownloadManager.instance.enqueuePicacg(data);
+    if (data.eps.isEmpty) {
+      ScaffoldMessenger.of(context)
+          .showSnackBar(const SnackBar(content: Text('该作品没有可下载的章节')));
+      return;
+    }
+    if (supportsChapterDownloads(data)) {
+      await showOnlineChapterDownloadSelection(context,
+          title: data.title,
+          chapterNames: data.eps,
+          sourceKey: sourceKey,
+          candidateIds: downloadCandidateIds(data)!,
+          onSubmit: (indexes) => OnlineDownloadManager.instance
+              .enqueuePicacg(data, chapterIndexes: indexes));
+
+      return;
+    }
+    final res = await OnlineDownloadManager.instance
+        .enqueuePicacg(data, chapterIndexes: [0]);
     if (!context.mounted) return;
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(res.error ? res.errorMessageWithoutNull : '已加入下载队列'),
-      ),
-    );
+    showDownloadEnqueueFeedback(context, res);
   }
 
   @override
-  Future<void> onFavorite(BuildContext context, PicacgComicItem data) async {
-    // 基于当前真实收藏态 toggle（picacg 收藏接口本身就是 toggle）。
-    final adding = !currentFavorite;
+  bool supportsChapterDownloads(PicacgComicItem data) => data.eps.length > 1;
+
+  @override
+  List<String>? downloadCandidateIds(PicacgComicItem data) =>
+      [data.id, 'picacg${data.id}'];
+
+  @override
+  Future<bool?> performCancelPlatformFavorite(PicacgComicItem data) async {
+    // Picacg 的收藏接口是整本 toggle；长按只应在"已收藏"时被调用。
     final res = await PicacgNetwork().favouriteOrUnfavouriteComic(data.id);
-    if (!context.mounted) return;
-    if (res.error) {
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text('操作失败: ${res.errorMessageWithoutNull}')),
+    return res.error ? false : true;
+  }
+
+  @override
+  FavoriteItem? buildLocalFavoriteItem(PicacgComicItem data) => FavoriteItem(
+        target: data.id,
+        name: data.title,
+        coverPath: data.cover,
+        author: data.author,
+        type: FavoriteType.picacg,
+        tags: data.tags,
       );
-    } else {
-      refreshFavorite(adding);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(adding ? '收藏成功' : '已取消收藏')),
-      );
+
+  @override
+  Future<void> onFavorite(BuildContext context, PicacgComicItem data) async {
+    final localItem = buildLocalFavoriteItem(data)!;
+    final wasFavorite = currentFavorite;
+
+    final result = await showPlatformFavoritePanel(
+      context,
+      sourceTitle: 'Picacg',
+      localItem: localItem,
+      isFavorite: wasFavorite,
+      canFavorite: true,
+      // Picacg 没有收藏夹概念，用单夹表达，行为与改造前的整本 toggle 等价。
+      folders: const [
+        FavoriteFolderOption(id: 'picacg', name: 'Picacg 收藏'),
+      ],
+      onSubmitPlatform: ({String? folderId, required bool favorite}) async {
+        // 接口是「翻转」而非置位：只有目标态与当前态不同才允许调用，
+        // 否则会把"保持收藏"翻成"取消收藏"。
+        if (favorite == wasFavorite) {
+          return const PlatformFavoriteSubmitResult.ok();
+        }
+        final res = await PicacgNetwork().favouriteOrUnfavouriteComic(data.id);
+        if (res.error) {
+          return PlatformFavoriteSubmitResult.failed(
+              '操作失败: ${res.errorMessageWithoutNull}');
+        }
+        return const PlatformFavoriteSubmitResult.ok();
+      },
+    );
+
+    if (!context.mounted || result == null) return;
+    final platformNow = result.platformSubmitted
+        ? (result.platformTarget ?? wasFavorite)
+        : wasFavorite;
+    if (result.platformSubmitted) {
+      showOperationFeedback(
+          context, result.message ?? (platformNow ? '已加入网络收藏' : '已取消网络收藏'),
+          status: result.partial
+              ? OperationFeedbackStatus.partial
+              : OperationFeedbackStatus.success,
+          favoriteTarget: platformNow);
     }
+    final localResult = result.localResult;
+    if (localResult != null) {
+      showLocalFavoriteResultFeedback(context, localResult);
+    }
+    // 图标是「平台 OR 本地」，两侧都落定后按真实状态重算一次。
+    refreshFavorite(platformNow || isLocallyFavorited(localItem));
   }
 
   // === 可选功能 ===

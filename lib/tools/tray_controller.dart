@@ -7,6 +7,7 @@ import 'package:window_manager/window_manager.dart';
 import '../foundation/app.dart';
 import '../server/local_server_runtime.dart';
 import 'translations.dart';
+import 'window_exit.dart';
 
 /// Windows 系统托盘控制器。
 ///
@@ -76,16 +77,12 @@ class TrayController with TrayListener {
     } catch (_) {}
   }
 
-  /// 真正退出:解除关窗拦截后销毁窗口(否则会被 onWindowClose 再拦回托盘)。
+  /// 真正退出:解除关窗拦截后走系统默认 close 销毁(否则会被 onWindowClose 再拦回托盘)。
   Future<void> _exitApp() async {
     try {
       App.serviceRuntimeVersion.removeListener(_onRuntimeChanged);
-      await trayManager.destroy();
     } catch (_) {}
-    try {
-      await windowManager.setPreventClose(false);
-      await windowManager.destroy();
-    } catch (_) {}
+    await quitWindowsApplication(destroyTrayIcon: true);
   }
 
   @override

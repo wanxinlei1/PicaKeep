@@ -6,6 +6,22 @@ extension LocalLibrarySettings on LocalLibraryManager {
     return path.isEmpty ? null : path;
   }
 
+  /// Pixiv 专属下载目录；36 号起**恒有值**（未设置时是默认的
+  /// `<数据目录>/download_pixiv`）。
+  ///
+  /// 它与 [configuredOriginalDownloadPath] **对称**：都是一个"额外的下载根"，
+  /// 各自成为一个 `LocalLibrarySourceKind.currentDownload` 源，
+  /// 从而让"已下载列表"能列出落在里面的内容。
+  ///
+  /// ⚠️ 这是读取侧的一半；写入侧在 `online_download_manager._runPixivTask`
+  /// （按同一个设置决定 Pixiv 的落盘根）。两边少接任一处，症状都是
+  /// **"下载成功、但列表里看不到"**。两边都走
+  /// `effectivePixivDownloadRoot()`，不要各自读 `settings[pixivDownloadDirSettingIndex]`。
+  String? get configuredPixivDownloadPath {
+    final path = effectivePixivDownloadRoot().trim();
+    return path.isEmpty ? null : path;
+  }
+
   List<String> get configuredLocalComicPaths =>
       decodeLocalComicPathList(appdata.settings[localComicPathsSettingIndex]);
 
@@ -19,9 +35,20 @@ extension LocalLibrarySettings on LocalLibraryManager {
       appdata.settings[localLibraryShowAllDatabaseRecordsSettingIndex] == '1';
 
   Future<void> setConfiguredLocalComicPaths(List<String> paths) async {
+    final previous = configuredLocalComicPaths;
+    for (final path in <String>[...previous, ...paths]) {
+      _ensurePixivMergeLocalWriteAllowed(path, '配置本地漫画路径');
+    }
     appdata.settings[localComicPathsSettingIndex] =
         encodeLocalComicPathList(paths);
     await appdata.updateSettings();
+    final remaining =
+        configuredLocalComicPaths.map(coverOwnerDatabaseScope).toSet();
+    final removed = previous
+        .where((path) => !remaining.contains(coverOwnerDatabaseScope(path)))
+        .toList();
+    _loaded = false;
+    if (removed.isNotEmpty) await _retireConfiguredCoverRoots(removed);
   }
 
   Future<void> addConfiguredLocalComicPath(String path) async {
@@ -52,6 +79,7 @@ extension LocalLibrarySettings on LocalLibraryManager {
     String path,
     bool enabled,
   ) async {
+    _ensurePixivMergeLocalWriteAllowed(path, '设置本地漫画目录壳模式');
     appdata.settings[localLibraryCollectionShellSettingIndex] =
         setLocalCollectionShellPathEnabled(
       appdata.settings[localLibraryCollectionShellSettingIndex],
@@ -69,6 +97,7 @@ extension LocalLibrarySettings on LocalLibraryManager {
       if (!source.isManagedDownload) {
         continue;
       }
+      if (_pixivMergeProtectsLocalPath(source.path)) continue;
       final cache = await _loadSourceCache(source);
       if (cache.clearNoCoverSentinels()) {
         await cache.save();

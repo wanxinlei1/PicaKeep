@@ -1,0 +1,74 @@
+<svg xmlns="http://www.w3.org/2000/svg" style="display:none" aria-hidden="true">
+  <!-- 线性图标集：24 网格、线宽 1.75、圆角端点。用 <use href="icons.svg#id"> 引用 -->
+  <symbol id="i-back" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M15 5l-7 7 7 7" />
+  </symbol>
+  <symbol id="i-search" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <circle cx="11" cy="11" r="6.5" />
+    <path d="M16 16l4 4" />
+  </symbol>
+  <symbol id="i-more" viewBox="0 0 24 24" fill="currentColor">
+    <circle cx="6" cy="12" r="1.6" />
+    <circle cx="12" cy="12" r="1.6" />
+    <circle cx="18" cy="12" r="1.6" />
+  </symbol>
+  <symbol id="i-cloud" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M7 18h9.5a3.5 3.5 0 0 0 .4-6.98A5 5 0 0 0 7.7 9.2 4.4 4.4 0 0 0 7 18z" />
+  </symbol>
+  <symbol id="i-chevron" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M9 5l7 7-7 7" />
+  </symbol>
+  <symbol id="i-folder-new" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 8a2 2 0 0 1 2-2h3.6l1.8 2H19a2 2 0 0 1 2 2v1" />
+    <path d="M3 8v9a2 2 0 0 0 2 2h5" />
+    <path d="M17 15v6M14 18h6" />
+  </symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 7h16M4 12h10M4 17h6" />
+  </symbol>
+  <symbol id="i-refresh" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M20 12a8 8 0 1 1-2.4-5.7" />
+    <path d="M20 4v4.5h-4.5" />
+  </symbol>
+  <symbol id="i-layout" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <rect x="3.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="3.5" width="7" height="7" rx="1.5" />
+    <rect x="3.5" y="13.5" width="7" height="7" rx="1.5" />
+    <rect x="13.5" y="13.5" width="7" height="7" rx="1.5" />
+  </symbol>
+  <symbol id="i-folder" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 7.5A2 2 0 0 1 5 5.5h3.4l1.8 2H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+  </symbol>
+  <symbol id="i-star" viewBox="0 0 24 24" fill="currentColor">
+    <path d="M12 3.6l2.5 5.1 5.6.8-4.05 3.95.95 5.55L12 16.35 7 19l.95-5.55L3.9 9.5l5.6-.8z" />
+  </symbol>
+  <symbol id="i-tune" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M4 8h10M18 8h2M4 16h4M12 16h8" />
+    <circle cx="16" cy="8" r="2" />
+    <circle cx="10" cy="16" r="2" />
+  </symbol>
+  <symbol id="i-folder-off" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M3 7.5A2 2 0 0 1 5 5.5h3.4l1.8 2H19a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" />
+    <path d="M4 19L20 5" />
+  </symbol>
+  <symbol id="i-move" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round">
+    <path d="M13 4h7v7M20 4l-8 8" />
+    <path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4" />
+  </symbol>
+  <symbol id="i-wifi" viewBox="0 0 24 24" fill="currentColor">
+    <path d="M12 17.2a1.5 1.5 0 1 0 0 3 1.5 1.5 0 0 0 0-3z" />
+    <path d="M12 12.6c-1.6 0-3.1.6-4.2 1.7l1.3 1.3a4.1 4.1 0 0 1 5.8 0l1.3-1.3a6 6 0 0 0-4.2-1.7z" />
+    <path d="M12 8c-2.9 0-5.6 1.1-7.6 3l1.3 1.3A9 9 0 0 1 12 9.9a9 9 0 0 1 6.3 2.4l1.3-1.3A10.7 10.7 0 0 0 12 8z" />
+  </symbol>
+  <symbol id="i-signal" viewBox="0 0 24 24" fill="currentColor">
+    <rect x="3" y="14" width="3.2" height="6" rx="1" />
+    <rect x="8" y="10.5" width="3.2" height="9.5" rx="1" />
+    <rect x="13" y="7" width="3.2" height="13" rx="1" />
+    <rect x="18" y="4" width="3.2" height="16" rx="1" opacity=".4" />
+  </symbol>
+  <symbol id="i-battery" viewBox="0 0 28 24" fill="none" stroke="currentColor" stroke-width="1.4">
+    <rect x="2.5" y="7" width="19" height="10" rx="3" />
+    <rect x="4.5" y="9" width="12" height="6" rx="1.5" fill="currentColor" stroke="none" />
+    <path d="M24 10.5v3" stroke-linecap="round" stroke-width="2" />
+  </symbol>
+</svg>

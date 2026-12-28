@@ -49,7 +49,7 @@ extension TrashManagerIo on TrashManager {
     final localState = _localPathState(dir);
     final shouldCheckPrivileged = App.isAndroid &&
         (localState == _LocalPathState.permissionDenied ||
-            _shouldForcePrivilegedIo(dir.path));
+            await _shouldForcePrivilegedIo(dir.path));
     if (!shouldCheckPrivileged) {
       return localState;
     }

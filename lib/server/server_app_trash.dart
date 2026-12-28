@@ -2,6 +2,11 @@ part of 'server_app.dart';
 
 extension ServerAppTrash on PicaKeepAdminServer {
   Future<LibraryTrashEntry> restoreTrashItem(String trashId) async {
+    final entry = await _trashStore.findById(trashId);
+    if (entry != null) {
+      _ensureServerPixivMergeWriteAllowed(
+          '恢复回收站条目', [entry.originalPath, entry.trashedPath]);
+    }
     final restored = await _trashStore.restoreItem(trashId);
     await rescanResources();
     _state.addLog('trash', '已恢复 ${restored.title}');
@@ -9,6 +14,11 @@ extension ServerAppTrash on PicaKeepAdminServer {
   }
 
   Future<LibraryTrashEntry?> purgeTrashItem(String trashId) async {
+    final entry = await _trashStore.findById(trashId);
+    if (entry != null) {
+      _ensureServerPixivMergeWriteAllowed(
+          '彻底删除回收站条目', [entry.originalPath, entry.trashedPath]);
+    }
     final deleted = await _trashStore.purgeItem(trashId);
     if (deleted == null) {
       return null;
@@ -27,6 +37,11 @@ extension ServerAppTrash on PicaKeepAdminServer {
     for (final trashId in ids) {
       try {
         if (_isServerTrashId(trashId)) {
+          final entry = await _trashStore.findById(trashId);
+          if (entry != null) {
+            _ensureServerPixivMergeWriteAllowed(
+                '恢复回收站条目', [entry.originalPath, entry.trashedPath]);
+          }
           await _trashStore.restoreItem(trashId);
         } else {
           final record = await LocalTrashStore.instance.find(trashId);
@@ -56,6 +71,11 @@ extension ServerAppTrash on PicaKeepAdminServer {
     for (final trashId in ids) {
       try {
         if (_isServerTrashId(trashId)) {
+          final entry = await _trashStore.findById(trashId);
+          if (entry != null) {
+            _ensureServerPixivMergeWriteAllowed(
+                '彻底删除回收站条目', [entry.originalPath, entry.trashedPath]);
+          }
           final deleted = await _trashStore.purgeItem(trashId);
           if (deleted == null) {
             throw StateError('trash item not found');
@@ -94,6 +114,8 @@ extension ServerAppTrash on PicaKeepAdminServer {
         if (rootPath == null || rootPath.trim().isEmpty) {
           throw StateError('root path not found');
         }
+        _ensureServerPixivMergeWriteAllowed(
+            '移入回收站', [item.path, rootPath]);
         await _trashStore.moveItemToTrash(item: item, rootPath: rootPath);
         await _deleteManagedDownloadDbRow(item);
         succeeded.add(itemId);
@@ -121,6 +143,9 @@ extension ServerAppTrash on PicaKeepAdminServer {
         if (item == null) {
           throw StateError('item not found');
         }
+        final rootPath = _rootPathForRootId(item.rootId);
+        _ensureServerPixivMergeWriteAllowed(
+            '直接删除', [item.path, rootPath]);
         final dir = Directory(item.path);
         if (dir.existsSync()) {
           await dir.delete(recursive: true);

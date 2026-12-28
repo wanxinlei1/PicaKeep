@@ -14,7 +14,7 @@ class AppIconChannel {
   static final AppIconChannel instance = AppIconChannel._();
 
   static const MethodChannel _channel =
-      MethodChannel('lingxue.picakeep/app_icon');
+      MethodChannel('shiki.picakeep/app_icon');
 
   Future<List<AppIconInfo>> list() async {
     if (!App.isAndroid) {

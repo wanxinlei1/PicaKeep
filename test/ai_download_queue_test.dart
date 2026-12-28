@@ -6,6 +6,8 @@ import 'package:picakeep/foundation/ai/ai_download_queue.dart';
 import 'package:picakeep/foundation/ai/ai_result_item.dart';
 import 'package:picakeep/foundation/app.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 AiResultItem _item(String source, String id) => AiResultItem(
       id: id,
       title: 'title-$id',
@@ -20,16 +22,18 @@ void main() {
   late Directory tempDir;
 
   setUpAll(() {
+    configureCoverLifecycleSqlite();
     tempDir = Directory.systemTemp.createTempSync('ai_download_queue_test');
     App.dataPath = tempDir.path;
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     tempDir.deleteSync(recursive: true);
   });
 
-  setUp(() {
-    AiDownloadQueue.instance.clear();
+  setUp(() async {
+    await AiDownloadQueue.instance.clear();
   });
 
   group('AiDownloadQueue.addItems 过滤非法 source', () {
@@ -130,5 +134,26 @@ void main() {
         ]));
     expect(item['id'], 'persisted-id');
     expect(item['availability'], {'remoteDownloaded': true});
+  });
+
+  group('125 · startDownloadWithReason / startAll 反馈契约', () {
+    test('白名单外来源 → ok=false 且带原因；startDownload 仍返回 false', () async {
+      final item = _item('custom_js_demo', '1');
+
+      final result =
+          await AiDownloadQueue.instance.startDownloadWithReason(item);
+      expect(result.ok, isFalse);
+      expect(result.error, '不支持的来源: custom_js_demo');
+
+      final ok = await AiDownloadQueue.instance.startDownload(item);
+      expect(ok, isFalse);
+      expect(AiDownloadQueue.instance.items, isEmpty);
+    });
+
+    test('空队列 startAll 返回 (0, 0)', () async {
+      final result = await AiDownloadQueue.instance.startAll();
+      expect(result.ok, 0);
+      expect(result.failed, 0);
+    });
   });
 }

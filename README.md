@@ -6,6 +6,8 @@
 
 - **原项目兼容** — 完全兼容 PicaComic 的下载内容和数据库，已有数据无缝迁移
 - **本地漫画管理** — 导入文件夹，自动识别封面
+- **四源在线浏览** — 内置 Picacg / 禁漫 / E-Hentai（含 ExHentai）/ NHentai 四个源，搜索、标签、账号与在线收藏齐备
+- **探索与榜单** — 底部「探索」按源提供推荐、榜单与分类：各源显示自己真实的榜期与分类目录，可直接翻页浏览
 - **加密压缩包** — 直接阅读加密 ZIP/CBZ，支持 AES 和 ZipCrypto
 - **服务端模式** — 同一二进制 `--server` 入口起 headless 服务端，局域网内其他设备远程阅览；能力与桌面版完全一致
 - **局域网发现** — mDNS 广播 + 网段扫描，自动发现服务端
@@ -14,7 +16,7 @@
 
 ## 快速安装
 
-从 [Releases](https://github.com/tanadiejiang/PicaKeep/releases) 下载对应平台的安装包：
+从 [Releases](https://github.com/cliallo-shiki/PicaKeep/releases) 下载对应平台的安装包：
 
 <div align=left>
 <table>
@@ -28,24 +30,21 @@
         <tr>
             <td>Android</td>
             <td>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-168039.svg?logo=android"></a><br>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-android-armeabi-v7a.apk"><img src="https://img.shields.io/badge/APK-ARMv7-45bf55.svg?logo=android"></a><br>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-android-x86_64.apk"><img src="https://img.shields.io/badge/APK-x64-96ed89.svg?logo=android"></a><br>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-android.apk"><img src="https://img.shields.io/badge/APK-universal-3DDC84.svg?logo=android"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-android-arm64-v8a.apk"><img src="https://img.shields.io/badge/APK-ARMv8-168039.svg?logo=android"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-android-armeabi-v7a.apk"><img src="https://img.shields.io/badge/APK-ARMv7-45bf55.svg?logo=android"></a>
             </td>
         </tr>
         <tr>
             <td>Windows</td>
             <td>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2d7d9a.svg?logo=windows"></a><br>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-windows-arm64-setup.exe"><img src="https://img.shields.io/badge/Setup-ARM64-67b7d1.svg?logo=windows"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-windows-amd64-setup.exe"><img src="https://img.shields.io/badge/Setup-x64-2d7d9a.svg?logo=windows"></a>
             </td>
         </tr>
         <tr>
             <td>Linux</td>
             <td>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-linux-amd64.deb"><img src="https://img.shields.io/badge/DebPackage-x64-FF9966.svg?logo=debian"></a><br>
-                <a href="https://github.com/tanadiejiang/PicaKeep/releases/download/v1.9.24/PicaKeep-1.9.24-linux-arm64.deb"><img src="https://img.shields.io/badge/DebPackage-ARM64-F1B42F.svg?logo=debian"></a>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-linux-amd64.deb"><img src="https://img.shields.io/badge/DebPackage-x64-FF9966.svg?logo=debian"></a><br>
+                <a href="https://github.com/cliallo-shiki/PicaKeep/releases/download/v1.16.0/PicaKeep-1.16.0-linux-arm64.deb"><img src="https://img.shields.io/badge/DebPackage-ARM64-F1B42F.svg?logo=debian"></a>
             </td>
         </tr>
     </tbody>
@@ -54,17 +53,18 @@
 
 <div dir="ltr">
 
-**Note:** Windows ARM64 and Linux ARM64 packages include the `picakeep` CLI.
+**Note:** Windows x64 安装包与 Linux amd64/arm64 安装包均包含 `picakeep` CLI；Windows 11 ARM64 用户请安装 x64 包（系统 x64 模拟），Windows 10 ARM 不支持。
 
 </div>
+
+Linux 安装包要求 Ubuntu 22.04+ / Debian 12+（运行时依赖 `libwebkit2gtk-4.1-0`）。
 
 | 平台 | 安装方式 |
 |------|---------|
 | **Windows x64** | 运行 `PicaKeep_Setup_vx.x.x.exe` |
-| **Windows ARM64** | 运行 `PicaKeep_ARM64_Setup_vx.x.x.exe` |
 | **Linux x64 (Debian/Ubuntu)** | `sudo dpkg -i picakeep_x.x.x_amd64.deb && sudo apt-get install -f` |
 | **Linux ARM64** | `sudo dpkg -i picakeep_x.x.x_arm64.deb && sudo apt-get install -f` |
-| **Android** | 安装对应 ABI 的 `apk` |
+| **Android** | 安装 `arm64-v8a` APK（当前仅提供 arm64-v8a） |
 
 安装后 GUI 与 `picakeep` 命令行均可直接使用。
 
@@ -78,7 +78,7 @@
 
 - Flutter SDK ≥ 3.3.0
 - Android: Android SDK + 签名密钥
-- Linux: `libgtk-3-dev`
+- Linux: `libgtk-3-dev`、`libwebkit2gtk-4.1-dev`（依赖配对说明见 [docs/架构/build-release.md](docs/架构/build-release.md)）
 - Windows: Visual Studio 2022+
 
 ### 拉取依赖
@@ -87,7 +87,24 @@
 flutter pub get
 ```
 
-### 构建各平台
+### 构建各平台（普通开发，仅 debug/profile）
+
+本地 AI 与普通开发禁止 release 构建，验证请使用 debug/profile：
+
+```bash
+# Windows
+flutter build windows --debug
+
+# Linux
+flutter build linux --debug
+
+# Android (需要配置 android/key.properties 签名)
+flutter build apk --debug
+```
+
+### 发布构建（仅 CI / 发布者执行）
+
+> 以下为 CI/发布者命令，本地 AI 禁止 release 构建。
 
 ```bash
 # Windows
@@ -96,38 +113,39 @@ flutter build windows --release
 # Linux
 flutter build linux --release
 
-# Android (需要配置 android/key.properties 签名)
-flutter build apk --split-per-abi --release
+# Android (非 split 单 ABI，避免 versionCode +2000 偏移)
+flutter build apk --release --target-platform android-arm64
 ```
 
 ### 打包安装包
+
+> 以下为 CI/发布者命令。
 
 命令行服务端不再单独编译——它就是 GUI 二进制的 `--server` 入口（能读到全部资源），命令行入口由 wrapper 转调。
 
 ```bash
 # Linux (.deb，需在 ubuntu-22.04 / Debian 12 上构建以兼容 glibc)
-flutter build linux --release
+# 先按上节「发布构建」生成 release 产物，再打包：
 bash .github/scripts/package_linux_deb.sh amd64   # 或 arm64
 # 产物：artifacts/picakeep_<ver>_<arch>.deb
 
-# Windows：flutter build windows 产物 + 仓库 windows/cli/ wrapper，再用 Inno Setup 打包
-flutter build windows --release
+# Windows：用上节「发布构建」的 windows release 产物 + 仓库 windows/cli/ wrapper，再用 Inno Setup 打包
 # wrapper 放到 {app}\cli\，把该目录加进 PATH（见 .github/workflows/build.yml 的 Inno 脚本）
 ```
 
-> 详细打包步骤见 [`Z-plan/后续优化-第二轮/打包说明-Linux与Windows.md`](Z-plan/后续优化-第二轮/打包说明-Linux与Windows.md)。
+> 详细打包步骤见 [`.github/workflows/build.yml`](.github/workflows/build.yml) 与 [`.github/scripts/package_linux_deb.sh`](.github/scripts/package_linux_deb.sh)。
 > 注意：旧的 `dart build cli`（`bin/picakeep.dart`）是读不到资源的空壳服务端，**已弃用**，勿再使用。
 
 ### CI 自动构建
 
-推送 `v*` tag 即触发 GitHub Actions，一次产出 4 个安装包（Linux deb amd64/arm64、Windows Inno x64/arm64）：
+推送 `v*` tag 或手动 `workflow_dispatch` 触发；一次产出 3 个安装包（Linux deb amd64/arm64 + Windows Inno x64），Android 由发布者本地构建后上传：
 
 ```bash
-git tag v1.0.0
-git push origin v1.0.0
+git tag v1.16.0
+git push origin v1.16.0
 ```
 
-产物在仓库 Actions 页面下载。
+产物在仓库 Actions 页面下载。发布前确认版本号与 CHANGELOG，不要提前打 tag。
 
 ## 命令行参考
 
@@ -165,7 +183,11 @@ git push origin v1.0.0
 ```
 ├── lib/                    # Flutter 应用主体
 │   ├── pages/              # 页面
+│   │   ├── explore/        # 探索：四源推荐 / 榜单 / 分类
+│   │   └── online_common/  # 在线列表共用卡片
 │   ├── foundation/         # 基础库（加密、网络、存储）
+│   │   └── explore/        # 探索契约层与四源适配器
+│   ├── network/            # 各源网络层与解析
 │   ├── server/             # 服务端模式（--server 入口起 PicaKeepAdminServer）
 │   └── main.dart           # 入口：GUI / --server headless 双路径
 ├── assets/                 # 静态资源
@@ -175,7 +197,7 @@ git push origin v1.0.0
 ├── linux/                  # Linux 平台配置
 ├── android/                # Android 平台配置
 └── .github/
-    ├── workflows/build.yml         # CI：4 平台安装包
+    ├── workflows/build.yml         # CI：Linux amd64/arm64 + Windows x64 安装包
     └── scripts/package_linux_deb.sh # Linux deb 打包脚本
 ```
 

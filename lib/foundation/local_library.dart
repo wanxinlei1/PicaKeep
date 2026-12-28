@@ -1,27 +1,58 @@
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
+import 'dart:ui' as ui;
 
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart' hide Row;
+import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
 import 'package:sqlite3/sqlite3.dart';
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
 import 'package:picakeep/foundation/privileged_storage_access.dart';
 import 'package:picakeep/pages/reader/comic_reading_page.dart';
+import 'package:picakeep/foundation/image_loader/reader_resolved_original.dart';
 
 import '../base.dart';
+import 'app.dart';
 import 'archive/archive_episode_builder.dart';
 import 'archive/archive_image_provider.dart';
 import 'archive/archive_models.dart';
 import 'archive/archive_password_store.dart';
 import 'archive/archive_reading_service.dart';
 import 'download_model.dart';
+import 'cover_local_owners.dart';
+import 'cover_cache.dart';
+import 'cover_identity.dart';
+import 'cover_lifecycle_store.dart';
+import 'cover_owner_bindings.dart';
+import 'directory_size_reader.dart';
 import 'download_author_resolver.dart';
+import 'download_directory_migration.dart'
+    show
+        kDownloadMigrationPartialSuffix,
+        kDownloadMigrationShortPartialPrefix;
+import 'download_migration_controller.dart'
+    show downloadMigrationOnVerifiedMove;
+import 'download_root.dart';
+import 'download_snapshot_reader.dart';
+import 'cover_thumbnail_cache.dart';
+import 'local_cover_cache.dart';
+import 'illust_cover_diagnostics.dart';
 import 'local_data_source.dart';
 import 'local_favorites.dart';
 import 'local_library_settings.dart';
 import 'local_trash_store.dart';
+import 'migration_background_io.dart';
+import 'log.dart';
+import 'pixiv_download_root.dart';
+import 'pixiv_download_naming.dart' show pixivDownloadDirSettingIndex;
+import 'pixiv_library.dart';
+import 'pixiv_library_locations.dart';
+import 'pixiv_library_merge_gate.dart';
+import 'venera_import_marker.dart';
+import 'image_pipeline/image_background_notifications.dart';
+import 'image_pipeline/reader_page_source.dart';
 
 part 'local_library_manager_settings.dart';
 part 'local_library_query.dart';
@@ -29,8 +60,46 @@ part 'local_library_cover.dart';
 part 'local_library_archive.dart';
 part 'local_library_scan.dart';
 part 'local_library_static.dart';
+part 'local_library_cover_owners.dart';
 
 const _localTrashDirectoryName = '.picakeep_trash';
+
+/// 路径是否落在 Pixiv 库合并（admission/hold/journal）保护的源/目标根内。
+/// 仅用于派生缓存/扫描发布：这些不是权威用户资料，未安装 guard 时不作额外
+/// 阻断；权威写入口仍由 `PixivLibraryMergeGate.ensureWritersAllowed` fail-closed。
+bool _pixivMergeProtectsLocalPath(String path) {
+  final value = path.trim();
+  if (value.isEmpty) return false;
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return false;
+  final normalized = p.normalize(p.absolute(value));
+  // 与 C gate 的根相关性口径一致（含祖先路径、损坏 journal 保守处理）。
+  if (PixivLibraryMergeGate.isPixivLibraryMergeRelatedPath(normalized)) {
+    return true;
+  }
+  if (gate.isBlocked(normalized)) return true;
+  return false;
+}
+
+void _ensurePixivMergeLocalWriteAllowed(String path, String operation) {
+  if (!_pixivMergeProtectsLocalPath(path)) return;
+  throw PixivLibraryMergeBlocked(
+    'Pixiv 库合并进行中，暂不写入/发布相关本地库资料：$path',
+    path: path,
+    operation: operation,
+    reason: 'merge-related-local-scope',
+  );
+}
+
+/// 在飞 barrier reader（扫描/封面同步）里的写调用要正常收尾：merge writer
+/// 会等待 reader 全部退出；若这里抛错等于打断既有 reader。新开始的扫描/
+/// 封面同步入口已被 runShared 拒绝，不会到达此处的写路径。
+bool _pixivMergeAllowsInFlightReader(String path) {
+  final gate = PixivLibraryMergeGate.instance;
+  if (!gate.isGuardInstalled) return true;
+  if (!_pixivMergeProtectsLocalPath(path)) return true;
+  return PixivLibraryMergeBarrier.instance.hasActiveReader;
+}
 
 enum LocalLibrarySourceKind {
   currentDownload,
@@ -174,6 +243,9 @@ class _LocalLibraryCachedItem {
 class _LocalLibrarySourceCache {
   _LocalLibrarySourceCache(this.file, this.items);
 
+  // v1 trimmed directory identities and may contain another directory's files.
+  static const version = 2;
+
   final File file;
   final Map<String, _LocalLibraryCachedItem> items;
 
@@ -215,7 +287,7 @@ class _LocalLibrarySourceCache {
       await file.parent.create(recursive: true);
       await file.writeAsString(
         jsonEncode({
-          'version': 1,
+          'version': version,
           'items': {
             for (final entry in items.entries) entry.key: entry.value.toJson(),
           },
@@ -227,7 +299,7 @@ class _LocalLibrarySourceCache {
 
   static String _cacheItemKey(String rawId, String directoryPath) {
     final id = rawId.trim();
-    final path = directoryPath.trim();
+    final path = directoryPath;
     if (id.isNotEmpty && path.isNotEmpty) {
       return 'id::$id::path::$path';
     }
@@ -288,6 +360,7 @@ class LocalLibraryComicItem extends DownloadedItem {
         _downloadedEps = downloadedEps,
         _eps = eps,
         _localCoverPath = localCoverPath,
+        _sourceCachedCoverPath = localCoverPath,
         _localStorageExists = localStorageExists,
         _canDelete = canDelete;
 
@@ -303,6 +376,9 @@ class LocalLibraryComicItem extends DownloadedItem {
   final List<int> _downloadedEps;
   final List<String> _eps;
   String? _localCoverPath;
+  // 保留本次元数据快照的路径；运行时解析回写不能冒充已落盘状态。
+  final String? _sourceCachedCoverPath;
+  String? _coverSourceFingerprint;
   final bool _localStorageExists;
   final bool _canDelete;
   final List<String> aliases;
@@ -402,9 +478,7 @@ class LocalLibraryComicItem extends DownloadedItem {
     _localCoverPath = null;
   }
 
-  bool get isManagedDownloadItem =>
-      itemId.startsWith('local_download::current_download::') ||
-      itemId.startsWith('local_download::original_download::');
+  bool get isManagedDownloadItem => itemId.startsWith('local_download::');
 
   @override
   Map<String, dynamic> toJson() => {
@@ -450,7 +524,14 @@ class LocalLibraryComicItem extends DownloadedItem {
   }
 
   @override
-  Widget createReadingPage({int? ep, int? page}) {
+  Widget createReadingPage(
+      {int? ep, int? page, ImageProvider<Object>? cachedCoverPreview}) {
+    final data = createLocalReadingData(cachedCoverPreview: cachedCoverPreview);
+    return ComicReadingPage(data, page ?? 1, ep ?? (data.hasEp ? 1 : 0));
+  }
+
+  LocalPathReadingData createLocalReadingData(
+      {ImageProvider<Object>? cachedCoverPreview}) {
     final hasEp = hasMultipleEpisodes;
     final epsMap = hasEp
         ? {
@@ -460,7 +541,7 @@ class LocalLibraryComicItem extends DownloadedItem {
         : null;
     final data = LocalPathReadingData(
       title: name,
-      id: id,
+      id: localCoverReferenceForItem(this),
       downloadId: id,
       sourceKey: _sourceKeyForDownloadType(type),
       directoryPath: fileSystemPath ?? '',
@@ -475,8 +556,12 @@ class LocalLibraryComicItem extends DownloadedItem {
       downloadedEpisodeIndexes: downloadedEps,
       supportsImageSort: isAlbum && !isArchiveItem,
       archiveChapterRealNames: isArchiveItem ? _archiveChapterRealNames : null,
+      cachedPreviewLoader: cachedCoverPreview == null
+          ? null
+          : (original) => LocalLibraryManager.instance
+              .cloneIllustReaderPreview(this, cachedCoverPreview, original),
     );
-    return ComicReadingPage(data, page ?? 1, ep ?? (hasEp ? 1 : 0));
+    return data;
   }
 }
 
@@ -499,6 +584,7 @@ class LocalPathReadingData extends ReadingData {
     required Iterable<int> downloadedEpisodeIndexes,
     this.supportsImageSort = false,
     this.archiveChapterRealNames,
+    this.cachedPreviewLoader,
   }) : _episodeFiles = {
           for (final entry in episodeFiles.entries)
             entry.key: List<String>.from(entry.value),
@@ -513,6 +599,36 @@ class LocalPathReadingData extends ReadingData {
   final bool supportsImageSort;
 
   final List<String>? archiveChapterRealNames;
+
+  final Future<ui.Image?> Function(ReaderResolvedOriginal)? cachedPreviewLoader;
+
+  @override
+  Future<ui.Image?> loadCachedPreview(
+      int ep, int page, String url, ReaderResolvedOriginal original) async {
+    final loader = cachedPreviewLoader;
+    final key = hasEp ? ep : 0;
+    final files = _episodeFiles[key];
+    final identity = original.source.identity;
+    if (loader == null ||
+        hasEp ||
+        ep != 0 ||
+        page != 0 ||
+        files == null ||
+        files.length != 1 ||
+        isArchiveUri(url) ||
+        original.source is! FileReaderPageSource ||
+        !original.source.isAuthoritativeOriginal ||
+        original.source.isPreviewOnly ||
+        identity.workId != id ||
+        identity.episode != ep ||
+        identity.page != page ||
+        !_sameLocalReaderPath(files.single, url) ||
+        !_sameLocalReaderPath(url, original.file.path)) {
+      return null;
+    }
+    await original.verifyCurrent();
+    return loader(original);
+  }
 
   @override
   String epDisplayName(int index) {
@@ -671,6 +787,15 @@ class LocalPathReadingData extends ReadingData {
 bool readArchiveUseChapterNumber() =>
     appdata.settings[archiveUseChapterNumberSettingIndex] == '1';
 
+bool _sameLocalReaderPath(String left, String right) {
+  String normalized(String value) {
+    final path = p.normalize(p.absolute(value));
+    return Platform.isWindows ? path.toLowerCase() : path;
+  }
+
+  return normalized(left) == normalized(right);
+}
+
 Future<void> writeArchiveUseChapterNumber(bool value) async {
   appdata.settings[archiveUseChapterNumberSettingIndex] = value ? '1' : '0';
   await appdata.updateSettings();
@@ -689,20 +814,50 @@ class LocalLibraryManager {
   LocalLibraryManager._();
 
   bool _loaded = false;
-  Future<void>? _refreshTask;
+  Object? _catalogScanVersion;
+  Future<(Object, StackTrace)?>? _refreshTask;
+  int _databaseSnapshotSequence = 0;
+  final Map<String, Future<String?>> _coverResolutions = {};
+  final Map<String, _CoverStage> _coverStages = {};
+  int _coverSession = 0;
+  final Map<String, String> _preparedSourceVersions = {};
+
+  void _queueChangedCovers(Iterable<LocalLibraryComicItem> items) {
+    var added = 0;
+    final alive = <String>{};
+    for (final item in items) {
+      alive.add(item.id);
+      final path = item.localCoverPath;
+      if (path == null || path.isEmpty || path == noCoverSentinel) continue;
+      final version =
+          '${item.fileSystemPath}|${item.sourceRowTimeMillis}|${item._coverSourceFingerprint}';
+      if (_preparedSourceVersions[item.id] == version) continue;
+      _preparedSourceVersions[item.id] = version;
+      if (++added <= 12) ImageBackgroundNotifications.committed(path);
+    }
+    _preparedSourceVersions.removeWhere((id, _) => !alive.contains(id));
+  }
+
+  /// A new page/permission session may retry failed reads without discarding
+  /// successfully cached covers or touching any downloaded content.
+  Future<void> beginIllustCoverSession() async {
+    _coverSession++;
+    await LocalCoverCache.clearNegatives();
+  }
+
   Future<List<LocalLibraryComicItem>>? _managedDownloadsLoadTask;
+  Future<void>? _coverOwnerSynchronization;
+  List<LocalLibraryComicItem>? _managedDownloadsSnapshot;
+  String? _managedDownloadsVersion;
+  int _managedDownloadsGeneration = 0;
   final List<LocalLibraryComicItem> _items = [];
   final List<LocalLibraryStorageEntry> _storageEntries = [];
   final Map<String, LocalLibraryComicItem> _idIndex = {};
   final Map<String, LocalLibraryComicItem> _aliasIndex = {};
+  final Map<String, List<LocalLibraryComicItem>> _coverCandidateIndex = {};
 
   Future<String> resolveCurrentDownloadPath() async {
-    final configured = appdata.settings[22].trim();
-    if (configured.isNotEmpty) {
-      return configured;
-    }
-    final support = await getApplicationSupportDirectory();
-    return _joinPath(support.path, 'download');
+    return resolvedDownloadRoot(configured: appdata.settings[22]);
   }
 
   Future<bool> shouldUseShizukuFallbackForCurrentDownloads() async {
@@ -847,6 +1002,21 @@ class LocalLibraryManager {
     );
   }
 
+  /// 主动重扫时清除各来源遗留的“无封面”标记，允许重新发现后来补齐的文件。
+  /// 新解析失败只进入短期负缓存，不再将权限故障持久化为永久缺失。
+  Future<int> clearAllNoCoverSentinels() async {
+    var cleared = 0;
+    for (final source in await _buildSources()) {
+      if (_pixivMergeProtectsLocalPath(source.path)) continue;
+      final cache = await _loadSourceCache(source);
+      if (cache.clearNoCoverSentinels()) {
+        await cache.save();
+        cleared++;
+      }
+    }
+    return cleared;
+  }
+
   Future<_LocalLibrarySourceCache> _loadSourceCache(
     LocalLibrarySource source,
   ) async {
@@ -860,6 +1030,10 @@ class LocalLibraryManager {
     try {
       final data =
           jsonDecode(await file.readAsString()) as Map<String, dynamic>;
+      if (data['version'] != _LocalLibrarySourceCache.version) {
+        return _LocalLibrarySourceCache(
+            file, <String, _LocalLibraryCachedItem>{});
+      }
       final rawItems = data['items'];
       final items = <String, _LocalLibraryCachedItem>{};
       if (rawItems is Map) {
@@ -883,10 +1057,15 @@ class LocalLibraryManager {
     LocalLibrarySource source,
     Uint8List dbBytes,
   ) async {
+    // 冻结期不写源/目标根的扫描快照（调用方也已在屏障外等待/跳过）。
+    if (!_pixivMergeAllowsInFlightReader(source.path)) {
+      _ensurePixivMergeLocalWriteAllowed(source.path, '_writeDatabaseSnapshot');
+    }
     final root = await _localCacheRoot();
     final dbDir = Directory(_joinPath(root.path, 'db'));
     await dbDir.create(recursive: true);
-    final file = File(_joinPath(dbDir.path, '${_safeCacheName(source.id)}.db'));
+    final file = File(_joinPath(dbDir.path,
+        '${_safeCacheName(source.id)}_${_databaseSnapshotSequence++}.db'));
     await file.writeAsBytes(dbBytes, flush: true);
     return file;
   }
@@ -935,7 +1114,7 @@ class LocalLibraryManager {
   }) async {
     final normalizedDbPath = sourceDbPath.trim();
     final normalizedId = sourceDbId.trim();
-    final normalizedDirectory = itemDirectory.trim();
+    final normalizedDirectory = itemDirectory;
     if (normalizedDbPath.isEmpty ||
         normalizedId.isEmpty ||
         normalizedDirectory.isEmpty) {
@@ -960,6 +1139,7 @@ class LocalLibraryManager {
     if (source == null) {
       return;
     }
+    if (_pixivMergeProtectsLocalPath(source.path)) return;
 
     final cache = await _loadSourceCache(source);
     cache.setItem(
@@ -973,69 +1153,101 @@ class LocalLibraryManager {
     await cache.save();
   }
 
-  Future<String?> _ensureManagedDownloadCoverCache(
-    LocalLibraryComicItem item,
-    String? existingCachePath,
-  ) async {
-    final normalizedExisting = existingCachePath?.trim() ?? '';
-    // 已持久化"无封面"标记：跳过全部 root 探测，直接返回 null（调用方渲染占位）。
-    if (normalizedExisting == noCoverSentinel) {
-      return null;
-    }
-    if (await _hasUsableManagedCoverCache(item, normalizedExisting)) {
-      return normalizedExisting;
-    }
-    final sourcePath = await _resolveManagedDownloadSourceCoverPath(item);
-    if (sourcePath == null || sourcePath.isEmpty) {
-      // 源目录没有任何可用封面，持久化标记避免下次进页面再走 root 通道。
-      await _persistManagedDownloadCoverCachePath(item, noCoverSentinel);
-      return null;
-    }
-    final bytes = await _readFileBytes(sourcePath);
-    if (bytes == null || bytes.isEmpty) {
-      await _persistManagedDownloadCoverCachePath(item, noCoverSentinel);
-      return null;
-    }
-    final target = await _managedDownloadCoverCacheFile(item, sourcePath);
-    try {
-      await target.parent.create(recursive: true);
-      final temp = File('${target.path}.part');
-      await temp.writeAsBytes(bytes, flush: true);
-      if (await target.exists()) {
-        await target.delete();
+  /// 普通可读的下载封面直接使用原文件；只有无法直读时才保留应用内副本。
+  /// 旧副本仍可作为权限暂不可用时的回退，不在来源切换时删除。
+  Future<String?> _resolveManagedDownloadCover(
+    LocalLibraryComicItem item, {
+    bool Function()? canContinue,
+  }) async {
+    final isCurrent = canContinue ?? () => true;
+    if (!isCurrent()) return null;
+    final entryKey = _coverCacheEntryKey(item);
+    final sourceFingerprint = item._coverSourceFingerprint ??
+        await LocalCoverCache.fingerprintForAsync(File(item.fileSystemPath!));
+    final sourcePath = await IllustCoverDiagnostics.measure(
+        'source.resolve', () => _resolveManagedDownloadSourceCoverPath(item));
+    if (!isCurrent()) return null;
+    if (sourcePath != null && sourcePath.isNotEmpty) {
+      // 压缩包已提取到应用内的封面也直接复用，避免再复制一份原图。
+      final readability = _isUnifiedLocalCoverPath(sourcePath)
+          ? _CoverSourceReadability.readable
+          : await IllustCoverDiagnostics.measure('source.readability',
+              () => _probeCoverSource(sourcePath, isCurrent));
+      if (!isCurrent() || readability == _CoverSourceReadability.obsolete) {
+        return null;
       }
-      await temp.rename(target.path);
-      await _persistManagedDownloadCoverCachePath(item, target.path);
-      return target.path;
-    } catch (_) {
+      if (readability == _CoverSourceReadability.readable) {
+        await _persistManagedDownloadCoverPath(item, sourcePath);
+        IllustCoverDiagnostics.event('source.direct');
+        return isCurrent() ? sourcePath : null;
+      }
+    }
+    final known =
+        await LocalCoverCache.lookup(entryKey, fingerprint: sourceFingerprint);
+    if (!isCurrent()) return null;
+    if (known != null && _isUnifiedLocalCoverPath(known)) return known;
+    if (await LocalCoverCache.isKnownMissing(entryKey,
+        fingerprint: sourceFingerprint)) {
       return null;
     }
+    if (sourcePath == null || sourcePath.isEmpty) {
+      // Storage helpers collapse permission errors and empty listings to null.
+      // This is not proof of absence: keep only a short retryable failure.
+      await LocalCoverCache.markMissing(entryKey,
+          fingerprint: sourceFingerprint, transient: true);
+      return null;
+    }
+    final stored = await _stageCover(sourcePath, entryKey, isCurrent,
+        cacheFingerprint: sourceFingerprint);
+    if (!isCurrent()) return null;
+    if (stored == null || stored.isEmpty) {
+      await LocalCoverCache.markMissing(entryKey,
+          fingerprint: sourceFingerprint, transient: true);
+      return null;
+    }
+    await IllustCoverDiagnostics.measure(
+        'source.persist', () => _persistManagedDownloadCoverPath(item, stored));
+    return isCurrent() ? stored : null;
   }
 
-  Future<bool> _hasUsableManagedCoverCache(
-    LocalLibraryComicItem item,
-    String? coverPath,
-  ) async {
-    final normalized = coverPath?.trim() ?? '';
-    if (normalized.isEmpty || !await _fileExists(normalized)) {
+  bool _isUnifiedLocalCoverPath(String path) {
+    final normalized = path.trim().replaceAll('\\', '/').toLowerCase();
+    if (normalized.isEmpty || normalized == noCoverSentinel) {
       return false;
     }
-    return _isManagedDownloadCoverCachePath(normalized);
-  }
-
-  Future<bool> _isManagedDownloadCoverCachePath(String path) async {
-    final root = await _localCacheRoot();
-    final managedCoverRoot = _joinPath(root.path, 'managed_download_covers')
+    final root = LocalCoverCache.rootDirectory()
+        .path
         .replaceAll('\\', '/')
         .toLowerCase();
-    final normalizedPath = path.replaceAll('\\', '/').toLowerCase();
-    return normalizedPath.startsWith(managedCoverRoot);
+    return normalized == root || normalized.startsWith('$root/');
   }
 
-  Future<void> _persistManagedDownloadCoverCachePath(
+  /// 兼容旧内部副本的定位键；暂保留来源和路径，避免不同下载根相互覆盖。
+  /// 新生命周期的作品身份不应直接采用此旧键。
+  String _coverCacheEntryKey(LocalLibraryComicItem item) {
+    return LocalCoverCache.entryKeyFor(
+      sourceId: _managedDownloadSourceIdForItem(item) ?? 'unknown',
+      originalId: item.originalId,
+      sourceRelative: item.fileSystemPath ?? '',
+    );
+  }
+
+  // plan/12：原 `_isManagedDownloadCoverCachePath` 已删除。
+  //
+  // 它用"路径前缀是否在 managed_download_covers 下"判断缓存是否可用 ——
+  // 封面缓存统一到 `App.dataPath/local_library_cache/covers` 之后这个判据
+  // 必然为假，会把**所有**缓存判成不可用（于是每次进页面重解一遍）。
+  // 判据已回归本质：文件在且非空即可用，由 LocalCoverCache.lookup 核验。
+
+  Future<void> _persistManagedDownloadCoverPath(
     LocalLibraryComicItem item,
     String coverPath,
   ) async {
+    if (_pixivMergeProtectsLocalPath(item.fileSystemPath ?? '')) return;
+    // 调用方已重新核实来源可读；同路径无需为每张新卡读解整份来源索引。
+    // 强制刷新会重读元数据并创建新条目，换路径及新来源仍走下方读写。
+    // 不能比较会被解析回写的 localCoverPath，否则保存失败后无法再次补写。
+    if (item._sourceCachedCoverPath == coverPath) return;
     final sourceId = _managedDownloadSourceIdForItem(item);
     if (sourceId == null) {
       return;
@@ -1050,11 +1262,12 @@ class LocalLibraryManager {
             : LocalLibrarySourceKind.currentDownload,
       ),
     );
-    final dirPath = item.fileSystemPath?.trim() ?? '';
+    final dirPath = item.fileSystemPath ?? '';
     if (dirPath.isEmpty) {
       return;
     }
     final existing = cache.itemFor(item.originalId, dirPath);
+    if (existing?.coverPath == coverPath) return;
     cache.setItem(
       item.originalId,
       dirPath,
@@ -1073,7 +1286,7 @@ class LocalLibraryManager {
       return null;
     }
     final remaining = id.substring(prefix.length);
-    final separatorIndex = remaining.indexOf('::');
+    final separatorIndex = remaining.lastIndexOf('::');
     if (separatorIndex <= 0) {
       return null;
     }
@@ -1083,9 +1296,47 @@ class LocalLibraryManager {
   Future<String?> _resolveManagedDownloadSourceCoverPath(
     LocalLibraryComicItem item,
   ) async {
-    final dirPath = item.fileSystemPath?.trim() ?? '';
+    final dirPath = item.fileSystemPath ?? '';
     if (dirPath.isEmpty || !item.localStorageExists) {
       return null;
+    }
+    // 产物是**压缩包文件**（Pixiv 打包开关 `settings[148]`）时，封面在包里面：
+    // `cover.jpg` 是打包时写进去的第一个条目（与目录形态的产物一致），
+    // 下面那套"在目录下找 cover.*"与"列页取第一张"都拿不到它。
+    //
+    // 提取成真实文件后直接复用；调用方需要可读路径，不能返回 archive:// URI。
+    if (isArchivePath(dirPath)) {
+      try {
+        final index = await IllustCoverDiagnostics.measure('archive.index',
+            () => ArchiveReadingService.instance.getIndex(dirPath));
+        final coverEntry = pickArchiveCoverEntry(index);
+        if (coverEntry == null) {
+          return null;
+        }
+        return await IllustCoverDiagnostics.measure(
+            'archive.extract',
+            () => ArchiveReadingService.instance
+                .extractCoverToCache(dirPath, coverEntry));
+      } catch (_) {
+        // 包损坏 / 无权限：按"没有封面"处理，不让列表整体报错。
+        return null;
+      }
+    }
+    // A single-image Pixiv artifact is already the cover. Check its real file
+    // type before probing impossible children such as image.png/cover.jpg;
+    // each missing child is redundant IO (and a separate privileged lookup
+    // when Root/Shizuku access is enabled).
+    // The shared helper deliberately rejects directories named *.png/*.jpg.
+    if (_isVisibleImagePath(dirPath)) {
+      final fileArtifact = await _buildFileArtifactEpisodeFiles(dirPath, 0);
+      if (fileArtifact != null && fileArtifact.isNotEmpty) {
+        return fileArtifact.first;
+      }
+      // The direct type probe can fail under scoped storage. The privileged
+      // stat contract also accepts regular files only, never a same-name dir.
+      if (await PrivilegedStorageAccess.fileStat(dirPath) != null) {
+        return dirPath;
+      }
     }
     for (final candidate in const [
       'cover.jpg',
@@ -1106,32 +1357,11 @@ class LocalLibraryManager {
     return files.first;
   }
 
-  Future<File> _managedDownloadCoverCacheFile(
-    LocalLibraryComicItem item,
-    String sourcePath,
-  ) async {
-    final root = await _localCacheRoot();
-    final coverDir = Directory(_joinPath(root.path, 'managed_download_covers'));
-    final extension = _coverCacheExtensionForPath(sourcePath);
-    final dirPath = item.fileSystemPath?.trim() ?? '';
-    final key = _managedDownloadCoverCacheKey(item.originalId, dirPath);
-    return File(_joinPath(coverDir.path, '$key$extension'));
-  }
-
-  String _managedDownloadCoverCacheKey(String rawId, String directoryPath) {
-    final composite =
-        _LocalLibrarySourceCache._cacheItemKey(rawId, directoryPath);
-    return _stableHash(composite);
-  }
-
-  String _stableHash(String input) {
-    var hash = 1469598103934665603;
-    for (final unit in utf8.encode(input)) {
-      hash ^= unit;
-      hash = (hash * 1099511628211) & 0x7fffffffffffffff;
-    }
-    return hash.toRadixString(16);
-  }
+  // plan/12：原 `_managedDownloadCoverCacheFile` / `_managedDownloadCoverCacheKey`
+  // / `_stableHash` 已删除 —— 缓存文件的命名与原子写入统一由 `LocalCoverCache`
+  // 负责（它用三段式条目键 + 稳定哈希，且扩展名只允许已知图片格式）。
+  // 这里保留 `_coverCacheExtensionForPath`：调用方要把来源扩展名**告诉**
+  // `LocalCoverCache.storeBytes`，避免它退化成 `.img`。
 
   String _coverCacheExtensionForPath(String path) {
     final lower = _basename(path).toLowerCase();
@@ -1156,10 +1386,12 @@ class LocalLibraryManager {
       return null;
     }
     final cached = item.localCoverPath?.trim();
-    if (cached == noCoverSentinel) {
-      return null;
-    }
-    if (cached != null && cached.isNotEmpty) {
+    if (!item.isManagedDownloadItem &&
+        cached != null &&
+        cached.isNotEmpty &&
+        cached != noCoverSentinel) {
+      // Preserve the ordinary-access file-buffer fast path for album grids.
+      // The factory performs no synchronous existence/stat probes.
       return imageProviderForLocalPath(cached);
     }
     return StreamImageProvider(
@@ -1171,8 +1403,263 @@ class LocalLibraryManager {
         final bytes = await _readFileBytes(resolved);
         return Stream<List<int>>.value(bytes ?? const <int>[]);
       },
-      'local_cover::${item.id}',
+      'local_cover::${App.dataPath}::${item.id}::${item.fileSystemPath}::'
+      '${item._coverSourceFingerprint ?? item.sourceRowTimeMillis}::'
+      '$_managedDownloadsGeneration::'
+      '${App.localDataVersion.value}::${App.serviceConfigVersion.value}::'
+      '${App.serviceRuntimeVersion.value}',
     );
+  }
+
+  /// Called only by the page's bounded idle queue, never by an item builder.
+  Future<ImageProvider<Object>?> prepareIllustCover(
+      LocalLibraryComicItem item, int width,
+      {required bool Function() canContinue}) async {
+    if (!canContinue()) return null;
+    final cover = await IllustCoverDiagnostics.measure(
+        'source.total', () => _resolveIllustCoverSource(item, canContinue));
+    if (cover == null || !canContinue()) return null;
+    Future<void> Function(String path)? onPublished;
+    Future<void> Function(String path, Future<void> Function() publish)?
+        onPublish;
+    var quotaExempt = false;
+    try {
+      final identity = downloadedCoverIdentity(item);
+      if (identity != null) {
+        await registerLocalCoverSource(identity, item.fileSystemPath!, cover);
+        onPublished = await CoverCache.instance.prepareLocalDerivative(identity,
+            sourceId: localCoverSourceId(identity, item.fileSystemPath!));
+        onPublish = await CoverCache.instance.prepareLocalDerivativePublisher(
+            identity,
+            sourceId: localCoverSourceId(identity, item.fileSystemPath!));
+        quotaExempt = await localCoverHasLocalOwner(identity);
+      }
+    } catch (error) {
+      LogManager.addLog(LogLevel.warning, 'CoverLifecycle',
+          '插画封面来源登记失败：${error.runtimeType}');
+    }
+    if (!canContinue()) return null;
+    final preparedProvider = await CoverThumbnailCache.prepareProvider(
+        cover, width,
+        onPublished: onPublished,
+        onPublish: onPublish,
+        quotaExempt: quotaExempt,
+        canContinue: canContinue,
+        trace: IllustCoverDiagnostics.enabled ? CoverThumbnailTrace() : null);
+    if (!canContinue()) return null;
+    IllustCoverDiagnostics.event('provider.ready');
+    // Ordinary readable originals use the same bounded file-buffer decoder as
+    // cached sources. Privileged storage still stages through its read helper.
+    // Failed decode admission must not restart an unrestricted original codec.
+    return preparedProvider;
+  }
+
+  Future<ui.Image?> cloneIllustReaderPreview(LocalLibraryComicItem item,
+      ImageProvider<Object> provider, ReaderResolvedOriginal original) async {
+    final artifact = item.fileSystemPath;
+    if (item.isArchiveItem ||
+        item.hasMultipleEpisodes ||
+        artifact == null ||
+        !_sameLocalReaderPath(artifact, original.file.path)) {
+      return null;
+    }
+    await original.verifyCurrent();
+    final direct = await CoverThumbnailCache.cloneCachedReaderPreview(provider,
+        original: original.file,
+        snapshot: original.fileSnapshot,
+        originalSize: original.metadata.size);
+    if (direct != null) return direct;
+    final fingerprint = '${original.file.path}|${original.fileSnapshot.size}|'
+        '${original.fileSnapshot.modified.millisecondsSinceEpoch}';
+    for (final key in <String>[
+      _coverCacheEntryKey(item),
+      _illustCoverStageEntryKey(item, original.file.path),
+    ]) {
+      final alias = await LocalCoverCache.lookup(key, fingerprint: fingerprint);
+      if (alias == null || !_isUnifiedLocalCoverPath(alias)) continue;
+      final cached = await CoverThumbnailCache.cloneCachedReaderPreview(
+          provider,
+          original: original.file,
+          snapshot: original.fileSnapshot,
+          originalSize: original.metadata.size,
+          validatedAliasPath: alias);
+      if (cached != null) return cached;
+    }
+    return null;
+  }
+
+  /// 普通来源直接交给受限解码器；确实无法读取时才通过特权通道中转。
+  Future<String?> _resolveIllustCoverSource(
+      LocalLibraryComicItem item, bool Function() canContinue) async {
+    if (!canContinue() || !item.localStorageExists) return null;
+    String? source;
+    if (item.isManagedDownloadItem) {
+      final artifact = item.fileSystemPath;
+      if (artifact == null || artifact.isEmpty) return null;
+      final fingerprint =
+          await LocalCoverCache.fingerprintForAsync(File(artifact));
+      if (!canContinue()) return null;
+      item._coverSourceFingerprint = fingerprint;
+      source =
+          await _resolveManagedDownloadCover(item, canContinue: canContinue);
+      if (source != null && canContinue()) item._localCoverPath = source;
+      return source;
+    } else {
+      final cached = item.localCoverPath?.trim();
+      if (cached != null &&
+          cached.isNotEmpty &&
+          cached != noCoverSentinel &&
+          await _fileExists(cached)) {
+        source = cached;
+      } else {
+        final artifact = item.fileSystemPath;
+        if (artifact == null || artifact.isEmpty) return null;
+        source = await _resolveNonManagedCoverPath(item, artifact);
+        if (source != null) item._localCoverPath = source;
+      }
+      if (source != null && !_isUnifiedLocalCoverPath(source)) {
+        final fingerprint =
+            await LocalCoverCache.fingerprintForAsync(File(source));
+        if (!canContinue()) return null;
+        final known = await LocalCoverCache.lookup(
+            _illustCoverStageEntryKey(item, source),
+            fingerprint: fingerprint);
+        if (!canContinue()) return null;
+        // Keep the original metadata hint, even when borrowing its old copy.
+        if (known != null) return known;
+      }
+    }
+    if (source == null || source.isEmpty || !canContinue()) return null;
+    if (_isUnifiedLocalCoverPath(source)) {
+      // Archive materialization already owns a usable local file; do not copy
+      // its uncompressed member into a second managed-cover cache entry.
+      item._localCoverPath = source;
+      return source;
+    }
+    if (!p.isAbsolute(source) || source.contains('://')) {
+      return _resolveStagedIllustCoverSource(item, canContinue);
+    }
+    final readability = await IllustCoverDiagnostics.measure(
+        'source.readability', () => _probeCoverSource(source!, canContinue));
+    if (!canContinue() || readability == _CoverSourceReadability.obsolete) {
+      return null;
+    }
+    if (readability == _CoverSourceReadability.inaccessible) {
+      return _resolveStagedIllustCoverSource(item, canContinue);
+    }
+    // 非托管条目的原路径只作内存提示，缓存清理不能将它登记为可删除副本。
+    item._localCoverPath = source;
+    IllustCoverDiagnostics.event('source.direct');
+    return source;
+  }
+
+  Future<String?> _resolveStagedIllustCoverSource(
+      LocalLibraryComicItem item, bool Function() canContinue) async {
+    final source = await resolveCoverPathForItem(item);
+    if (source == null || !canContinue()) return null;
+    if (_isUnifiedLocalCoverPath(source)) return source;
+    return _stageCover(
+        source, _illustCoverStageEntryKey(item, source), canContinue);
+  }
+
+  /// exists/stat 不能证明受限目录可读：只读取固定前缀，并在关闭句柄后核对版本。
+  /// 来源中途变化时本次请求作废，不能转而复制新版本并回写旧请求。
+  Future<_CoverSourceReadability> _probeCoverSource(
+      String source, bool Function() canContinue) async {
+    RandomAccessFile? opened;
+    var readCompleted = false;
+    try {
+      final file = File(source);
+      final before = await file.stat();
+      if (!canContinue()) return _CoverSourceReadability.obsolete;
+      if (before.type != FileSystemEntityType.file || before.size == 0) {
+        return _CoverSourceReadability.inaccessible;
+      }
+      opened = await file.open();
+      if (!canContinue()) return _CoverSourceReadability.obsolete;
+      final prefix = await opened.read(32);
+      readCompleted = true;
+      await opened.close();
+      opened = null;
+      if (!canContinue() || prefix.isEmpty) {
+        return _CoverSourceReadability.obsolete;
+      }
+      final after = await file.stat();
+      if (!canContinue() ||
+          after.type != FileSystemEntityType.file ||
+          after.size != before.size ||
+          after.modified != before.modified) {
+        return _CoverSourceReadability.obsolete;
+      }
+      return _CoverSourceReadability.readable;
+    } on FileSystemException {
+      return canContinue() && !readCompleted
+          ? _CoverSourceReadability.inaccessible
+          : _CoverSourceReadability.obsolete;
+    } finally {
+      try {
+        await opened?.close();
+      } on FileSystemException {
+        // The fallback handles inaccessible sources; no handle may escape.
+      }
+    }
+  }
+
+  String _illustCoverStageEntryKey(LocalLibraryComicItem item, String source) =>
+      LocalCoverCache.entryKeyFor(
+          sourceId: 'illust::${item.id}',
+          originalId: item.originalId,
+          sourceRelative: source);
+
+  /// 漫画与插画共用中转任务；一个调用方离页不影响仍在等待的其他调用方。
+  Future<String?> _stageCover(
+      String source, String key, bool Function() canContinue,
+      {String? cacheFingerprint}) async {
+    if (!canContinue()) return null;
+    // 冻结期跳过源/目标根的封面暂存（不写、不发布缓存）。
+    if (_pixivMergeProtectsLocalPath(source)) return null;
+    final sourceFingerprint =
+        await LocalCoverCache.fingerprintForAsync(File(source));
+    // 下载副本仍沿用产物版本；另行核对实际图片，不能只靠目录时间戳判断变化。
+    final fingerprint = cacheFingerprint ?? sourceFingerprint;
+    if (!canContinue()) return null;
+    final taskKey = '${App.dataPath}::$key::$fingerprint::$sourceFingerprint';
+    final active = _coverStages[taskKey];
+    if (active != null) {
+      active.consumers.add(canContinue);
+      final result = await active.result;
+      return canContinue() ? result : null;
+    }
+    final task = _CoverStage()..consumers.add(canContinue);
+    task.result = () async {
+      final known = await LocalCoverCache.lookup(key, fingerprint: fingerprint);
+      if (known != null) return known;
+      if (!task.canContinue) return null;
+      final bytes = await IllustCoverDiagnostics.measure(
+          'source.read', () => _readFileBytes(source));
+      IllustCoverDiagnostics.event('source.bytes',
+          arguments: {'bytes': bytes?.length ?? 0});
+      if (bytes == null || bytes.isEmpty || !task.canContinue) return null;
+      if (await LocalCoverCache.fingerprintForAsync(File(source)) !=
+          sourceFingerprint) {
+        return null;
+      }
+      if (!task.canContinue) return null;
+      return LocalCoverCache.storeBytes(
+          entryKey: key,
+          bytes: bytes,
+          fingerprint: fingerprint,
+          extension: _coverCacheExtensionForPath(source));
+    }();
+    _coverStages[taskKey] = task;
+    try {
+      final result = await task.result;
+      return canContinue() ? result : null;
+    } finally {
+      if (identical(_coverStages[taskKey], task)) {
+        _coverStages.remove(taskKey);
+      }
+    }
   }
 
   ImageProvider<Object> imageProviderForLocalPath(String path) {
@@ -1185,12 +1672,7 @@ class LocalLibraryManager {
     // dart:io 优先、读到空再回退特权通道（见第六轮修正），full-access / 应用
     // 沙箱内仍走 dart:io 命中，无回归；root/shizuku 下才真正落到特权通道。
     if (!_isAndroidPrivilegedAccessEnabled()) {
-      try {
-        final file = File(path);
-        if (file.existsSync()) {
-          return FileImage(file);
-        }
-      } catch (_) {}
+      return FileImage(File(path));
     }
     return StreamImageProvider(
       () async {
@@ -1202,30 +1684,63 @@ class LocalLibraryManager {
   }
 
   Future<String?> resolveCoverPathForItem(LocalLibraryComicItem item) async {
+    final key =
+        '${App.dataPath}::${item.id}::${item.fileSystemPath}::$_coverSession';
+    final task = _coverResolutions.putIfAbsent(
+        key,
+        () => IllustCoverDiagnostics.measure('resolve', () async {
+              item._coverSourceFingerprint =
+                  await LocalCoverCache.fingerprintForAsync(
+                      File(item.fileSystemPath!));
+              return _resolveCoverPathForItem(item);
+            }));
+    try {
+      final result = await task;
+      if (result != null && result.isNotEmpty) {
+        item._localCoverPath = result;
+        try {
+          final identity = downloadedCoverIdentity(item);
+          if (identity != null) {
+            await registerLocalCoverSource(
+                identity, item.fileSystemPath!, result);
+          }
+        } catch (error) {
+          LogManager.addLog(LogLevel.warning, 'CoverLifecycle',
+              '本地封面来源登记失败：${error.runtimeType}');
+        }
+      }
+      return result;
+    } finally {
+      if (identical(_coverResolutions[key], task)) {
+        _coverResolutions.remove(key);
+      }
+    }
+  }
+
+  Future<String?> _resolveCoverPathForItem(LocalLibraryComicItem item) async {
     if (!item.localStorageExists) {
       return null;
     }
     final cached = item.localCoverPath?.trim();
     if (item.isManagedDownloadItem) {
-      // noCoverSentinel 已在 _ensureManagedDownloadCoverCache 内处理（直接返回 null），
-      // 同时该标记意味着后续 _resolveNamedCoverPath / _sortedImageFilesForPath 也不
-      // 可能有结果（同目录、同设备——不可能 dart:io 失败而 root 通道也失败后突然能
-      // 用 dart:io 读到），因此直接终止，不再走后续 fallback。
-      if (cached == noCoverSentinel) {
-        return null;
-      }
-      final managedCached =
-          await _ensureManagedDownloadCoverCache(item, cached);
+      final managedCached = await _resolveManagedDownloadCover(item);
       if (managedCached != null && managedCached.isNotEmpty) {
+        // `_prefetchIllustCovers` 会在后台完成解析后触发 setState；如果不把
+        // 结果写回条目，重建出来的卡片仍会拿到同一个惰性 provider key，
+        // Flutter 可能复用首次失败的 ImageCache 结果，表现为“缓存已经生成
+        // 但插画页仍然是破图”。
+        item._localCoverPath = managedCached;
         return managedCached;
       }
-      // _ensureManagedDownloadCoverCache 已在失败时持久化 noCoverSentinel，
-      // 后续 fallback 对同目录做相同探测不会有不同结果，跳过。
+      // 解析器已探测同目录并记录短期失败；不在这里重复扫描。
       return null;
-    } else if (cached != null && cached.isNotEmpty) {
+    } else if (cached != null &&
+        cached.isNotEmpty &&
+        cached != noCoverSentinel &&
+        await _fileExists(cached)) {
       return cached;
     }
-    final dirPath = item.fileSystemPath?.trim();
+    final dirPath = item.fileSystemPath;
     if (dirPath == null || dirPath.isEmpty) {
       return null;
     }
@@ -1379,6 +1894,14 @@ class LocalLibraryManager {
     }
     return '$fallback $realName';
   }
+}
+
+enum _CoverSourceReadability { readable, inaccessible, obsolete }
+
+class _CoverStage {
+  final List<bool Function()> consumers = [];
+  late final Future<String?> result;
+  bool get canContinue => consumers.any((isActive) => isActive());
 }
 
 class _Semaphore {

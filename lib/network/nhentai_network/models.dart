@@ -1,6 +1,8 @@
 import 'package:flutter/cupertino.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/comic_preview.dart';
 import 'package:picakeep/network/base_comic.dart';
+import 'package:picakeep/network/res.dart';
 
 /// nhentai 列表项（搜索/收藏/推荐通用）。
 ///
@@ -22,21 +24,43 @@ class NhentaiComicBrief extends BaseComic {
       this.title, this.cover, this.id, this.lang, this.tags);
 
   @override
-  String get description => lang;
+  String get description => lang == 'Unknown' ? '' : lang;
 
   @override
   String get subTitle => id;
 
   @override
   bool get enableTagsTranslation => true;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'kind': 'nhentai',
+    'title': title,
+    'cover': cover,
+    'id': id,
+    'lang': lang,
+    'tags': tags,
+  };
+
+  factory NhentaiComicBrief.fromJson(Map<String, dynamic> json) =>
+      NhentaiComicBrief(
+        json['title'] as String? ?? '',
+        json['cover'] as String? ?? '',
+        json['id'] as String,
+        json['lang'] as String? ?? '',
+        List<String>.from(json['tags'] as List? ?? const []),
+      );
 }
 
 class NhentaiHomePageData {
   final List<NhentaiComicBrief> popular;
   List<NhentaiComicBrief> latest;
   int page = 1;
+  final Res<List<NhentaiComicBrief>>? popularError;
+  final Res<List<NhentaiComicBrief>>? latestError;
 
-  NhentaiHomePageData(this.popular, this.latest);
+  NhentaiHomePageData(this.popular, this.latest,
+      {this.popularError, this.latestError});
 }
 
 /// nhentai 画廊详情领域对象。
@@ -45,6 +69,7 @@ class NhentaiHomePageData {
 /// getter（PicaKeep 已移除上游的 HistoryMixin 抽象，不再 with mixin）。
 /// [token] 为 CSRF token，详情页 HTML 现抓，收藏/取消收藏时传给平台接口。
 class NhentaiComic {
+  ComicPreviewDocument? previews;
   String id;
   String title;
   String subTitle;

@@ -1,14 +1,17 @@
-﻿import 'dart:async';
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/painting.dart';
 import 'package:flutter/services.dart';
 import 'package:picakeep/base.dart';
+import 'package:picakeep/foundation/android_application_id.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
 import 'package:picakeep/foundation/download.dart';
 import 'package:picakeep/foundation/download_model.dart';
+import 'cover_local_owners.dart';
+import 'cover_cache.dart';
 import 'package:picakeep/foundation/image_loader/base_image_provider.dart';
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
 import 'package:picakeep/foundation/local_library.dart';
@@ -30,11 +33,9 @@ const deleteBehaviorPermanent = 'permanent';
 const localTrashDirectoryName = '.picakeep_trash';
 const deleteFailureLocalPathNotFound = 'local_path_not_found';
 const deleteFailurePermissionDenied = 'permission_denied';
-const _storageAccessChannelName = 'lingxue.picakeep/storage_access';
-const _androidApplicationId = 'lingxue.picakeep';
-
+const deleteFailureCoverPreservation = 'cover_preservation_failed';
 const MethodChannel _storageAccessChannel =
-    MethodChannel(_storageAccessChannelName);
+    MethodChannel(kStorageAccessChannelName);
 
 enum _PrivilegedWriteMode {
   root,
@@ -178,7 +179,17 @@ String _normalizeAndroidStoragePath(String path) {
   return normalized;
 }
 
-bool _shouldForcePrivilegedIo(String path) {
+/// 路径是否落在**别的应用**的 `Android/data/<pkg>` 或 `Android/obb/<pkg>` 里；
+/// 为真时该路径必须由 root / Shizuku 代操作。
+///
+/// 自身包名运行时从 [AndroidApplicationId.resolve] 取，不再写死——换
+/// applicationId 后新包自己的容器不会被误判成「别人的应用」。
+///
+/// 自身包名取不到（非 Android / 通道不可用 / 返回空）时返回 `false`，即**按
+/// 安全侧当作自己的容器**：不启用 root / Shizuku。理由见
+/// [AndroidApplicationId] 的类注释——误判成别人的代价是主动申请特权越权，
+/// 误判成自己的最多只是这次直接 IO 失败后走既有错误分支。
+Future<bool> _shouldForcePrivilegedIo(String path) async {
   if (!App.isAndroid) {
     return false;
   }
@@ -194,7 +205,15 @@ bool _shouldForcePrivilegedIo(String path) {
     return false;
   }
   final packageName = segments[androidIndex + 2];
-  return packageName.isNotEmpty && packageName != _androidApplicationId;
+  if (packageName.isEmpty) {
+    return false;
+  }
+  final ownApplicationId = await AndroidApplicationId.resolve();
+  if (ownApplicationId == null) {
+    // 未知 ⇒ 安全侧：当作自己的容器。
+    return false;
+  }
+  return packageName != ownApplicationId;
 }
 
 bool _sameNormalizedPath(String left, String right) {
@@ -203,7 +222,10 @@ bool _sameNormalizedPath(String left, String right) {
   return normalizedLeft.isNotEmpty && normalizedLeft == normalizedRight;
 }
 
-bool _isUnsafeLocalDeleteRoot(String originalPath, String? sourceDbPath) {
+Future<bool> _isUnsafeLocalDeleteRoot(
+  String originalPath,
+  String? sourceDbPath,
+) async {
   final sourceDb = sourceDbPath?.trim() ?? '';
   if (sourceDb.isEmpty) {
     return false;
@@ -213,7 +235,7 @@ bool _isUnsafeLocalDeleteRoot(String originalPath, String? sourceDbPath) {
     return true;
   }
   final dbGrandParent = File(dbParent).parent.path;
-  return _shouldForcePrivilegedIo(originalPath) &&
+  return await _shouldForcePrivilegedIo(originalPath) &&
       _sameNormalizedPath(originalPath, dbGrandParent);
 }
 
@@ -418,10 +440,31 @@ Future<void> _privilegedMovePath(
   );
 }
 
+/// 该**来源**在**回收站两档分档**里是否归「图集」。
+///
+/// ⚠️ 这只管回收站的「漫画 / 图集」两档归属，**不是** `LocalLibraryComicItem.isAlbum`
+/// （那个决定"在本地库里算不算图集"，会影响库内分档、`albumCount` 计数与搜索）。
+/// 两者用途不同，**不要合并**：否则"回收站里归图集"会顺带把库内分档也改掉，
+/// 让 Pixiv 在本地库页/计数上变成半个图集，那是另一件事。
+///
+/// Pixiv 的下载内容是插画，用户明确希望它在回收站里落「图集」档；
+/// Komiic 下的是漫画，保持「漫画」档。
+bool trashItemIsAlbumForSource(String sourceLabel) {
+  return sourceLabel.trim().toLowerCase() == 'pixiv';
+}
+
 TrashItemKind _inferTrashItemKind(
   Map<String, dynamic> json, {
   required TrashItemScope scope,
 }) {
+  // **来源覆写必须放在最前。**
+  //
+  // 记录里的 `item_kind` 是**删除当时**算好写进 db 的，已经存在的 Pixiv 记录存的是
+  // `comic`。若只在写入侧改判据，用户得先把条目恢复、再重新删一次才能看到效果 ——
+  // 对"这条本来就在回收站里"的现状毫无帮助。这里按来源先判一次，新老记录都能立即生效。
+  if (trashItemIsAlbumForSource(json['sourceLabel'] as String? ?? '')) {
+    return TrashItemKind.album;
+  }
   final rawKind = (json['itemKind'] as String? ?? '').trim();
   if (rawKind == TrashItemKind.album.name) {
     return TrashItemKind.album;
@@ -700,6 +743,8 @@ String deleteFailureMessage(String? error) {
       return '当前路径权限不足，无法删除。请检查 Shizuku 授权 / Root 模式，或改用可访问目录。';
     case deleteFailureLocalPathNotFound:
       return '未找到可删除的本地目录或下载记录。';
+    case deleteFailureCoverPreservation:
+      return '封面保留未完成，已保留本地文件。请恢复封面读取后重试删除。';
     case 'delete_failed':
     case null:
       return '删除失败';

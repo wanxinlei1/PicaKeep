@@ -49,7 +49,7 @@ class NaviPane extends StatefulWidget {
 }
 
 class _NaviPaneState extends State<NaviPane>
-    with SingleTickerProviderStateMixin {
+    with TickerProviderStateMixin {
   late int _currentPage = widget.initialPage;
 
   int get currentPage => _currentPage;
@@ -61,6 +61,44 @@ class _NaviPaneState extends State<NaviPane>
   }
 
   late AnimationController controller;
+
+  /// AI 根页底栏呈现进度：0 = 完全收起，1 = 完全露出。
+  ///
+  /// 定稿参数来自 `test/ui_preview/ai_chat/preview.dart`（用户明确「参考样式
+  /// 始终以预览文件为准」）：
+  /// * 正向升起 240ms `Curves.easeOutCubic`、反向收起 1200ms
+  ///   `Curves.easeInOutCubic`（`preview.dart:67-71,198-213`）；
+  /// * 跟手 -8px 起步、行程分母 76、松手按 0.24 吸附
+  ///   （`preview.dart:233-263`）。
+  ///
+  /// 只有手机常态（`controller.value == 0`）的 AI 根页会把它从 0 拉到 1；
+  /// 非 AI 页恒为 1（此时底栏渲染与内容预留与改动前完全一致）。
+  late final AnimationController _bottomBarProgress;
+
+  /// 同时监听导航形态动画与底栏进度动画，避免嵌套两层 AnimatedBuilder。
+  late final Listenable _naviAnimation;
+
+  /// 导航桥（可能为空：独立预览 / 只挂 [NaviPane] 的测试）。
+  AiMainNavBridge? _bridge;
+
+  /// 最近一次从桥读到的 AI 态，用于识别「真的切换了 AI/非 AI」。
+  bool _lastAiActive = false;
+
+  /// 底栏手势状态（对应预览 `_chromeScrollDistance` / `_pullingBottomTabs`）。
+  bool _bottomBarDragging = false;
+  bool _bottomBarPulling = false;
+  double _bottomBarSwipeDistance = 0;
+
+  /// 底栏目标可见性：吸附动画去重（已完全露出 / 已完全收起不重播）。
+  bool _bottomBarTargetVisible = true;
+
+  /// 桥的底栏手势回调（注册给 [AiMainNavBridge.addBottomBarDragListener]）。
+  late final AiBottomBarDragCallbacks _bottomBarDragCallbacks =
+      AiBottomBarDragCallbacks(
+    onStarted: _handleBottomBarDragStart,
+    onUpdated: _handleBottomBarDragUpdate,
+    onEnded: _handleBottomBarDragEnd,
+  );
 
   static const _kBottomBarHeight = 58.0;
 
@@ -114,6 +152,15 @@ class _NaviPaneState extends State<NaviPane>
         lowerBound: 0,
         upperBound: 3,
         vsync: this);
+    // AI 根页底栏折叠（111 §4 步骤 3）。默认值由 [_bindBridge] 按桥的实时
+    // AI 态设置：AI 页 0（收起）、非 AI 页 1（旧底栏）。
+    _bottomBarProgress = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 240),
+      reverseDuration: const Duration(milliseconds: 1200),
+    );
+    _naviAnimation = Listenable.merge([controller, _bottomBarProgress]);
+    _bindBridge(StateController.findOrNull<AiMainNavBridge>());
     widget.observer.addListener(onNavigatorStateChange);
     StateController.put(NaviPaddingWidgetController());
     super.initState();
@@ -127,10 +174,42 @@ class _NaviPaneState extends State<NaviPane>
 
   @override
   void dispose() {
+    _bridge?.removeNavigationListener(_handleBridgeNavigationChanged);
+    _bridge?.removeBottomBarDragListener(_bottomBarDragCallbacks);
     StateController.remove<NaviPaddingWidgetController>();
+    _bottomBarProgress.dispose();
     controller.dispose();
     widget.observer.removeListener(onNavigatorStateChange);
     super.dispose();
+  }
+
+  /// 绑定导航桥，并按桥的实时状态初始化底栏进度与选中下标。
+  ///
+  /// 桥由 `MainPage.initState` 创建、`MainPage.dispose` 注销；本壳只读消费。
+  /// 取不到桥（独立预览 / 只挂 [NaviPane] 的测试）时底栏进度恒 1，
+  /// 渲染、内容预留与命中全部退回改动前行为。
+  void _bindBridge(AiMainNavBridge? bridge) {
+    _bridge = bridge;
+    if (bridge == null) {
+      _lastAiActive = false;
+      _bottomBarProgress.value = 1;
+      _bottomBarTargetVisible = true;
+      return;
+    }
+    bridge.addNavigationListener(_handleBridgeNavigationChanged);
+    bridge.addBottomBarDragListener(_bottomBarDragCallbacks);
+    _lastAiActive = bridge.isAiActive;
+    // 选中态以桥的 activeIndex 为准：收口 B1 遗留的
+    // `_NaviPaneState.currentPage` 与宿主 `_activeTab` 可能不同步的问题
+    // （A 组小 Tab 走桥切页时不经过 `onPageChange`）。此处直接赋值绕过
+    // setter，避免初始化阶段回调宿主。
+    if (widget.paneItems.isNotEmpty) {
+      _currentPage =
+          bridge.activeIndex.clamp(0, widget.paneItems.length - 1);
+    }
+    // 进 AI 默认收起；非 AI 页保持旧底栏（完全露出）。
+    _bottomBarProgress.value = _lastAiActive ? 0 : 1;
+    _bottomBarTargetVisible = !_lastAiActive;
   }
 
   double targetFormContext(BuildContext context) {
@@ -152,15 +231,58 @@ class _NaviPaneState extends State<NaviPane>
 
   DateTime? _lastBackPressAt;
 
+  /// 系统返回 / 返回手势的统一落地。
+  ///
+  /// ## 为什么**先** maybePop 而不是先 `canPop() + pop()`
+  ///
+  /// 早先这里是「`mainState.canPop()` 为真就直接 `pop()`」，于是：
+  /// - **收藏页**（在 MainPage 的 tab 里，不是 push 进去的）`canPop() == false`
+  ///   ⇒ 落到最后那步 `maybePop()` ⇒ 页面自己的 `PopScope` 能拦住返回 ✅
+  /// - **已下载页**（`Navigator.push(DownloadPage())`）`canPop() == true`
+  ///   ⇒ **第一步就 pop 掉了** ⇒ 它的 `PopScope(canPop: false)` 连同
+  ///   `onPopInvokedWithResult` 完全没机会执行 ❌
+  ///   （用户真机：已下载页多选着按返回，直接退出整页而不是退出多选。）
+  ///
+  /// 现在统一先 `maybePop()`，让**当前路由的 PopScope 先表态**：
+  ///
+  /// 1. 页面 `canPop: true` 且无拦截 → `maybePop` 自己 pop 并返回 true ⇒ 这里
+  ///    什么都不做（**不会重复 pop 两层**）；
+  /// 2. 页面 `canPop: false`（多选态要多选、收藏页要折叠夹…）→ 不 pop、只调
+  ///    PopEntry 回调、返回 true ⇒ 同样什么都不做；
+  /// 3. 没有可 pop 的路由 → 返回 false ⇒ 继续"回首页 / 再按一次退出"。
+  ///
+  /// 两条闸照旧尊重：`App.temporaryDisablePopGesture`（临时禁用）与
+  /// `App.isNavigationLocked`（导航锁）在此直接短路，与 `_NaviPopScope` 一致。
   void _handleBackAction() {
+    if (App.temporaryDisablePopGesture || App.isNavigationLocked) return;
     final mainState = App.mainNavigatorKey?.currentState;
-    if (mainState != null && mainState.canPop()) {
-      mainState.pop();
-    } else if (App.navigatorKey.currentState?.canPop() == true) {
+    if (mainState == null) {
+      // 没有 tab Navigator：退回根 Navigator，语义与旧逻辑一致。
+      _handleBackActionOnRootNavigator();
+      return;
+    }
+    // 先问当前路由：它的 PopScope 可能要消费这次返回（多选态 / 折叠文件夹）。
+    mainState.maybePop().then((handled) {
+      if (handled) return;
+      _handleBackActionOnRootNavigator();
+    });
+  }
+
+  /// tab Navigator 已明确不处理返回（没有可 pop 的页、也没有 PopScope 拦下）。
+  void _handleBackActionOnRootNavigator() {
+    if (App.navigatorKey.currentState?.canPop() == true) {
       App.navigatorKey.currentState!.pop();
-    } else if (!App.isAndroid) {
+      return;
+    }
+    if (!App.isAndroid) {
       SystemNavigator.pop();
-    } else if (currentPage != 0) {
+      return;
+    }
+    _handleBackToHomeOrExit();
+  }
+
+  void _handleBackToHomeOrExit() {
+    if (currentPage != 0) {
       if (App.isNavigationLocked) return;
       setState(() {
         currentPage = 0;
@@ -172,10 +294,10 @@ class _NaviPaneState extends State<NaviPane>
         SystemNavigator.pop();
       } else {
         _lastBackPressAt = now;
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text('要退出应用了喵~'.tl),
-          duration: const Duration(seconds: 2),
-        ));
+        // 主 tab 树里没有 Scaffold，`ScaffoldMessenger.showSnackBar` 会被静默丢弃
+        // （SnackBar 需要 Scaffold 承载）。改用基于 OverlayEntry 的通用轻提示。
+        showOperationFeedback(context, '再按一次返回退出应用'.tl,
+            kind: OperationFeedbackKind.exit);
       }
     }
   }
@@ -206,6 +328,125 @@ class _NaviPaneState extends State<NaviPane>
     }
   }
 
+  /// 桥的导航变化通知（`MainPage._selectMainTab` 末尾 `update()`）。
+  ///
+  /// 幂等：底栏拖拽 API 内部也会触发 `update()`，此时 `activeIndex` 与
+  /// `isAiActive` 都没变，直接返回、不重启任何吸附动画。
+  void _handleBridgeNavigationChanged() {
+    final bridge = _bridge;
+    if (bridge == null || !mounted) return;
+    var needsRebuild = false;
+
+    // 1) 选中态以桥为准。A 组小 Tab / 输入区横滑走桥切页，不经过本壳的
+    //    `onPageChange`；不同步会出现「内容已是收藏、底栏高亮还在我」。
+    if (widget.paneItems.isNotEmpty) {
+      final synced = bridge.activeIndex.clamp(0, widget.paneItems.length - 1);
+      if (synced != _currentPage) {
+        _currentPage = synced;
+        needsRebuild = true;
+      }
+    }
+
+    // 2) AI ↔ 非 AI：AI→其他页 240ms 升起；返回 AI 1200ms 非线性收起。
+    //    `_setBottomBarVisible` 自带去重，「已完全露出 / 已完全收起」不重播。
+    final aiActive = bridge.isAiActive;
+    if (aiActive != _lastAiActive) {
+      _lastAiActive = aiActive;
+      _setBottomBarVisible(!aiActive);
+      needsRebuild = true;
+    }
+
+    if (needsRebuild) setState(() {});
+  }
+
+  /// 底栏手势是否生效：只有手机常态（导航形态 value==0）的 AI 根页。
+  ///
+  /// 宽屏（value>=2）没有底栏、子路由压栈（value==1）底栏本来就被推出屏幕、
+  /// 非 AI 页底栏常驻不可折叠 —— 这些情况一律忽略手势，避免动画打架。
+  bool get _bottomBarInteractive {
+    final bridge = _bridge;
+    return bridge != null && bridge.isAiActive && controller.value == 0;
+  }
+
+  /// 底栏手势开始：从当前进度接管（停掉没走完的吸附动画）。
+  void _handleBottomBarDragStart() {
+    if (!_bottomBarInteractive) return;
+    _bottomBarDragging = true;
+    _bottomBarPulling = false;
+    _bottomBarSwipeDistance = 0;
+    _bottomBarProgress.stop();
+  }
+
+  /// 底栏跟手：复刻预览 `_applyChatSwipe` 的底栏部分
+  /// （`test/ui_preview/ai_chat/preview.dart:233-255`）。
+  ///
+  /// 手指下→上（[deltaDy] < 0）越过 -8px 起步距离后跟手升起；上→下
+  /// （[deltaDy] > 0）时若正在上拉则跟手下落，否则（底栏已完全露出）累计
+  /// 18px 后按 1200ms 非线性收起（预览同）。
+  void _handleBottomBarDragUpdate(double deltaDy) {
+    if (!_bottomBarDragging || !_bottomBarInteractive) return;
+    if (deltaDy == 0 || !deltaDy.isFinite) return;
+    // 方向翻转时重新累计起步距离（预览用 `_chromeScrollDistance.sign`）。
+    if (_bottomBarSwipeDistance.sign != deltaDy.sign) {
+      _bottomBarSwipeDistance = 0;
+    }
+    _bottomBarSwipeDistance += deltaDy;
+    final value = _bottomBarProgress.value;
+    if (deltaDy < 0 &&
+        (_bottomBarPulling || _bottomBarSwipeDistance <= -8) &&
+        value < 1) {
+      // 拉起的第一帧按累计距离补齐（预览 `distance = -_chromeScrollDistance`），
+      // 之后每帧按增量 -deltaDy/76 跟手。
+      final distance = _bottomBarPulling ? -deltaDy : -_bottomBarSwipeDistance;
+      _bottomBarPulling = true;
+      _bottomBarProgress.value = (value + distance / 76).clamp(0.0, 1.0);
+    } else if (deltaDy > 0) {
+      if (_bottomBarPulling) {
+        // 从「上拉中」反向滑：跟手下落（预览 `preview.dart:247-250` 同）。
+        _bottomBarProgress.value = (value - deltaDy / 76).clamp(0.0, 1.0);
+      } else if (_bottomBarSwipeDistance >= 18 && value > 0) {
+        // 底栏已完全露出时下滑：不跟手，按预览走 1200ms 非线性收起。
+        // （「下滑显示标题」由 A 组消息区的浮动标题胶囊负责，不属本壳。）
+        _setBottomBarVisible(false);
+      }
+    }
+  }
+
+  /// 底栏松手：按呈现进度 0.24 吸附（预览 `_finishBottomTabsPull` 同）。
+  void _handleBottomBarDragEnd() {
+    if (!_bottomBarDragging) return;
+    _bottomBarDragging = false;
+    final pulling = _bottomBarPulling;
+    _bottomBarPulling = false;
+    _bottomBarSwipeDistance = 0;
+    // 非跟手手势（如「已显示时下滑」已走 1200ms 收起）松手不再改目标。
+    if (!pulling) return;
+    _setBottomBarVisible(_bottomBarProgress.value >= 0.24);
+  }
+
+  /// 设置底栏目标可见性并播放吸附动画。
+  ///
+  /// 去重规则照预览 `_setBottomTabsVisible`（`preview.dart:198-213`）：目标
+  /// 相同且（动画中 / 已到端点）时直接返回 —— 这是「AI→其他页已完全露出不
+  /// 重播」「返回 AI 已完全收起不重播」的实现点。
+  void _setBottomBarVisible(bool visible) {
+    if (_bottomBarTargetVisible == visible &&
+        (_bottomBarProgress.isAnimating ||
+            _bottomBarProgress.value == (visible ? 1.0 : 0.0))) {
+      return;
+    }
+    _bottomBarTargetVisible = visible;
+    if (visible) {
+      _bottomBarProgress.animateTo(1, curve: Curves.easeOutCubic);
+    } else {
+      _bottomBarProgress.animateBack(
+        0,
+        duration: const Duration(milliseconds: 1200),
+        curve: Curves.easeInOutCubic,
+      );
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     onRebuild(context);
@@ -213,10 +454,35 @@ class _NaviPaneState extends State<NaviPane>
       action: _handleBackAction,
       popGesture: App.isIOS && !UiMode.m1(context),
       child: AnimatedBuilder(
-        animation: controller,
+        animation: _naviAnimation,
         builder: (context, child) {
           final value = controller.value;
           final keyboardT = _keyboardOpenT(value);
+          // 111 §3：AI 根页的顶栏收敛为单层——全局 `buildTop` 不渲染，页容器
+          // 不再为 48dp 顶栏预留，安全区原样交给 AI 页自己的 AppBar 承担。
+          //
+          // 桥的 `isAiActive` 是实时闭包（切主 Tab 时 `MainPage` 不 rebuild），
+          // 所以在 builder 里现查、不缓存。非 AI 页或取不到桥（独立预览 /
+          // 只挂 NaviPane 的测试）时 `aiTopBarHidden == false`，下面所有表达式
+          // 都退化成改动前的原样。
+          final aiTopBarHidden =
+              StateController.findOrNull<AiMainNavBridge>()?.isAiActive ??
+                  false;
+          // 只有手机常态（value == 0）需要改页容器顶部预留：value == 1 原本
+          // 就是 0，value >= 2 的宽屏侧栏形态原本就是「仅安全区」，二者保持
+          // 原样，避免 AI 判定顺带改变宽屏导航几何。
+          final aiSingleTop = aiTopBarHidden && value == 0;
+          final topBarInset = aiTopBarHidden ? 0.0 : _kTopBarHeight;
+          final topPaddingInset =
+              aiSingleTop ? 0.0 : MediaQuery.of(context).padding.top;
+          // 内容区底部预留 = 底栏实际呈现高度：
+          // * 非 AI 页 `_bottomBarProgress.value == 1`，退化成旧公式
+          //   `bottomBarHeight * (1 - value)`，几何与改动前完全一致；
+          // * AI 根页按呈现进度伸缩（收起时内容延伸到原底栏区域）；
+          // * 子路由压栈（value→1）与宽屏（value>=2）整体收敛到 0，与旧动画一致。
+          final bottomBarReserve = bottomBarHeight *
+              _bottomBarProgress.value *
+              (1 - value).clamp(0.0, 1.0);
           return Stack(
             children: [
               if (value <= 1)
@@ -227,11 +493,12 @@ class _NaviPaneState extends State<NaviPane>
                   // 隐藏效果一致），避免它悬浮在键盘上方占用空间。keyboardT
                   // 在"键盘关"（0）与"键盘开"（1）两端点间连续插值，逐帧
                   // 跟随键盘收起/弹出动画，不再有硬跳变。
-                  bottom: _lerpDouble(
-                      bottomBarHeight * (0 - value), -bottomBarHeight, keyboardT),
-                  child: buildBottom(),
+                  bottom: _lerpDouble(bottomBarHeight * (0 - value),
+                      -bottomBarHeight, keyboardT),
+                  child: _buildBottomBarWithProgress(),
                 ),
-              if (value <= 1)
+              // AI 根页不渲染全局顶栏（AI 页自己的 AppBar 才是唯一顶栏）。
+              if (value <= 1 && !aiTopBarHidden)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -246,8 +513,8 @@ class _NaviPaneState extends State<NaviPane>
                 child: buildLeft(),
               ),
               Positioned(
-                top: _kTopBarHeight * ((1 - value).clamp(0, 1)) +
-                    MediaQuery.of(context).padding.top * (value == 1 ? 0 : 1),
+                top: topBarInset * ((1 - value).clamp(0, 1)) +
+                    topPaddingInset * (value == 1 ? 0 : 1),
                 left: _kFoldedSideBarWidth * ((value - 1).clamp(0, 1)) +
                     (_kSideBarWidth - _kFoldedSideBarWidth) *
                         ((value - 2).clamp(0, 1)),
@@ -257,10 +524,11 @@ class _NaviPaneState extends State<NaviPane>
                 // Scaffold 自己凭 resizeToAvoidBottomInset 收缩到贴合键盘
                 // 顶部，避免"导航栏预留空白"与"键盘遮挡"叠加产生悬浮空白。
                 // keyboardT 连续插值，避免收起动画中途出现硬跳变。
-                bottom: _lerpDouble(
-                    bottomBarHeight * ((1 - value).clamp(0, 1)), 0, keyboardT),
+                bottom: _lerpDouble(bottomBarReserve, 0, keyboardT),
                 child: MediaQuery.removePadding(
-                  removeTop: value >= 2 || value == 0,
+                  // AI 根页（value==0）不再由导航壳扣掉安全区：页面拿到真实
+                  // padding.top 自己处理；其余分支与旧行为完全一致。
+                  removeTop: !aiSingleTop && (value >= 2 || value == 0),
                   context: context,
                   child: Material(child: widget.pageBuilder(currentPage)),
                 ),
@@ -268,6 +536,27 @@ class _NaviPaneState extends State<NaviPane>
             ],
           );
         },
+      ),
+    );
+  }
+
+  /// 按 AI 根页底栏呈现进度渲染底栏。
+  ///
+  /// 裁剪方式照预览（`test/ui_preview/ai_chat/preview.dart:284-294`）：
+  /// `ClipRect + Align(heightFactor)` 只裁掉滑出屏幕的部分，**仍露出的 Tab
+  /// 保持可点**；只有完全收起（进度 0 且无动画）才用 `SizedBox.shrink()`，
+  /// 确保不拦截内容区触摸。非 AI 页进度恒 1，直接走原样 `buildBottom()`。
+  Widget _buildBottomBarWithProgress() {
+    final progress = _bottomBarProgress.value;
+    if (progress >= 1) return buildBottom();
+    if (progress <= 0 && !_bottomBarProgress.isAnimating) {
+      return const SizedBox.shrink();
+    }
+    return ClipRect(
+      child: Align(
+        alignment: Alignment.topCenter,
+        heightFactor: progress.clamp(0.0, 1.0),
+        child: buildBottom(),
       ),
     );
   }
@@ -309,6 +598,9 @@ class _NaviPaneState extends State<NaviPane>
       textStyle: Theme.of(context).textTheme.labelSmall,
       elevation: 0,
       child: Container(
+        // 测试锚点：底栏容器随 AI 底栏进度被 `ClipRect + Align` 上移/下移，
+        // 定向测试用它断言「松手前已有位移」「收起中仍在动」。
+        key: const ValueKey('navi-bottom-bar'),
         height: _kBottomBarHeight + MediaQuery.of(context).padding.bottom,
         decoration: BoxDecoration(
           border: Border(
@@ -646,7 +938,9 @@ class _SingleBottomNaviWidgetState extends State<_SingleBottomNaviWidget>
 class NaviObserver extends NavigatorObserver implements Listenable {
   var routes = Queue<Route>();
 
-  int get pageCount => routes.length;
+  // Menus and dialogs are overlays, not a change of page. Counting them here
+  // hides the main bars and resizes the Navigator while its popup is opening.
+  int get pageCount => routes.whereType<PageRoute>().length;
 
   @override
   void didPop(Route route, Route? previousRoute) {

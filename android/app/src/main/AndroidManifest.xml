@@ -1,22 +1,36 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android"
-    package="lingxue.picakeep">
+    package="shiki.picakeep">
     <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
     <uses-permission android:name="android.permission.ACCESS_NETWORK_STATE" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
     <uses-permission android:name="android.permission.CHANGE_WIFI_MULTICAST_STATE" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
+    <!-- Android 10 及以下：legacy 共享存储需要运行时存储权限；
+         Android 11+ 由 MANAGE_EXTERNAL_STORAGE 覆盖，故 maxSdkVersion=29。 -->
+    <uses-permission
+        android:name="android.permission.READ_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
+    <uses-permission
+        android:name="android.permission.WRITE_EXTERNAL_STORAGE"
+        android:maxSdkVersion="29" />
     <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <application
-        android:label="picakeep"
+        android:label="Pica Keep"
         android:name="${applicationName}"
         android:icon="@mipmap/ic_launcher_blue"
         android:roundIcon="@mipmap/ic_launcher_blue_round"
-        android:usesCleartextTraffic="true"
-        android:enableOnBackInvokedCallback="true">
+        android:requestLegacyExternalStorage="true"
+        android:usesCleartextTraffic="true">
+        <service android:name=".ComicSourceCheckInJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="false" />
         <activity
             android:name=".MainActivity"
             android:exported="true"
@@ -50,7 +64,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_blue"
             android:roundIcon="@mipmap/ic_launcher_blue_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -69,7 +83,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_coral"
             android:roundIcon="@mipmap/ic_launcher_coral_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -88,7 +102,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_red"
             android:roundIcon="@mipmap/ic_launcher_red_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -107,7 +121,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_pink"
             android:roundIcon="@mipmap/ic_launcher_pink_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -126,7 +140,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_purple"
             android:roundIcon="@mipmap/ic_launcher_purple_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -145,7 +159,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_indigo"
             android:roundIcon="@mipmap/ic_launcher_indigo_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -164,7 +178,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_cyan"
             android:roundIcon="@mipmap/ic_launcher_cyan_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -183,7 +197,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_teal"
             android:roundIcon="@mipmap/ic_launcher_teal_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -202,7 +216,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_green"
             android:roundIcon="@mipmap/ic_launcher_green_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -221,7 +235,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_lime"
             android:roundIcon="@mipmap/ic_launcher_lime_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -240,7 +254,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_yellow"
             android:roundIcon="@mipmap/ic_launcher_yellow_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -259,7 +273,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_amber"
             android:roundIcon="@mipmap/ic_launcher_amber_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -278,7 +292,7 @@
             android:exported="true"
             android:icon="@mipmap/ic_launcher_orange"
             android:roundIcon="@mipmap/ic_launcher_orange_round"
-            android:label="picakeep"
+            android:label="Pica Keep"
             android:theme="@style/SplashTheme"
             android:targetActivity=".MainActivity">
             <intent-filter>
@@ -297,6 +311,27 @@
             android:exported="false"
             android:foregroundServiceType="dataSync"
             android:stopWithTask="false" />
+
+        <service
+            android:name=".PicaKeepDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <!-- 079：迁移后台通知（id 9529、通道 picakeep_migration），与下载链路
+             完全独立 —— 下载队列为空时会 cancel 自己的槽位，复用会互踩。 -->
+        <service
+            android:name=".PicaKeepMigrationService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <service
+            android:name=".magnet.PicaKeepMagnetService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync"
+            android:stopWithTask="false" />
+        <receiver
+            android:name=".DownloadNoticeDismissReceiver"
+            android:exported="false" />
 
         <provider
             android:name="rikka.shizuku.ShizukuProvider"

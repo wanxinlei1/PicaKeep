@@ -1,3 +1,4 @@
+import 'package:picakeep/base.dart';
 import 'package:flutter/material.dart';
 import 'package:picakeep/network/eh_network/eh_main_network.dart';
 import 'package:picakeep/network/eh_network/eh_models.dart';
@@ -19,15 +20,16 @@ Future<Res<Gallery>> requestEhGalleryInfoWithContentWarning({
   required String link,
   required EhGalleryInfoRequest request,
   required EhContentWarningConfirmation confirmContentWarning,
+  bool ignoreContentWarning = false,
 }) async {
-  final initialResult = await request(link, true);
+  final initialResult = await request(link, ignoreContentWarning);
   if (!isEhContentWarning(initialResult)) {
     return initialResult;
   }
   if (await confirmContentWarning() != true) {
     return initialResult;
   }
-  return request(link, false);
+  return request(link, true);
 }
 
 Future<Res<Gallery>> getEhGalleryInfoWithContentWarning({
@@ -37,6 +39,7 @@ Future<Res<Gallery>> getEhGalleryInfoWithContentWarning({
   final network = EhNetwork();
   return requestEhGalleryInfoWithContentWarning(
     link: link,
+    ignoreContentWarning: appdata.settings[47] == '1',
     request: (link, setNW) => network.getGalleryInfo(link, setNW),
     confirmContentWarning: () async {
       if (!context.mounted) {

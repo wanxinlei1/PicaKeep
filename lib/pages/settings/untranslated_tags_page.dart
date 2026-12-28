@@ -5,6 +5,7 @@ import 'package:file_selector/file_selector.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:path_provider/path_provider.dart';
+import 'package:picakeep/components/animated_segmented_control.dart';
 import 'package:picakeep/foundation/untranslated_tags/untranslated_tag_store.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:share_plus/share_plus.dart';
@@ -246,22 +247,15 @@ class _UntranslatedTagsPageState extends State<UntranslatedTagsPage> {
   }
 
   Widget _buildFilter() {
-    return SegmentedButton<String>(
+    return AnimatedSegmentedControl<String>(
       segments: const [
-        ButtonSegment(
-            value: 'all',
-            label: Text('全部'),
-            icon: Icon(Icons.list_alt_outlined)),
-        ButtonSegment(
-            value: 'ehentai', label: Text('EH'), icon: Icon(Icons.language)),
-        ButtonSegment(
-            value: 'nhentai',
-            label: Text('NH'),
-            icon: Icon(Icons.language_outlined)),
+        AnimatedSegment(value: 'all', label: '全部'),
+        AnimatedSegment(value: 'ehentai', label: 'EH'),
+        AnimatedSegment(value: 'nhentai', label: 'NH'),
       ],
-      selected: {_sourceFilter},
-      onSelectionChanged: (value) =>
-          setState(() => _sourceFilter = value.first),
+      selected: _sourceFilter,
+      onChanged: (value) => setState(() => _sourceFilter = value),
+      height: 34,
     );
   }
 

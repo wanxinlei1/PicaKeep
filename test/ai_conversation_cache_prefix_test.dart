@@ -2,8 +2,10 @@ import 'dart:io';
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/ai/ai_conversation.dart';
 import 'package:picakeep/foundation/ai/ai_prompt_tags.dart';
+import 'package:picakeep/foundation/ai/ai_settings.dart';
 import 'package:picakeep/foundation/ai/llm_client.dart';
 import 'package:picakeep/foundation/app.dart';
 
@@ -147,5 +149,52 @@ void main() {
 
     final request = ctrl.buildRequestMessagesForTesting();
     expect(request.map((message) => message.content), contains('旧格式用户消息'));
+  });
+
+  // 06 S1：切换「思考使用中文」会重写 system 段。这是**唯一**允许破坏前缀缓存
+  // 的开关路径，且必须只影响 system（历史 user/assistant 段逐字不变），否则
+  // 用户切一次开关就等于把整段历史重新计费。
+  test('toggling Chinese reasoning rewrites only the system segment', () async {
+    final captured = <List<LlmMessage>>[];
+    final ctrl = AiConversationController.restoreForTesting(
+      {
+        'id': 'cache-prefix-chinese-toggle',
+        'title': 'title',
+        'createdAt': '2026-07-10T00:00:00.000Z',
+        'displayMessages': <dynamic>[],
+        'history': <dynamic>[],
+        'version': 2,
+      },
+      chatRequestForTesting: (
+        messages, {
+        tools,
+        conversationHash,
+        turn,
+        round,
+      }) async {
+        captured.add(List<LlmMessage>.of(messages));
+        return const LlmResponse(content: 'ok');
+      },
+    );
+
+    await ctrl.send('first',
+        availablePromptTags: const [], persistSelections: false);
+    appdata.settings[aiChineseReasoningSettingIndex] = '1';
+    addTearDown(() => appdata.settings[aiChineseReasoningSettingIndex] = '0');
+    await ctrl.send('second',
+        availablePromptTags: const [], persistSelections: false);
+
+    expect(captured, hasLength(2));
+    final first = captured[0].map((m) => m.toJson()).toList();
+    final second = captured[1].map((m) => m.toJson()).toList();
+    // system 段不同（追加了中文请求串）。
+    expect(second.first['content'], isNot(first.first['content']));
+    expect(second.first['content'], contains(aiChineseReasoningPromptSuffix));
+    // 其余历史段逐字保持（旧请求仍是新请求的后缀，除 system 外）。
+    expect(second.sublist(1, first.length), first.sublist(1));
+    // 关闭后 system 回到原文，历史仍不受影响。
+    appdata.settings[aiChineseReasoningSettingIndex] = '0';
+    expect(ctrl.buildRequestMessagesForTesting().first.content,
+        first.first['content']);
   });
 }

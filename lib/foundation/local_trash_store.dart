@@ -1,8 +1,11 @@
+import 'dart:convert';
+import 'package:path/path.dart' as p;
 import 'dart:io';
 
 import 'package:sqlite3/sqlite3.dart';
 
 import 'app.dart';
+import 'cover_local_owners.dart';
 
 const localTrashStateTrashed = 'trash';
 const localTrashStatePending = 'pending';
@@ -183,6 +186,30 @@ class LocalTrashStore {
     return _db!;
   }
 
+  /// Rebase trash locations together with a verified physical folder/root move.
+  void relocatePaths(String from, String to) {
+    relocateLocalCoverIdentities(from, to);
+    if (!File(databasePath).existsSync()) return;
+    dynamic rewrite(dynamic value) {
+      if (value is String && (p.equals(value, from) || p.isWithin(from, value))) {
+        return p.join(to, p.relative(value, from: from));
+      }
+      if (value is List) return value.map(rewrite).toList();
+      if (value is Map) return value.map((k,v) => MapEntry(k,rewrite(v)));
+      return value;
+    }
+    final db = _database;
+    db.execute('BEGIN IMMEDIATE');
+    try {
+      for (final row in db.select('SELECT * FROM local_trash')) {
+        final snapshot = rewrite(jsonDecode(row['snapshot_json'] as String));
+        db.execute('UPDATE local_trash SET original_path=?,trashed_path=?,source_db_path=?,snapshot_json=? WHERE id=?', [
+          rewrite(row['original_path']), rewrite(row['trashed_path']), rewrite(row['source_db_path']), jsonEncode(snapshot), row['id']]);
+      }
+      db.execute('COMMIT');
+    } catch (_) {db.execute('ROLLBACK');rethrow;}
+  }
+
   void dispose() {
     _db?.dispose();
     _db = null;
@@ -253,6 +280,12 @@ class LocalTrashStore {
       [localTrashStateTrashed],
     );
     return rows.map(LocalTrashRecordData.fromRow).toList(growable: false);
+  }
+
+  /// pending 也是尚未完成的本地所有权，不能只恢复回收站可见列表。
+  Future<List<LocalTrashRecordData>> listCoverOwners() async {
+    return _database.select('select * from local_trash where state != ?',
+        [localTrashStatePurged]).map(LocalTrashRecordData.fromRow).toList();
   }
 
   Future<LocalTrashRecordData?> find(String id) async {

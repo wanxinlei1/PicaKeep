@@ -2,8 +2,9 @@ import 'package:flutter/material.dart';
 import 'package:flutter/scheduler.dart';
 import 'package:local_auth/local_auth.dart';
 import 'package:picakeep/foundation/app.dart';
-import 'package:picakeep/pages/main_page.dart';
+import 'package:picakeep/pages/onboarding/onboarding_page.dart';
 import 'package:picakeep/tools/translations.dart';
+import 'package:picakeep/tools/download_notification_routes.dart';
 
 class AuthPage extends StatefulWidget {
   const AuthPage({super.key});
@@ -67,10 +68,17 @@ class _AuthPageState extends State<AuthPage> with WidgetsBindingObserver {
     AuthPage.lock = false;
     if (AuthPage.initial) {
       AuthPage.initial = false;
-      App.offAll(() => const MainPage());
+      // 首次解锁的落点必须与 `main.dart` 的首帧门走**同一道门**：
+      // * 启动时应用锁在前，`home:` 直接给了本页，首启门里「引导未完成」那一支
+      //   还没判过；这里补判，否则开了应用锁的用户解锁后直接进主页、永远看不到
+      //   引导（调研 §4.4-⑤「锁在前」联动坑）；
+      // * `appLockSatisfied: true` 是必须的：`settings[13]` 的语义是「回到前台
+      //   需重新验证」，解锁后它仍是 `'1'`，再按锁判一次会又回到本页（死循环）。
+      App.offAll(() => startupHome(appLockSatisfied: true));
     } else {
       App.globalBack();
     }
+    DownloadNotificationRoutes.instance.tryOpen();
   }
 
   @override

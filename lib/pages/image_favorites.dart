@@ -4,15 +4,17 @@ import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/components/layout.dart';
+import 'package:picakeep/components/library_view_selector.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
 import 'package:picakeep/foundation/image_favorites.dart';
-import 'package:picakeep/foundation/download.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
+import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/remote_library_data_source.dart';
 import 'package:picakeep/foundation/service_data_source.dart';
+import 'package:picakeep/pages/image_favorites_open.dart';
 import 'package:picakeep/pages/reader/comic_reading_page.dart'
-    show ComicReadingPage, LocalReadingData;
+    show ComicReadingPage;
 import 'package:picakeep/tools/translations.dart';
 
 enum _ImageFavoritesView { local, remote }
@@ -23,6 +25,17 @@ String _imageFavoritesViewLabel(_ImageFavoritesView view) {
       return '本地';
     case _ImageFavoritesView.remote:
       return '远程';
+  }
+}
+
+/// 档位图标（36 号）：与图集页 / 已下载页**逐字相同**的视觉语言
+/// （文件夹=本地、云=远程；这两页没有"聚合"档）。
+IconData _imageFavoritesViewIcon(_ImageFavoritesView view) {
+  switch (view) {
+    case _ImageFavoritesView.local:
+      return Icons.folder_outlined;
+    case _ImageFavoritesView.remote:
+      return Icons.cloud_outlined;
   }
 }
 
@@ -89,6 +102,28 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
     } catch (_) {
       return false;
     }
+  }
+
+  /// 126：图片收藏与历史共用 history.db，合并/写屏障期间同步写入会被拒。
+  /// 这里只把拒绝原因给用户看，不绕过屏障、不吞其它异常。
+  void _showImageFavoriteWriteBlocked(BuildContext context, HistoryWriteBlocked e) {
+    showDialog<void>(
+      context: context,
+      builder: (dialogContext) => AlertDialog(
+        key: const ValueKey('image-favorite-history-write-blocked'),
+        title: const Text('暂时不能修改图片收藏'),
+        content: Text(
+          'Pixiv 库合并/历史写屏障进行中，暂时不能修改图片收藏。'
+          '请完成或恢复合并后再试。\n\n${e.message}',
+        ),
+        actions: <Widget>[
+          TextButton(
+            onPressed: () => Navigator.of(dialogContext).pop(),
+            child: const Text('知道了'),
+          ),
+        ],
+      ),
+    );
   }
 
   Future<void> _setView(_ImageFavoritesView nextView) async {
@@ -165,42 +200,49 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
         final useRemote = _view == _ImageFavoritesView.remote;
         final isEmpty = useRemote ? _remoteImages.isEmpty : localImages.isEmpty;
 
+        // 档位项与面板宽度共用同一份列表（宽度按标签实测，见下方 `panelWidth`）。
+        final viewEntries = <LibraryViewSelectorEntry<_ImageFavoritesView>>[
+          for (final view in _ImageFavoritesView.values)
+            LibraryViewSelectorEntry<_ImageFavoritesView>(
+              value: view,
+              label: _imageFavoritesViewLabel(view),
+              icon: _imageFavoritesViewIcon(view),
+            ),
+        ];
+
         return Scaffold(
           appBar: AppBar(
             title: Text('图片收藏'.tl),
             actions: [
+              // 36 号：档位从 AppBar 底部那行 `SegmentedButton` 挪到这里，
+              // 改用与图集页同一套的圆角面板选择器。
+              //
+              // 这两档**不做置灰**：本页原本就是"切过去再报错"的模型
+              // （切到远程时探测可用性，失败显示 `_remoteError`），
+              // 加置灰要新引入一份可用性状态，超出"统一样式"的范围。
+              //
+              // 面板宽度：2026-11-30 用户真机反馈本页默认 280 太宽。本页与本地
+              // 收藏完全同构（只有「本地 / 远程」两字档位），所以复用同一条按
+              // 内容实测的公共算式（短档位版），实测同为 170，不在本页另写算式。
+              LibraryViewSelectorAction<_ImageFavoritesView>(
+                title: '图片收藏 · 档位',
+                entries: viewEntries,
+                selected: _view,
+                onSelected: (view) => unawaited(_setView(view)),
+                panelWidth: libraryViewSelectorCompactPanelWidth(
+                  context: context,
+                  title: '图片收藏 · 档位',
+                  labels: <String>[
+                    for (final entry in viewEntries) entry.label
+                  ],
+                ),
+              ),
               if (useRemote)
                 IconButton(
                   onPressed: _loadRemoteImages,
                   icon: const Icon(Icons.refresh),
                 ),
             ],
-            bottom: PreferredSize(
-              preferredSize: const Size.fromHeight(52),
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 8),
-                child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: SegmentedButton<_ImageFavoritesView>(
-                    showSelectedIcon: false,
-                    segments: [
-                      for (final view in _ImageFavoritesView.values)
-                        ButtonSegment<_ImageFavoritesView>(
-                          value: view,
-                          label: Text(_imageFavoritesViewLabel(view).tl),
-                        ),
-                    ],
-                    selected: {_view},
-                    onSelectionChanged: (selection) {
-                      if (selection.isEmpty) {
-                        return;
-                      }
-                      unawaited(_setView(selection.first));
-                    },
-                  ),
-                ),
-              ),
-            ),
           ),
           body: _loadingRemote && useRemote
               ? const Center(child: CircularProgressIndicator())
@@ -258,9 +300,19 @@ class _ImageFavoritesPageState extends State<ImageFavoritesPage> {
                                 },
                               );
                             }
-                            return _FavoriteImageTile(localImages[index], () {
-                              ImageFavoriteManager.delete(localImages[index]);
-                              controller.update();
+                            return ImageFavoriteTile(localImages[index], () {
+                              try {
+                                ImageFavoriteManager.delete(localImages[index]);
+                                controller.update();
+                              } on HistoryWriteBlocked catch (e) {
+                                // 删除确认框的 onDelete 后面紧接 Navigator.pop；
+                                // 排到下一帧再弹提示，避免新提示被它顺手弹掉。
+                                WidgetsBinding.instance.addPostFrameCallback((_) {
+                                  if (mounted && context.mounted) {
+                                    _showImageFavoriteWriteBlocked(context, e);
+                                  }
+                                });
+                              }
                             });
                           },
                         ),
@@ -508,36 +560,17 @@ class _RemoteFavoriteImageTile extends StatelessWidget {
   }
 }
 
-class _FavoriteImageTile extends StatelessWidget {
-  const _FavoriteImageTile(this.image, this.onDelete);
+/// 图片收藏网格中的单张图（本地档位）。
+///
+/// 打开动作统一交给 [openImageFavorite]；本 Widget 只负责封面/标签/删除入口。
+class ImageFavoriteTile extends StatelessWidget {
+  const ImageFavoriteTile(this.image, this.onDelete, {super.key});
 
   final ImageFavorite image;
   final VoidCallback onDelete;
 
-  Future<void> _onTap(BuildContext context) async {
-    // Use stored info from otherInfo (set by tool_bar.dart when favoriting)
-    final sourceKey = (image.otherInfo['sourceKey'] as String?) ?? '';
-    final epsList = (image.otherInfo['eps'] as List?)?.cast<String>() ?? [];
-    final eps = <String, String>{};
-    for (var i = 0; i < epsList.length; i++) {
-      eps[(i + 1).toString()] = epsList[i];
-    }
-
-    final data = LocalReadingData(
-      title: image.title,
-      id: image.id,
-      downloadId: image.otherInfo['downloadId'] as String? ?? image.id,
-      sourceKey: sourceKey,
-      hasEp: eps.isNotEmpty,
-      comicType: ComicType.other,
-      eps: eps.isNotEmpty ? eps : null,
-    );
-
-    try {
-      await DownloadManager().init();
-    } catch (_) {}
-    App.pushInner(() => ComicReadingPage(data, image.page, image.ep));
-  }
+  Future<void> _onTap(BuildContext context) =>
+      openImageFavorite(context, image);
 
   Widget _buildPlaceholder(BuildContext context) {
     return Stack(

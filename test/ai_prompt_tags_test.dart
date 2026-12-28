@@ -1,31 +1,46 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:picakeep/foundation/ai/ai_prompt_tags.dart';
 
-const aiPromptTemplatesSettingIndex = 132;
-const aiPromptTagsLongTermSettingIndex = 136;
-const aiPromptTemplatesInitializedSettingIndex = 137;
+// 18 计划真映射后的标签族新槽位（生产侧常量见 `ai_prompt_tags.dart` 私有常量）：
+// AI 提示词模板 180、长期开关 181、一次性初始化 182、默认项补装版本 183。
+const aiPromptTemplatesSettingIndex = 180;
+const aiPromptTagsLongTermSettingIndex = 181;
+const aiPromptTemplatesInitializedSettingIndex = 182;
+const aiPromptTagDefaultsMigrationSettingIndex = 183;
 
+/// 06 S1：settings 至少含 183 迁移标记槽，与生产默认数组形状一致。
+///
+/// 默认 `migration: '1'`（模拟「本机已完成默认项补装」的老安装），这样既有
+/// 用例仍只观察它们各自关心的写入次数；需要验证补装本身的用例显式传 `'0'`。
 List<String> makeSettings({
   String templates = '[]',
   String initialized = '0',
   String longTerm = '0',
+  String migration = '1',
 }) {
   final settings = List<String>.filled(
-    aiPromptTemplatesInitializedSettingIndex + 1,
+    aiPromptTagDefaultsMigrationSettingIndex + 1,
     '0',
   );
   settings[aiPromptTemplatesSettingIndex] = templates;
   settings[aiPromptTagsLongTermSettingIndex] = longTerm;
   settings[aiPromptTemplatesInitializedSettingIndex] = initialized;
+  settings[aiPromptTagDefaultsMigrationSettingIndex] = migration;
   return settings;
 }
 
 void main() {
   group('默认标签与一次性初始化', () {
-    test('包含计划规定的五个默认普通标签', () {
+    // 06 S1：默认集合从 5 项变为 6 项（末项是普通标签 `解id`）。这里按集合
+    // 逐项断言名称与顺序，不再用「五个」这种会随集合演进失效的措辞。
+    test('默认普通标签集合含精确的解id 且顺序固定', () {
       expect(
         aiDefaultPromptTags.map((tag) => tag.name),
-        <String>['搜角色', '搜题材', '搜标签', '不限来源', '结果不足重试'],
+        <String>['搜角色', '搜题材', '搜标签', '不限来源', '结果不足重试', '解id'],
+      );
+      expect(
+        aiDefaultPromptTags.singleWhere((tag) => tag.name == '解id').prompt,
+        '提取数字，可能会是jm/pixiv/nh的id',
       );
       expect(aiDefaultPromptTags.every((tag) => tag.prompt.isNotEmpty), isTrue);
     });

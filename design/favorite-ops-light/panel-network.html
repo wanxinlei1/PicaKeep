@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏面板 · 网络页签 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* ==========================================================================
+     本屏是「网络」页签 —— **单源形态**：收藏面板是从某一个源的漫画详情页打开的
+     （这里是 Picacg），网络收藏只服务当前这一个平台，不存在「跨平台切换」，
+     所以这一页没有分组栏 / 平台栏，只有该源的平台收藏夹 radio 列表。
+
+     交互（纯 CSS，无 JS）：每行一个隐藏 radio + 紧邻的 label，
+     选中态由基座 `.ctrl:checked + .folder-row` 画出来；键盘 Tab 可聚焦、
+     焦点环画在可见 label 上。
+
+     高度预算（390×844，52% = 439）：把手 20 + 页签 56 + 说明行 28 +
+     列表区 254 + 底栏 81 ≈ 439；3 行两行式收藏夹（238）刚好放下。
+     ========================================================================== */
+
+  .sheet {
+    height: 52%;
+  }
+
+  /* 平台收藏夹是两行式行（名称 + 同步状态），行高按 M3 两行列表的 72 走；
+     没有分组，行与行之间用 8 的留白拉开。 */
+  .network-list {
+    padding-top: var(--space-1);
+  }
+
+  .network-list .folder-row {
+    margin-top: var(--space-2);
+    padding: var(--space-4) var(--space-3);
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：Picacg 源的在线漫画详情页（被遮罩压暗，只作场景说明）
+       面板正是从这个单源详情页打开的，所以网络页签只服务 Picacg 一个平台。 -->
+  <div class="backdrop backdrop--detail">
+    <header class="topbar">
+      <span class="topbar__back" aria-hidden="true">
+        <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+      </span>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-more-v"></use></svg>
+      </span>
+    </header>
+
+    <div class="detail">
+      <div class="detail__top">
+        <div class="detail__cover cover cover--a">
+          <span class="cover__title">葬送の<br>フリーレン</span>
+        </div>
+        <div class="detail__body">
+          <h1 class="detail__title">葬送のフリーレン</h1>
+          <p class="detail__meta">山田鐘人 / アベツカサ</p>
+          <p class="detail__meta">全 138 话 · 评分 4.8</p>
+          <div class="detail__tags">
+            <span class="badge">奇幻</span>
+            <span class="badge">冒险</span>
+            <span class="badge">连载中</span>
+          </div>
+        </div>
+      </div>
+      <div class="detail__cta">开始阅读</div>
+    </div>
+
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：收藏面板，停在「网络」页签（单源 · Picacg 的平台收藏夹） -->
+  <section class="sheet" role="dialog" aria-modal="false" aria-label="收藏">
+    <div class="sheet__handle"></div>
+
+    <div class="tabs" role="tablist" aria-label="收藏类型">
+      <span class="tab is-active" role="tab" aria-selected="true">
+        网络
+        <span class="tab__indicator"></span>
+      </span>
+      <a class="tab" href="panel-local.html" role="tab" aria-selected="false">本地</a>
+    </div>
+
+    <!-- 说明行：这批收藏夹来自当前源（Picacg）的账号，不是本地库 -->
+    <p class="notice">
+      <svg width="16" height="16"><use href="icons.svg#i-cloud"></use></svg>
+      Picacg 的平台收藏夹
+    </p>
+
+    <div class="sheet__scroll">
+      <div class="list network-list" role="radiogroup" aria-label="Picacg 的平台收藏夹">
+        <input class="ctrl" type="radio" name="platform-folder" id="platform-folder-fav" checked>
+        <label class="folder-row" for="platform-folder-fav">
+          <span class="radio"></span>
+          <span class="folder-row__main">
+            <span class="folder-row__name">我的收藏</span>
+            <span class="folder-row__sub">已同步 · 214 本</span>
+          </span>
+        </label>
+
+        <input class="ctrl" type="radio" name="platform-folder" id="platform-folder-later">
+        <label class="folder-row" for="platform-folder-later">
+          <span class="radio"></span>
+          <span class="folder-row__main">
+            <span class="folder-row__name">稍后再看</span>
+            <span class="folder-row__sub">已同步 · 12 本</span>
+          </span>
+        </label>
+
+        <input class="ctrl" type="radio" name="platform-folder" id="platform-folder-unsorted">
+        <label class="folder-row" for="platform-folder-unsorted">
+          <span class="radio"></span>
+          <span class="folder-row__main">
+            <span class="folder-row__name">未分类</span>
+            <span class="folder-row__sub">已同步 · 36 本</span>
+          </span>
+        </label>
+      </div>
+    </div>
+
+    <div class="sheet__footer">
+      <a class="btn btn--primary btn--block" href="panel-local.html">收藏</a>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

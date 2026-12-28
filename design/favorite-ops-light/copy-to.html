@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>复制到收藏夹 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* ==========================================================================
+     本屏是「复制到收藏夹」的交互版：面板里是探索页同款分组栏（横向文字页签 +
+     下划线），点分组切该组的收藏夹，收藏夹行单选可选。全部纯 CSS 交互，无 JS：
+
+       1) 切分组：4 个隐藏 radio + label + `#copy-group-x:checked ~` 兄弟选择器。
+       2) 选收藏夹：每行一个隐藏 radio + 紧邻 label，
+          `.ctrl:checked + .folder-row`（基座规则）画浅主色底 / 实心 radio。
+       3) 来源收藏夹（默认组的「单行本」）：disabled 的 radio + `.folder-row--current`
+          的可读禁用态，右侧标「来源」。
+
+     高度预算（390×844，52% = 439）：把手 20 + 标题区 60 + 分组栏 45 + 提示行 32 +
+     滚动区 201 + 底栏 81 ≈ 439。当前组最多 3 行（E-Hentai，180）放得进滚动区。
+     ========================================================================== */
+
+  .sheet {
+    height: 52%;
+  }
+
+  /* 分组切换区：fieldset 自带「一组单选 + 组名」语义，只清掉默认外观 */
+  .group-switch {
+    flex: 1 1 auto;
+    min-height: 0;
+    min-width: 0;
+    display: flex;
+    flex-direction: column;
+    margin: 0;
+    padding: 0;
+    border: 0;
+  }
+
+  /* 选中的分组：文字换主色 + 600，下划线浮出（其余外观在基座 .tabbar__tab 里） */
+  #copy-group-default:checked ~ .tabbar .tabbar__tab[for="copy-group-default"],
+  #copy-group-jinman:checked ~ .tabbar .tabbar__tab[for="copy-group-jinman"],
+  #copy-group-zijian:checked ~ .tabbar .tabbar__tab[for="copy-group-zijian"],
+  #copy-group-ehentai:checked ~ .tabbar .tabbar__tab[for="copy-group-ehentai"] {
+    color: var(--color-primary);
+    font-weight: 600;
+    --tab-ind: 1;
+  }
+
+  #copy-group-default:focus-visible ~ .tabbar .tabbar__tab[for="copy-group-default"],
+  #copy-group-jinman:focus-visible ~ .tabbar .tabbar__tab[for="copy-group-jinman"],
+  #copy-group-zijian:focus-visible ~ .tabbar .tabbar__tab[for="copy-group-zijian"],
+  #copy-group-ehentai:focus-visible ~ .tabbar .tabbar__tab[for="copy-group-ehentai"] {
+    outline: 2px solid var(--color-primary);
+    outline-offset: -2px;
+  }
+
+  /* 提示行：分组栏和下划线下面留 4 的呼吸（基座 .notice 只有下内边距） */
+  .notice {
+    padding-top: var(--space-1);
+  }
+
+  /* 列表显隐：默认全关，哪个分组被选中就开哪个 */
+  .tabpanel {
+    display: none;
+  }
+
+  #copy-group-default:checked ~ .sheet__scroll .tabpanel--default,
+  #copy-group-jinman:checked ~ .sheet__scroll .tabpanel--jinman,
+  #copy-group-zijian:checked ~ .sheet__scroll .tabpanel--zijian,
+  #copy-group-ehentai:checked ~ .sheet__scroll .tabpanel--ehentai {
+    display: block;
+  }
+
+  /* 收藏夹列表：当前组 2–3 行，行高 52、行间 8 */
+  .copy-list .folder-row {
+    min-height: 52px;
+    margin-top: var(--space-2);
+  }
+
+  /* 背景页的封面文字贴封面顶部（封面下缘被面板盖住，标题留在可视的封面上半段） */
+  .backdrop--folder .cover {
+    align-items: flex-start;
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：夹内容页「单行本」（被遮罩压暗，只作场景说明；里面只用 span，不造假链接） -->
+  <div class="backdrop backdrop--folder">
+    <header class="topbar">
+      <span class="topbar__back" aria-hidden="true">
+        <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+      </span>
+      <div class="topbar__heading">
+        <h1 class="topbar__title">单行本</h1>
+        <p class="topbar__sub">18 本 · 默认分组</p>
+      </div>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-more-v"></use></svg>
+      </span>
+    </header>
+
+    <!-- 夹内容页的双列封面网格：只画首行的两本（封面下缘被面板盖住） -->
+    <ul class="comic-grid">
+      <li><span class="comic"><span class="cover cover--a"><span class="cover__title">葬送のフリーレン 1</span></span></span></li>
+      <li><span class="comic"><span class="cover cover--b"><span class="cover__title">葬送のフリーレン 2</span></span></span></li>
+    </ul>
+
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：复制到收藏夹（夹内容页 → 选一个目标收藏夹） -->
+  <section class="sheet" role="dialog" aria-modal="false" aria-label="复制到收藏夹">
+    <div class="sheet__handle"></div>
+
+    <div class="sheet__head">
+      <h2 class="sheet__title">复制到收藏夹</h2>
+      <p class="sheet__sub">把「<strong>单行本</strong>」的 18 本复制到另一个收藏夹</p>
+    </div>
+
+    <fieldset class="group-switch" aria-label="目标分组">
+
+      <!-- 分组切换的 4 个隐藏 radio：必须排在 .tabbar / .sheet__scroll 前面 -->
+      <input class="ctrl" type="radio" name="copy-group" id="copy-group-default">
+      <input class="ctrl" type="radio" name="copy-group" id="copy-group-jinman" checked>
+      <input class="ctrl" type="radio" name="copy-group" id="copy-group-zijian">
+      <input class="ctrl" type="radio" name="copy-group" id="copy-group-ehentai">
+
+      <!-- 分组栏（基座 .tabbar 公共组件） -->
+      <div class="tabbar">
+        <div class="tabbar__scroll">
+          <label class="tabbar__tab" for="copy-group-default">默认<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="copy-group-jinman">禁漫<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="copy-group-zijian">自建<span class="tabbar__indicator"></span></label>
+          <label class="tabbar__tab" for="copy-group-ehentai">E-Hentai<span class="tabbar__indicator"></span></label>
+        </div>
+      </div>
+
+      <p class="notice">
+        <svg width="16" height="16"><use href="icons.svg#i-info"></use></svg>
+        选择目标收藏夹后点「复制」生效
+      </p>
+
+      <!-- 当前分组的收藏夹（radio 单选；当前选中「禁漫 / 同人志」） -->
+      <div class="sheet__scroll">
+
+        <!-- 默认：单行本是来源，禁用并标「来源」 -->
+        <div class="tabpanel tabpanel--default">
+          <div class="list copy-list" role="radiogroup" aria-label="默认分组的收藏夹">
+            <input class="ctrl" type="radio" name="copy-target-default" id="copy-target-default-all">
+            <label class="folder-row" for="copy-target-default-all">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">全部收藏</span>
+              <span class="folder-row__count">42</span>
+            </label>
+
+            <input class="ctrl" type="radio" name="copy-target-default" id="copy-target-default-tankou" disabled>
+            <label class="folder-row folder-row--current" for="copy-target-default-tankou" aria-disabled="true">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">单行本</span>
+              <span class="badge is-soft">来源</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 禁漫（默认选中同人志） -->
+        <div class="tabpanel tabpanel--jinman">
+          <div class="list copy-list" role="radiogroup" aria-label="禁漫分组的收藏夹">
+            <input class="ctrl" type="radio" name="copy-target-jinman" id="copy-target-jinman-doujin" checked>
+            <label class="folder-row" for="copy-target-jinman-doujin">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">同人志</span>
+              <span class="folder-row__count">7</span>
+            </label>
+
+            <input class="ctrl" type="radio" name="copy-target-jinman" id="copy-target-jinman-cosplay">
+            <label class="folder-row" for="copy-target-jinman-cosplay">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">Cosplay</span>
+              <span class="folder-row__count">3</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- 自建 -->
+        <div class="tabpanel tabpanel--zijian">
+          <div class="list copy-list" role="radiogroup" aria-label="自建分组的收藏夹">
+            <input class="ctrl" type="radio" name="copy-target-zijian" id="copy-target-zijian-pixiv">
+            <label class="folder-row" for="copy-target-zijian-pixiv">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">Pixiv 插画</span>
+              <span class="folder-row__count">126</span>
+            </label>
+
+            <input class="ctrl" type="radio" name="copy-target-zijian" id="copy-target-zijian-downloaded">
+            <label class="folder-row" for="copy-target-zijian-downloaded">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">已下载</span>
+              <span class="folder-row__count">9</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- E-Hentai -->
+        <div class="tabpanel tabpanel--ehentai">
+          <div class="list copy-list" role="radiogroup" aria-label="E-Hentai 分组的收藏夹">
+            <input class="ctrl" type="radio" name="copy-target-ehentai" id="copy-target-ehentai-cg">
+            <label class="folder-row" for="copy-target-ehentai-cg">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">同人 CG</span>
+              <span class="folder-row__count">12</span>
+            </label>
+
+            <input class="ctrl" type="radio" name="copy-target-ehentai" id="copy-target-ehentai-artbook">
+            <label class="folder-row" for="copy-target-ehentai-artbook">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">画集</span>
+              <span class="folder-row__count">8</span>
+            </label>
+
+            <input class="ctrl" type="radio" name="copy-target-ehentai" id="copy-target-ehentai-photobook">
+            <label class="folder-row" for="copy-target-ehentai-photobook">
+              <span class="radio"></span>
+              <svg class="folder-row__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+              <span class="folder-row__name">写真集</span>
+              <span class="folder-row__count">5</span>
+            </label>
+          </div>
+        </div>
+
+      </div>
+    </fieldset>
+
+    <div class="sheet__footer">
+      <div class="sheet__actions">
+        <a class="btn btn--text" href="panel-local.html">取消</a>
+        <a class="btn btn--primary" href="panel-local.html">复制</a>
+      </div>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

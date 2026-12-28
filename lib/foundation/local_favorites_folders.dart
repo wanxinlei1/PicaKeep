@@ -1,5 +1,9 @@
 part of 'local_favorites.dart';
 
+/// 收藏夹结构操作（新建 / 重命名 / 删除 / 排序）。
+///
+/// **全部返回持久完成 Future**：结构落盘、统一 emit、封面属主同步完成之后才
+/// complete（06 §5.3.5）；不存在同步写旁路。旧调用方直接把返回值加 `await` 即可。
 extension LocalFavoritesManagerFolders on LocalFavoritesManager {
   List<_FolderRecord> _getFolderRecords(Database db) {
     return [
@@ -119,7 +123,7 @@ extension LocalFavoritesManagerFolders on LocalFavoritesManager {
   }
 
   List<String> _getTablesWithDB([Database? db]) {
-    final target = db ?? _db;
+    final target = db ?? _activeDb;
     return target
         .select("SELECT name FROM sqlite_master WHERE type='table';")
         .map((element) => element["name"] as String)
@@ -144,24 +148,19 @@ extension LocalFavoritesManagerFolders on LocalFavoritesManager {
 
   bool get canCreateInOriginalDatabase => _secondaryDb != null;
 
-  Database _dbForFolderCreation(FavoriteFolderCreateTarget target) {
-    if (target == FavoriteFolderCreateTarget.original && _secondaryDb != null) {
-      return _secondaryDb!;
-    }
-    return _db;
-  }
-
   Database _dbForFolderWrite(String folder) {
-    if (_folderExistsInDb(folder, _db)) {
-      return _db;
+    final primary = _activeDb;
+    if (_folderExistsInDb(folder, primary)) {
+      return primary;
     }
     if (_secondaryDb != null && _folderExistsInDb(folder, _secondaryDb!)) {
       return _secondaryDb!;
     }
-    return _db;
+    return primary;
   }
 
   void _createFolderTable(Database db, String name) {
+    _favoritedTargetsDirty = true;
     db.execute("""
         create table "$name"(
           target text,
@@ -177,15 +176,26 @@ extension LocalFavoritesManagerFolders on LocalFavoritesManager {
       """);
   }
 
+  /// 物理 drop 一张夹表。
+  ///
+  /// **不要**在这里挂“清组归属”钩子：漫画 reorder 也走 `_dropFolder` 重建物理表，
+  /// 那不是语义删除（06 §5.3.8）。语义删除由组服务显式调用。
   void _dropFolder(Database db, String folderName) {
+    _favoritedTargetsDirty = true;
     final tableName = _folderTableNameInDb(folderName, db) ?? folderName;
     db.execute('drop table if exists "$tableName";');
+    _coverOwnersDirty = true;
     db.execute("""
         delete from folder_order
         where folder_name == ?;
       """, [folderName]);
   }
 
+  /// 主库优先的可见夹名（已按 `folder_order` 排序）。
+  ///
+  /// 此处只负责夹名枚举与经夹名枚举实现的列表/搜索过滤。按夹名直接调用的公开
+  /// 查询（条目、计数、存在性、顺序）及收藏徽标缓存各自检查 pending，不能依赖
+  /// 调用方先从此列表取得夹名。
   List<String> _getFolderNameStrings() {
     final folders = <String>{};
     final folderToOrder = <String, int>{};
@@ -204,7 +214,8 @@ extension LocalFavoritesManagerFolders on LocalFavoritesManager {
         }
       }
     }
-    final result = folders.toList();
+    final pending = LocalFavoriteGroupService.instance.pendingFolderNames;
+    final result = folders.where((name) => !pending.contains(name)).toList();
     result.sort((a, b) {
       final diff = (folderToOrder[a] ?? 0).compareTo(folderToOrder[b] ?? 0);
       if (diff != 0) {
@@ -217,77 +228,24 @@ extension LocalFavoritesManagerFolders on LocalFavoritesManager {
 
   List<String> get folderNames => _getFolderNameStrings();
 
-  String createFolder(
+  /// 新建收藏夹；[groupId] 只决定**新夹**的归属，已有夹的归属不受影响。
+  ///
+  /// 不传 `groupId`（旧 flat 调用）时新夹进入默认组。
+  Future<String> createFolder(
     String name, [
     FavoriteFolderCreateTarget target = FavoriteFolderCreateTarget.current,
+    String? groupId,
   ]) {
-    if (name.isEmpty) {
-      throw "name is empty!";
-    }
-    if (name.contains('"')) {
-      throw "Invalid name";
-    }
-    if (_getFolderNameStrings().contains(name)) {
-      throw Exception("Folder is existing");
-    }
-    _createFolderTable(_dbForFolderCreation(target), name);
-    _emitFolders();
-    return name;
+    return LocalFavoriteGroupService.instance.createFolder(
+      name,
+      target: target,
+      groupId: groupId,
+    );
   }
 
-  void deleteFolder(String name) {
-    for (final db in _dbsForFolder(name)) {
-      _dropFolder(db, name);
-    }
-    _emitFolders();
-  }
+  Future<void> deleteFolder(String name) =>
+      LocalFavoriteGroupService.instance.deleteFolder(name);
 
-  void rename(String oldName, String newName) {
-    if (_getFolderNameStrings().contains(newName)) {
-      throw "Name already exists!";
-    }
-    if (newName.contains('"')) {
-      throw "Invalid name";
-    }
-    final dbs = _dbsForFolder(oldName);
-    if (dbs.isEmpty) {
-      throw Exception("Folder does not exist");
-    }
-    for (final db in dbs) {
-      final tableName = _folderTableNameInDb(oldName, db);
-      if (tableName == null) {
-        continue;
-      }
-      db.execute("""
-          ALTER TABLE "$tableName"
-          RENAME TO "$newName";
-        """);
-      final syncRows = db.select("""
-          select 1 from folder_sync
-          where folder_name == ?
-          limit 1;
-        """, [oldName]);
-      if (syncRows.isNotEmpty) {
-        db.execute("""
-            UPDATE folder_sync
-            set folder_name = ?
-            where folder_name == ?
-          """, [newName, oldName]);
-      }
-      final orderRows = db.select("""
-          select * from folder_order
-          where folder_name == ?;
-        """, [oldName]);
-      if (orderRows.isNotEmpty) {
-        final order = orderRows.first["order_value"];
-        db.execute(
-            "delete from folder_order where folder_name == ?;", [oldName]);
-        db.execute("""
-            insert or replace into folder_order (folder_name, order_value)
-            values (?, ?);
-          """, [newName, order]);
-      }
-    }
-    _emitFolders();
-  }
+  Future<void> rename(String oldName, String newName) =>
+      LocalFavoriteGroupService.instance.renameFolder(oldName, newName);
 }

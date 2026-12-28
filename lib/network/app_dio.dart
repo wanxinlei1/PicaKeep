@@ -7,6 +7,7 @@ import 'package:dio/io.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/foundation/log_file_service.dart';
+import 'package:picakeep/network/managed_image_retry.dart';
 
 const Duration networkConnectTimeout = Duration(seconds: 20);
 const Duration networkReceiveTimeout = Duration(seconds: 30);
@@ -153,10 +154,18 @@ class RetryHttpClientAdapter extends IOHttpClientAdapter {
       _proxyFingerprint != null &&
       _proxyFingerprint != appdata.settings[8].trim();
 
+  /// 单 host 并发连接的**安全阀**，不是并发上限。
+  ///
+  /// 真实图片并发由 `ReaderImageRequestGate`（`online_image_manager.dart`）
+  /// 控制，这里与门的默认并发**保持一致**（16）：本 adapter 服务于共用的
+  /// `logDio`，同时承载封面/列表/搜索等 HTTP，设得更高只会把无关流量的
+  /// 连接数也一起放大，而并不会让图片更快。
+  static const int _maxConnectionsPerHost = 16;
+
   HttpClient _buildHttpClient() {
     final client = HttpClient();
     // 连接池：允许同 host 多条并发 keep-alive 连接，避免每次请求都重新握手。
-    client.maxConnectionsPerHost = 8;
+    client.maxConnectionsPerHost = _maxConnectionsPerHost;
     client.idleTimeout = const Duration(seconds: 100);
     final manualProxy = appdata.settings[8].trim();
     _proxyFingerprint = manualProxy;
@@ -178,18 +187,27 @@ class RetryHttpClientAdapter extends IOHttpClientAdapter {
       try {
         return await super.fetch(options, requestStream, cancelFuture);
       } catch (error) {
+        if (isManagedImageRetry || options.extra['noRetry'] == true) rethrow;
         if (error is DioException) {
-          final noRetry = options.extra['noRetry'] == true;
-          if (noRetry) {
-            rethrow;
-          }
           final code = error.response?.statusCode;
-          if (code != null && code >= 400 && code < 500) {
+          // 4xx 一律不重试 —— **但 429 必须排除在外**（43 号）。
+          //
+          // 404 / 403 这类"重试一百次也还是这个结果"，不重试是对的；
+          // 而 **429（Too Many Requests）恰恰是唯一"等一等就能好"的 4xx**：
+          // 站点在明说"你太快了"，正确反应是退避后重试，而不是当场失败。
+          //
+          // 旧写法的后果：被限流时用户看到"网络请求失败"，而且**重试按钮点了
+          // 也没用**（永远走这条 rethrow）。对比同类油猴脚本的做法 ——
+          // 它们在 429 时自动暂停 30 秒再继续。
+          final isTooManyRequests = code == 429;
+          if (code != null && code >= 400 && code < 500 && !isTooManyRequests) {
             rethrow;
           }
         }
         retry++;
-        if (retry >= 2) {
+        // 429 给更多机会：它是站点主动限流，退避久一点比立刻放弃合理。
+        final maxRetry = _isTooManyRequestsError(error) ? 3 : 2;
+        if (retry >= maxRetry) {
           rethrow;
         }
         LogManager.addLog(
@@ -200,9 +218,21 @@ class RetryHttpClientAdapter extends IOHttpClientAdapter {
             '${NetworkLogRedactor.redactText(error.toString())}\nRetrying...',
           ),
         );
-        await Future<void>.delayed(const Duration(seconds: 1));
+        // 429 用更长的退避（2s → 4s），其余错误保持原有的固定 1s。
+        final delay = _isTooManyRequestsError(error)
+            ? Duration(seconds: 2 * retry)
+            : const Duration(seconds: 1);
+        await Future<void>.delayed(delay);
       }
     }
+  }
+
+  /// 这个错误是不是"被限流"（HTTP 429）。
+  ///
+  /// 抽成小函数是为了让上面那段重试逻辑读起来能一眼看出
+  /// "429 走的是例外分支"。
+  static bool _isTooManyRequestsError(Object error) {
+    return error is DioException && error.response?.statusCode == 429;
   }
 }
 

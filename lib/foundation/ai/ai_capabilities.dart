@@ -10,6 +10,7 @@ import 'tools/search_online_tool.dart';
 import 'tools/display_result_list_tool.dart';
 import 'tools/manage_favorites_tool.dart';
 import 'tools/search_by_image_tool.dart';
+import 'tools/read_app_logs_tool.dart';
 
 class AiCapabilities {
   AiCapabilities._();
@@ -35,6 +36,7 @@ class AiCapabilities {
       ManageFavoritesTool(),
       GetComicDetailTool(),
       SearchByImageTool(),
+      ReadAppLogsTool(),
     ]);
     _registered = true;
   }

@@ -1,12 +1,27 @@
 import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/download_author_resolver.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/foundation/local_library.dart';
 import 'package:picakeep/foundation/local_search_core.dart';
 
 class AiLocalLibraryQueryCore {
   const AiLocalLibraryQueryCore();
+
+  /// 收藏侧就绪：**只读**查询不能靠"每次 query 都 init 一遍"来保证。
+  ///
+  /// `LocalFavoritesManager.init()` 会重开两库、重跑 schema 修补/旧 JSON 迁移/
+  /// 默认归属收敛，并让 `storageGeneration` 自增。AI 一轮会话里 query/resolve 会
+  /// 被反复调用（同一轮也可能多次），无条件 init 会把用户正在进行的收藏写操作
+  /// 反复挡在队列后面，还会让封面属主重扫。
+  ///
+  /// `ensureReady()` 已 ready 时只等一次上下文租约（不重开句柄），未 ready 时才
+  /// 初始化，并发调用共享同一个 in-flight Future；切根冻结期间会等租约结束后二次
+  /// 检查，因此不会读到"半切换"的根。
+  Future<void> _ensureFavoritesReadyForRead() {
+    return LocalFavoritesManager().ensureReady();
+  }
 
   Future<AiLocalQueryResult> query({
     required String query,
@@ -38,8 +53,8 @@ class AiLocalLibraryQueryCore {
     }
 
     if (scope.includesFavorites) {
+      await _ensureFavoritesReadyForRead();
       final favManager = LocalFavoritesManager();
-      await favManager.init();
       for (final fav in favManager.search(normalizedQuery)) {
         final localItem = localManager
             .findCachedByCandidates(fav.comic.candidateDownloadIds());
@@ -454,17 +469,46 @@ Map<String, Object?> _localJson(
   };
 }
 
-Map<String, Object?> _favoriteJson(FavoriteItemWithFolderInfo fav) => {
-      'target': fav.comic.target,
-      'typeKey': fav.comic.type.key,
-      'typeName': fav.comic.type.name,
-      'folder': fav.folder,
-      'coverPath': fav.comic.coverPath,
-      'author': fav.comic.author,
-      'tags': fav.comic.tags,
-      'time': fav.comic.time,
-      'candidateDownloadIds': fav.comic.candidateDownloadIds(),
-    };
+/// 收藏夹所属分组：`groupId` 必为真实值，`groupName` 可能缺。
+///
+/// **不编造**是硬约束：分组服务未就绪、或该夹还没出现在已提交快照里（例如
+/// 刚落盘的 pending 新夹），都返回 null，让调用方**省略**字段。绝不把"查不到"
+/// 写成默认分组 —— 模型读到假分组会当成事实讲给用户，比读不到更糟。
+///
+/// 只读 [LocalFavoriteGroupService] 的已提交快照，不触发任何 IO 或 init。
+/// `search_local` 的人读摘要也走这里，避免两处各判一遍而慢慢漂移。
+({String? groupId, String? groupName}) aiFavoriteGroupOf(String folderName) {
+  final service = LocalFavoriteGroupService.instance;
+  if (!service.isReady) return (groupId: null, groupName: null);
+  // 用服务层版本（查不到返回 null）。快照版本查不到会回落成默认组，不能用于
+  // "不知道就省略"的语义。
+  final groupId = service.groupIdOfFolder(folderName);
+  if (groupId == null || groupId.isEmpty) {
+    return (groupId: null, groupName: null);
+  }
+  final displayName = service.snapshot.groupById(groupId)?.displayName;
+  final hasName = displayName != null && displayName.isNotEmpty;
+  return (groupId: groupId, groupName: hasName ? displayName : null);
+}
+
+Map<String, Object?> _favoriteJson(FavoriteItemWithFolderInfo fav) {
+  final group = aiFavoriteGroupOf(fav.folder);
+  return {
+    'target': fav.comic.target,
+    'typeKey': fav.comic.type.key,
+    'typeName': fav.comic.type.name,
+    // 既有字段及其语义保持不变（老对话与工具结果的解析依赖它）。
+    'folder': fav.folder,
+    // 分组信息是**新增**字段，取不到就不出现（见 [aiFavoriteGroupOf]）。
+    if (group.groupId != null) 'groupId': group.groupId,
+    if (group.groupName != null) 'groupName': group.groupName,
+    'coverPath': fav.comic.coverPath,
+    'author': fav.comic.author,
+    'tags': fav.comic.tags,
+    'time': fav.comic.time,
+    'candidateDownloadIds': fav.comic.candidateDownloadIds(),
+  };
+}
 
 Map<String, Object?> _historyJson(History h) => {
       'target': h.target,

@@ -3,21 +3,33 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
+import 'package:path/path.dart' as p;
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/app_runtime_mode.dart';
 import 'package:picakeep/foundation/archive/archive_models.dart';
+import 'package:picakeep/foundation/cover_cache.dart';
+import 'package:picakeep/foundation/cover_identity.dart';
+import 'package:picakeep/foundation/cover_lifecycle_store.dart';
 import 'package:picakeep/foundation/download_model.dart';
+import 'package:picakeep/foundation/cache_file_inventory.dart';
 import 'package:picakeep/foundation/image_favorites.dart';
 import 'package:picakeep/foundation/image_loader/base_image_provider.dart';
 import 'package:picakeep/foundation/image_loader/stream_image_provider.dart';
+import 'package:picakeep/foundation/image_pipeline/derived_image_store.dart';
+import 'package:picakeep/foundation/image_pipeline/image_disk_quota.dart';
+import 'package:picakeep/foundation/image_pipeline/cover_target_provider.dart';
+import 'package:picakeep/foundation/image_pipeline/image_server_protocol.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/foundation/local_library_settings.dart';
+import 'package:picakeep/foundation/local_cover_cache.dart';
 import 'package:picakeep/foundation/log.dart';
 import 'package:picakeep/pages/reader/comic_reading_page.dart';
 import 'package:picakeep/network/remote_service_network_policy.dart';
+import 'package:picakeep/network/http_image_body.dart';
 
 class RemoteLibraryDataSourceException implements Exception {
   const RemoteLibraryDataSourceException(this.message);
@@ -26,6 +38,41 @@ class RemoteLibraryDataSourceException implements Exception {
 
   @override
   String toString() => message;
+}
+
+/// 远程资源库没有复用内置站点 ID。能确认封面路由时以服务地址和规范化
+/// 路由为准（版本参数不参与），这样收藏列表缺少 rootId 也能复用浏览页
+/// 的身份；只有没有路由时才退回目录和作品 ID。
+CoverIdentity? remoteLibraryCoverIdentity(
+  RemoteLibraryClient client, {
+  required String rootId,
+  required String workId,
+  String? canonicalCoverUrl,
+}) {
+  final root = rootId.trim();
+  final work = workId.trim();
+  if (root.isEmpty || work.isEmpty) return null;
+  final installationId = sha256.convert(utf8.encode(client.baseUrl)).toString();
+  final canonical = canonicalCoverUrl == null
+      ? null
+      : _canonicalRemoteCoverLocator(client, canonicalCoverUrl);
+  final scopedWorkId = sha256
+      .convert(utf8.encode(jsonEncode([
+        canonical ?? [root, work],
+      ])))
+      .toString();
+  return CoverIdentity.fromSource(
+    'remote_library',
+    scopedWorkId,
+    installationId: installationId,
+  );
+}
+
+String? _canonicalRemoteCoverLocator(RemoteLibraryClient client, String value) {
+  final uri = client.resolveUri(value);
+  if (uri.path.isEmpty || !uri.hasAuthority) return null;
+  final query = Map<String, String>.from(uri.queryParameters)..remove('v');
+  return uri.replace(queryParameters: query).toString();
 }
 
 class RemoteLibraryRequestException extends RemoteLibraryDataSourceException {
@@ -198,7 +245,7 @@ class RemoteLibraryRootSummary {
     Map<String, dynamic> json,
     RemoteLibraryClient client,
   ) {
-    return RemoteLibraryRootSummary(
+    final summary = RemoteLibraryRootSummary(
       id: _readText(json['id']),
       title: _readText(json['title'], fallback: '远程目录'),
       path: _readText(json['path']),
@@ -212,6 +259,24 @@ class RemoteLibraryRootSummary {
           .where((entry) => entry.isNotEmpty)
           .toList(growable: false),
     );
+    final identity = remoteLibraryCoverIdentity(
+      client,
+      rootId: summary.id,
+      workId: summary.id,
+    );
+    for (final url in summary.previewCoverUrls) {
+      client._rememberCoverIdentity(
+        url,
+        remoteLibraryCoverIdentity(
+              client,
+              rootId: summary.id,
+              workId: summary.id,
+              canonicalCoverUrl: url,
+            ) ??
+            identity,
+      );
+    }
+    return summary;
   }
 }
 
@@ -278,7 +343,15 @@ class RemoteLibraryRootItem extends DownloadedItem {
     if (trimmed.isEmpty) {
       return null;
     }
-    return client.coverImageProviderForUrl(trimmed);
+    return client.coverImageProviderForUrl(
+      trimmed,
+      identity: remoteLibraryCoverIdentity(
+        client,
+        rootId: root.id,
+        workId: root.id,
+        canonicalCoverUrl: trimmed,
+      ),
+    );
   }
 
   @override
@@ -582,7 +655,15 @@ class RemoteLibraryComicItem extends DownloadedItem {
     if (coverUrl.trim().isEmpty) {
       return null;
     }
-    return client.coverImageProviderForUrl(coverUrl.trim());
+    return client.coverImageProviderForUrl(
+      coverUrl.trim(),
+      identity: remoteLibraryCoverIdentity(
+        client,
+        rootId: rootId,
+        workId: remoteId,
+        canonicalCoverUrl: coverUrl,
+      ),
+    );
   }
 
   List<String> get pageUrls => [
@@ -684,7 +765,7 @@ class RemoteLibraryComicItem extends DownloadedItem {
       ),
     );
 
-    return RemoteLibraryComicItem(
+    final item = RemoteLibraryComicItem(
       client: client,
       remoteId: itemId.isEmpty ? title : itemId,
       rootId: _readText(json['rootId']),
@@ -750,6 +831,17 @@ class RemoteLibraryComicItem extends DownloadedItem {
       archivePasswordMatched: json['archivePasswordMatched'] != false,
       archiveFormat: _readArchiveFormat(json['archiveFormat']),
     );
+    final identity = remoteLibraryCoverIdentity(
+      client,
+      rootId: item.rootId,
+      workId: item.remoteId,
+      canonicalCoverUrl: item.coverUrl,
+    );
+    client._rememberCoverIdentity(item.coverUrl, identity);
+    for (final episode in item.episodesData) {
+      client._rememberCoverIdentity(episode.coverUrl, identity);
+    }
+    return item;
   }
 
   @override
@@ -884,6 +976,16 @@ class RemoteLibraryReadingData extends ReadingData {
   final RemoteLibraryComicItem item;
 
   @override
+  Future<StreamImageLoadResult> loadOriginalNetworkWithProgress(
+          int ep, int page, String url,
+          {StreamImageAbortSignal? abortSignal}) =>
+      item.client.loadImageWithProgress(url, abortSignal: abortSignal);
+
+  // Both reader modes consume the same complete page interface as the provider.
+  // Do not negotiate a server tile manifest or wrap the original in an ROI
+  // backend here. Derivative/manifest APIs remain available to non-reader uses.
+
+  @override
   final FavoriteType favoriteType = const FavoriteType(0);
 
   @override
@@ -1006,6 +1108,10 @@ class RemoteCoverUnavailableException implements Exception {
 
 class _RemoteLibraryCoverDiskCache {
   static final Map<String, Future<File>> _pending = <String, Future<File>>{};
+  static final _pendingPublications =
+      <String, Future<CoverExternalPublication?>>{};
+  static int _publicationGeneration = 0;
+  static void invalidatePendingPublications() => _publicationGeneration++;
 
   /// Negative cache: URLs whose download recently failed. Keyed by url, value
   /// is the time the failure expires. While present and unexpired, we skip the
@@ -1024,7 +1130,25 @@ class _RemoteLibraryCoverDiskCache {
   /// burst of full-tree disk scans on the event loop.
   static const Duration _trimMinInterval = Duration(seconds: 30);
   static bool _trimInFlight = false;
+  static Completer<void>? _trimDone;
   static DateTime? _lastTrimAt;
+  static final Map<String, int> _protectedFiles = {};
+
+  static VoidCallback protectFile(String path) {
+    final key = _normalizePath(path);
+    _protectedFiles.update(key, (count) => count + 1, ifAbsent: () => 1);
+    var released = false;
+    return () {
+      if (released) return;
+      released = true;
+      final remaining = (_protectedFiles[key] ?? 1) - 1;
+      if (remaining == 0) {
+        _protectedFiles.remove(key);
+      } else {
+        _protectedFiles[key] = remaining;
+      }
+    };
+  }
 
   static bool _isInFailureWindow(String url) {
     final until = _failureUntil[url];
@@ -1050,10 +1174,10 @@ class _RemoteLibraryCoverDiskCache {
         '${Platform.pathSeparator}remote_library_covers',
       );
 
-  static File cachedFileFor(String url) {
+  static File cachedFileFor(String url, {String variant = 'legacy'}) {
     final uri = Uri.tryParse(url);
     final extension = _normalizedExtension(uri?.path ?? '');
-    final hash = _stableHash(url);
+    final hash = _stableHash('$url|$variant');
     return File(
       '${_cacheDirectory.path}${Platform.pathSeparator}$hash$extension',
     );
@@ -1061,27 +1185,53 @@ class _RemoteLibraryCoverDiskCache {
 
   static Future<File> ensureDownloaded(
     RemoteLibraryClient client,
-    String url,
-  ) async {
-    final target = cachedFileFor(url);
-    if (await _isUsable(target)) {
-      return target;
-    }
-
-    // Recently failed (e.g. server has no image for this favorite): skip the
-    // network so a grid full of missing covers does not flood the server.
-    if (_isInFailureWindow(url)) {
-      throw const RemoteCoverUnavailableException();
-    }
-
+    String url, {
+    CoverIdentity? identity,
+    CoverOwnerKind? requestCategory,
+    int? frameWidth,
+    int? frameHeight,
+    BoxFit fit = BoxFit.contain,
+  }) async {
+    url = client._currentCoverUrl(url);
+    final variant = '$frameWidth:$frameHeight:${fit.name}';
+    final target = cachedFileFor(url, variant: variant);
     final key = target.path;
     final pending = _pending[key];
     if (pending != null) {
-      return pending;
+      final producer = await _pendingPublications[key];
+      final joined = identity == null || producer == null
+          ? null
+          : await producer.join(identity, requestCategory: requestCategory);
+      final file = await pending;
+      if (joined != null) await joined(file.path, () async {});
+      return file;
     }
 
-    final future = _download(client, url, target).whenComplete(() {
+    final publication = identity == null
+        ? Future<CoverExternalPublication?>.value()
+        : _preparePublication(identity, url, variant,
+            requestCategory: requestCategory);
+    _pendingPublications[key] = publication;
+    // 磁盘命中也合并；否则两个分类同时命中时各自 begin 会相互失效。
+    final future = () async {
+      final publish = await publication;
+      if (await _isUsable(target)) {
+        if (publish != null) await publish(target.path, () async {});
+        return target;
+      }
+      if (_isInFailureWindow('$url|$variant')) {
+        throw const RemoteCoverUnavailableException();
+      }
+      return _download(client, url, target,
+          identity: identity,
+          publication: publication,
+          frameWidth: frameWidth,
+          frameHeight: frameHeight,
+          fit: fit);
+    }()
+        .whenComplete(() {
       _pending.remove(key);
+      _pendingPublications.remove(key);
     });
     _pending[key] = future;
     return future;
@@ -1090,13 +1240,26 @@ class _RemoteLibraryCoverDiskCache {
   static Future<File> _download(
     RemoteLibraryClient client,
     String url,
-    File target,
-  ) async {
-    await target.parent.create(recursive: true);
-    final temp = File('${target.path}.part');
+    File target, {
+    CoverIdentity? identity,
+    required Future<CoverExternalPublication?> publication,
+    int? frameWidth,
+    int? frameHeight,
+    BoxFit fit = BoxFit.contain,
+  }) async {
+    File? temp;
+    void Function()? releaseTemp;
+    ImageDiskReservation? disk;
+    StreamImageLoadResult? response;
+    final generation = _publicationGeneration;
+    final dataRoot = App.dataPath, cacheRoot = App.cachePath;
+    final variant = '$frameWidth:$frameHeight:${fit.name}';
     IOSink? sink;
     try {
-      sink = temp.openWrite();
+      // Capture the publication generation before transport, derivative
+      // negotiation and disk writes start. A shared pending download is owned
+      // by this creator; callers joining it do not create another ticket.
+      final publish = await publication;
       // Route cover downloads through the BULK image pool (_httpClient), NOT
       // the control pool. Covers and the JSON control calls (folder list, item
       // list, /status probe) are shown together — a grid loads N cover streams
@@ -1107,33 +1270,126 @@ class _RemoteLibraryCoverDiskCache {
       // are never on screen at the same time as a cover grid, so they do not
       // contend. lightweight=false keeps covers off the control plane;
       // isCover=true makes them draw from the browse concurrency budget.
-      await for (final chunk
-          in client.loadImage(url, lightweight: false, isCover: true)) {
+      final derivative = await client.loadCoverDerivative(url,
+          identity: identity,
+          minimumWidth: frameWidth,
+          minimumHeight: frameHeight,
+          fit: fit);
+      final effectiveUrl = client._currentCoverUrl(url);
+      if (effectiveUrl != url) {
+        target = cachedFileFor(effectiveUrl, variant: variant);
+      }
+      response = derivative == null
+          ? await client.loadImageWithProgress(effectiveUrl, isCover: true)
+          : StreamImageLoadResult(
+              stream: Stream.value(derivative),
+              expectedTotalBytes: derivative.length);
+      final maximum = response.expectedTotalBytes ?? 64 * 1024 * 1024;
+      if (maximum <= 0 || maximum > 512 * 1024 * 1024) {
+        throw StateError('Cover input exceeds staging limit');
+      }
+      disk = await ImageDiskQuota.shared
+          .admitPublication(target.path, maximumBytes: maximum);
+      await target.parent.create(recursive: true);
+      temp =
+          File('${target.path}.${DateTime.now().microsecondsSinceEpoch}.part');
+      releaseTemp = DerivedImageStore.protectTemporaryPath(temp.path);
+      sink = temp.openWrite();
+      var bytes = 0;
+      await for (final chunk in response.stream) {
+        if (generation != _publicationGeneration ||
+            App.dataPath != dataRoot ||
+            App.cachePath != cacheRoot) {
+          throw StateError('Cover publication invalidated');
+        }
+        bytes += chunk.length;
+        if (bytes > maximum) throw StateError('Cover exceeds disk reservation');
         sink.add(chunk);
+        await sink.flush();
       }
       await sink.flush();
       await sink.close();
       sink = null;
-      if (await target.exists()) {
-        await target.delete();
+      if (bytes == 0 ||
+          (response.expectedTotalBytes != null && bytes != maximum)) {
+        throw StateError('Cover response length changed');
       }
-      await temp.rename(target.path);
-      await _trimToLimit(protectedPath: target.path);
-      _failureUntil.remove(url);
+      if (generation != _publicationGeneration ||
+          App.dataPath != dataRoot ||
+          App.cachePath != cacheRoot) {
+        throw StateError('Cover publication invalidated');
+      }
+      Future<void> rename() async {
+        if (await target.exists()) {
+          await target.delete();
+        }
+        await temp!.rename(target.path);
+      }
+
+      if (publish != null) {
+        await publish(target.path, rename);
+      } else {
+        await rename();
+      }
+      final release = protectFile(target.path);
+      try {
+        await disk.commit([target.path]);
+      } catch (_) {
+        release();
+        rethrow;
+      }
+      unawaited(Future<void>(() async {
+        try {
+          await _trimToLimit(protectedPath: target.path);
+        } catch (_) {
+          /* A completed cover is independent of quota maintenance. */
+        } finally {
+          release();
+        }
+      }));
+      _failureUntil.remove('$url|$variant');
       return target;
     } catch (error) {
-      _recordFailure(url, error);
+      await response?.cancel?.call();
+      _recordFailure('$url|$frameWidth:$frameHeight:${fit.name}', error);
       try {
         await sink?.close();
       } catch (_) {}
       try {
-        if (await temp.exists()) {
+        if (temp != null && await temp.exists()) {
           await temp.delete();
         }
       } catch (_) {}
       // Collapse to a quiet, expected failure so the widget errorBuilder can
       // show a placeholder without the console being spammed by 404s.
       throw const RemoteCoverUnavailableException();
+    } finally {
+      releaseTemp?.call();
+      await disk?.abort();
+    }
+  }
+
+  static Future<CoverExternalPublication?> _preparePublication(
+      CoverIdentity identity, String url, String variant,
+      {CoverOwnerKind? requestCategory}) async {
+    try {
+      final key = CoverEntityKey.network(
+        // 远程导数协商可能刷新 v；字节路径仍按完整 URL 区分，账本实体
+        // 以稳定作品路由和尺寸区分，保留开始票据而不在刷新后重获权限。
+        identity.key,
+        variant: 'remote_library:$variant',
+      ).key;
+      return await CoverCache.instance.prepareExternalPublication(
+        identity,
+        entityKey: key,
+        requestCategory: requestCategory,
+      );
+    } catch (error) {
+      // The dedicated remote cache remains usable if the lifecycle database
+      // is temporarily unavailable; the next successful load can register it.
+      LogManager.addLog(LogLevel.warning, 'RemoteLibCover',
+          '远程封面账本发布凭证获取失败：${error.runtimeType}');
+      return null;
     }
   }
 
@@ -1142,14 +1398,18 @@ class _RemoteLibraryCoverDiskCache {
   /// 也没有 protectedPath（非下载场景无正在写入的文件）。
   static Future<void> trimToLimitNow() async {
     if (_trimInFlight) {
+      await _trimDone?.future;
       return;
     }
     _trimInFlight = true;
+    final done = _trimDone = Completer<void>();
     try {
       await _trimToLimitInner(protectedPath: '');
     } finally {
       _lastTrimAt = DateTime.now();
       _trimInFlight = false;
+      _trimDone = null;
+      done.complete();
     }
   }
 
@@ -1164,6 +1424,9 @@ class _RemoteLibraryCoverDiskCache {
     // per interval. Trimming is best-effort eviction, so a slightly stale run is
     // harmless.
     if (_trimInFlight) {
+      // Detached thumbnail maintenance holds leases until the active scan has
+      // actually finished; an early return would release them during deletion.
+      await _trimDone?.future;
       return;
     }
     final lastTrim = _lastTrimAt;
@@ -1172,16 +1435,21 @@ class _RemoteLibraryCoverDiskCache {
       return;
     }
     _trimInFlight = true;
+    final done = _trimDone = Completer<void>();
     try {
       await _trimToLimitInner(protectedPath: protectedPath);
     } finally {
       _lastTrimAt = DateTime.now();
       _trimInFlight = false;
+      _trimDone = null;
+      done.complete();
     }
   }
 
   static Future<void> _trimToLimitInner({required String protectedPath}) async {
     final limitBytes = appdata.appSettings.cacheLimit * 1024 * 1024;
+    final cacheRoot = App.cachePath;
+    final dataRoot = App.dataPath;
     if (limitBytes <= 0) {
       return;
     }
@@ -1189,80 +1457,42 @@ class _RemoteLibraryCoverDiskCache {
     // 而非只远程封面目录——否则占大头的 App.cachePath 图片缓存够不着，
     // 缓存会一直超限不降。全局按修改时间 LRU，从最旧删到刚好低于限制即停，
     // 保留较新的，不清空。protectedPath（正在使用的文件）始终保留。
-    final files = <File>[];
-    var totalBytes = await _directorySize(
-      Directory(App.cachePath),
-      collectFilesUnder: App.cachePath,
-      collectedFiles: files,
-    );
-    totalBytes += await _directorySize(
-      Directory('${App.dataPath}${Platform.pathSeparator}cache'),
-      collectFilesUnder: '${App.dataPath}${Platform.pathSeparator}cache',
-      collectedFiles: files,
-    );
-    if (totalBytes <= limitBytes || files.isEmpty) {
-      return;
-    }
-
+    final inventory = await scanCacheFiles([
+      cacheRoot,
+      '$dataRoot${Platform.pathSeparator}cache',
+      '$dataRoot${Platform.pathSeparator}local_library_cache'
+          '${Platform.pathSeparator}covers',
+    ]);
+    final registeredCovers =
+        await LocalCoverCache.registeredReproduciblePaths();
+    final localCoverRoot = p.join(dataRoot, 'local_library_cache', 'covers');
+    final thumbRoot = p.join(localCoverRoot, 'thumbs');
     final normalizedProtected = _normalizePath(protectedPath);
-    final removableFiles = <({File file, DateTime modified, int size})>[];
-    for (final file in files) {
-      try {
-        if (_normalizePath(file.path) == normalizedProtected) {
-          continue;
+    await trimCacheInventory(
+      inventory,
+      limitBytes: limitBytes,
+      isCurrent: () =>
+          App.dataPath == dataRoot &&
+          App.cachePath == cacheRoot &&
+          appdata.appSettings.cacheLimit * 1024 * 1024 == limitBytes,
+      isProtected: (path) {
+        final key = _normalizePath(path);
+        if (p.isWithin(localCoverRoot, path) &&
+            !p.isWithin(thumbRoot, path) &&
+            !registeredCovers.contains(p.normalize(p.absolute(path)))) {
+          return true;
         }
-        final stat = await file.stat();
-        if (stat.type == FileSystemEntityType.file && stat.size > 0) {
-          removableFiles
-              .add((file: file, modified: stat.modified, size: stat.size));
-        }
-      } catch (_) {}
-    }
-    removableFiles.sort((a, b) => a.modified.compareTo(b.modified));
-    for (final entry in removableFiles) {
-      if (totalBytes <= limitBytes) {
-        break;
-      }
-      try {
-        await entry.file.delete();
-        totalBytes -= entry.size;
-      } catch (_) {}
-    }
-  }
-
-  static Future<int> _directorySize(
-    Directory directory, {
-    String? collectFilesUnder,
-    List<File>? collectedFiles,
-  }) async {
-    if (!await directory.exists()) {
-      return 0;
-    }
-    final normalizedCollectRoot = collectFilesUnder == null
-        ? null
-        : '${_normalizePath(collectFilesUnder)}${Platform.pathSeparator}';
-    var totalBytes = 0;
-    await for (final entity in directory.list(
-      recursive: true,
-      followLinks: false,
-    )) {
-      if (entity is! File) {
-        continue;
-      }
-      try {
-        totalBytes += await entity.length();
-        if (normalizedCollectRoot != null &&
-            '${_normalizePath(entity.parent.path)}${Platform.pathSeparator}'
-                .startsWith(normalizedCollectRoot)) {
-          collectedFiles?.add(entity);
-        }
-      } catch (_) {}
-    }
-    return totalBytes;
+        return key == normalizedProtected ||
+            _protectedFiles.containsKey(key) ||
+            DerivedImageStore.isPathLeased(path);
+      },
+    );
   }
 
   static String _normalizePath(String path) {
-    return path.trim().replaceAll('\\', Platform.pathSeparator);
+    if (path.trim().isEmpty) return '';
+    final normalized = p.normalize(p.absolute(path.trim()));
+    return Platform.isWindows ? normalized.toLowerCase() : normalized;
   }
 
   static Future<bool> _isUsable(File file) async {
@@ -1301,23 +1531,69 @@ class _RemoteLibraryCoverDiskCache {
 }
 
 class _RemoteLibraryCoverImageProvider
-    extends BaseImageProvider<_RemoteLibraryCoverImageProvider> {
-  const _RemoteLibraryCoverImageProvider({
+    extends BaseImageProvider<_RemoteLibraryCoverImageProvider>
+    implements CoverTargetProvider {
+  _RemoteLibraryCoverImageProvider({
     required this.client,
     required this.url,
-  });
+    this.identity,
+    this.requestCategory,
+    this.frameWidth,
+    this.frameHeight,
+    this.fit = BoxFit.contain,
+  }) : _viewRevision = CoverCache.instance.viewRevision;
 
   final RemoteLibraryClient client;
   final String url;
+  final CoverIdentity? identity;
+  final CoverOwnerKind? requestCategory;
+  final int? frameWidth, frameHeight;
+  final BoxFit fit;
+  final int _viewRevision;
+  String? _lastReadPath;
+  int? _lastReadGeneration;
 
   @override
-  String get key => 'remote_cover::$url';
+  Future<bool> recoverDecodeFailure(Object error) async {
+    final work = identity;
+    if (work == null) return false;
+    final key = CoverEntityKey.network(work.key,
+            variant: 'remote_library:$frameWidth:$frameHeight:${fit.name}')
+        .key;
+    final store = await CoverLifecycleStore.forCurrentRoot();
+    final entity = await store.inspectEntity(key);
+    if (entity == null) return false;
+    // 只失效刚由本次 provider 读过的受管文件，保留业务申请；重试次数由
+    // BaseImageProvider 限制。未知旧文件不能借解码失败绕过保护删除。
+    if (_lastReadPath != entity.path ||
+        _lastReadGeneration != entity.generation) {
+      return false;
+    }
+    return CoverCache.instance.invalidateDecodedEntity(entity);
+  }
 
-  // 封面在列表里显示宽度约 150~200px，高 DPI 下放大到 480px 已足够清晰。
-  // 远程封面原图可能数千像素，全尺寸解码是滚动卡顿（UI isolate 解码回调）
-  // 与内存的主因，按此宽度缩放解码。
   @override
-  int? get targetDecodeWidth => 480;
+  ImageProvider<Object> forCoverTarget(
+          {required int frameWidth,
+          required int frameHeight,
+          required BoxFit fit}) =>
+      _RemoteLibraryCoverImageProvider(
+          client: client,
+          url: client._currentCoverUrl(url),
+          identity: identity,
+          requestCategory: requestCategory,
+          frameWidth: frameWidth,
+          frameHeight: frameHeight,
+          fit: fit);
+
+  @override
+  String get key =>
+      'remote_cover::${identity?.key ?? ''}::${requestCategory?.name ?? ''}::$_viewRevision::$url::$frameWidth:$frameHeight:${fit.name}';
+
+  // The card supplies both physical dimensions and its real BoxFit. A second
+  // fixed-width decoder would override that decision and undersample covers.
+  @override
+  int? get targetDecodeWidth => null;
 
   // 远程封面已有磁盘缓存（_RemoteLibraryCoverDiskCache），不需要再把原始
   // 压缩字节缓存进堆——避免滚动时大量封面字节驻留堆触发老年代 GC（实测
@@ -1334,36 +1610,67 @@ class _RemoteLibraryCoverImageProvider
 
   @override
   Future<Uint8List> load(StreamController<ImageChunkEvent> chunkEvents) async {
-    File file = _RemoteLibraryCoverDiskCache.cachedFileFor(url);
-    if (!await _RemoteLibraryCoverDiskCache._isUsable(file)) {
-      file = await _RemoteLibraryCoverDiskCache.ensureDownloaded(client, url);
+    final file = await _RemoteLibraryCoverDiskCache.ensureDownloaded(
+        client, url,
+        identity: identity,
+        requestCategory: requestCategory,
+        frameWidth: frameWidth,
+        frameHeight: frameHeight,
+        fit: fit);
+    final release = _RemoteLibraryCoverDiskCache.protectFile(file.path);
+    try {
+      final work = identity;
+      if (work != null) {
+        final key = CoverEntityKey.network(work.key,
+                variant: 'remote_library:$frameWidth:$frameHeight:${fit.name}')
+            .key;
+        final entity = await (await CoverLifecycleStore.forCurrentRoot())
+            .inspectEntity(key);
+        _lastReadPath = file.path;
+        _lastReadGeneration =
+            entity?.path == file.path ? entity?.generation : null;
+      }
+      final totalBytes = await file.length();
+      final bytesBuilder = BytesBuilder(copy: false);
+      var cumulativeBytesLoaded = 0;
+      await for (final chunk in file.openRead()) {
+        bytesBuilder.add(chunk);
+        cumulativeBytesLoaded += chunk.length;
+        chunkEvents.add(
+          ImageChunkEvent(
+            cumulativeBytesLoaded: cumulativeBytesLoaded,
+            expectedTotalBytes: totalBytes > 0 ? totalBytes : null,
+          ),
+        );
+      }
+      return bytesBuilder.takeBytes();
+    } finally {
+      release();
     }
-
-    final totalBytes = await file.length();
-    final bytesBuilder = BytesBuilder(copy: false);
-    var cumulativeBytesLoaded = 0;
-    await for (final chunk in file.openRead()) {
-      bytesBuilder.add(chunk);
-      cumulativeBytesLoaded += chunk.length;
-      chunkEvents.add(
-        ImageChunkEvent(
-          cumulativeBytesLoaded: cumulativeBytesLoaded,
-          expectedTotalBytes: totalBytes > 0 ? totalBytes : null,
-        ),
-      );
-    }
-    return bytesBuilder.takeBytes();
   }
 }
 
 class RemoteLibraryDataSource {
   const RemoteLibraryDataSource();
+  static void invalidateCachePublications() =>
+      _RemoteLibraryCoverDiskCache.invalidatePendingPublications();
+
+  /// Keeps an in-use cache file out of automatic/manual quota scans until the
+  /// caller releases it. Explicit user cache clearing is intentionally separate.
+  static VoidCallback protectCacheFile(String path) =>
+      _RemoteLibraryCoverDiskCache.protectFile(path);
+  static bool isCacheFileProtected(String path) =>
+      _RemoteLibraryCoverDiskCache._protectedFiles
+          .containsKey(_RemoteLibraryCoverDiskCache._normalizePath(path));
 
   /// 手动按 cacheLimit 清理全部缓存目录（LRU 删最旧的到限制内）。
   /// 供工具页"缓存管理"等非远程浏览场景主动触发——平时 trim 只在远程封面
   /// 下载后跑，不浏览远程时缓存会一直超限不降，这里提供一个独立入口。
-  static Future<void> trimCacheToLimit() {
-    return _RemoteLibraryCoverDiskCache.trimToLimitNow();
+  static Future<void> trimCacheToLimit({String? protectedPath}) {
+    return protectedPath == null
+        ? _RemoteLibraryCoverDiskCache.trimToLimitNow()
+        : _RemoteLibraryCoverDiskCache._trimToLimit(
+            protectedPath: protectedPath);
   }
 
   Future<List<RemoteLibraryComicItem>> fetchItems({
@@ -1511,6 +1818,8 @@ class RemoteLibraryClient {
   }
 
   static final Map<String, RemoteLibraryClient> _instances = {};
+  static final Map<String, Future<void>> _remoteFavoriteScopeTails = {};
+  static final Map<String, int> _remoteFavoriteScopeEpochs = {};
 
   final String baseUrl;
   final Uri baseUri;
@@ -1533,6 +1842,49 @@ class RemoteLibraryClient {
   );
 
   final Map<String, RemoteLibraryComicItem> _detailCache = {};
+  final Map<String, String> _coverVersionAliases = {};
+  String _currentCoverUrl(String url) => _coverVersionAliases[url] ?? url;
+  final Map<String, CoverIdentity> _coverIdentities = {};
+
+  void _rememberCoverIdentity(String url, CoverIdentity? identity) {
+    final normalized = resolveUrlString(url).trim();
+    if (normalized.isEmpty || identity == null) return;
+    _coverIdentities[normalized] = identity;
+    final current = _currentCoverUrl(normalized);
+    if (current != normalized) {
+      _coverIdentities[current] = identity;
+    }
+  }
+
+  CoverIdentity? _coverIdentityForUrl(String url) {
+    final normalized = resolveUrlString(url).trim();
+    if (normalized.isEmpty) return null;
+    final current = _currentCoverUrl(normalized);
+    final known = _coverIdentities[current] ?? _coverIdentities[normalized];
+    if (known != null) return known;
+
+    // A URL obtained from a favorite may arrive before its item detail. The
+    // item route is still a stable service-scoped identity; root is unknown
+    // until a canonical listing/detail payload is observed.
+    final segments = resolveUri(current).pathSegments;
+    if (segments.length == 5 &&
+        segments[0] == 'api' &&
+        segments[1] == 'library' &&
+        segments[2] == 'items' &&
+        segments[4] == 'cover') {
+      final opaqueId = Uri.decodeComponent(segments[3]).trim();
+      if (opaqueId.isNotEmpty) {
+        return remoteLibraryCoverIdentity(
+          this,
+          rootId: '_route',
+          workId: opaqueId,
+          canonicalCoverUrl: current,
+        );
+      }
+    }
+    return null;
+  }
+
   final Map<String, Future<RemoteLibraryComicItem>> _pendingDetailRequests = {};
   Future<_RemoteLibrarySnapshot>? _pendingSnapshotRequest;
   _RemoteLibrarySnapshot? _snapshotCache;
@@ -1540,6 +1892,8 @@ class RemoteLibraryClient {
   int? _lastLocalDataVersion;
   int? _lastServiceConfigVersion;
   int? _lastServiceRuntimeVersion;
+  ImageServerCapabilities? _imageCapabilities;
+  Future<ImageServerCapabilities>? _pendingImageCapabilities;
 
   static void rebuildAllTransports() {
     for (final client in _instances.values) {
@@ -1591,7 +1945,355 @@ class RemoteLibraryClient {
     _snapshotCache = null;
     _pendingSnapshotRequest = null;
     _detailCache.clear();
+    _coverVersionAliases.clear();
+    _coverIdentities.clear();
     _pendingDetailRequests.clear();
+    _imageCapabilities = null;
+    _pendingImageCapabilities = null;
+  }
+
+  Future<ImageServerCapabilities> imageCapabilities() async {
+    final existing = _imageCapabilities;
+    if (existing != null) return existing;
+    final pending = _pendingImageCapabilities;
+    if (pending != null) return pending;
+    final generation = _cacheGeneration;
+    final future = () async {
+      try {
+        final status = await _sendRequest('GET', '/status');
+        final capabilities =
+            ImageServerCapabilities.fromJson(status['imageCapabilities']);
+        if (_cacheGeneration == generation) _imageCapabilities = capabilities;
+        return capabilities;
+      } catch (_) {
+        return const ImageServerCapabilities();
+      }
+    }();
+    _pendingImageCapabilities = future;
+    try {
+      return await future;
+    } finally {
+      if (identical(_pendingImageCapabilities, future)) {
+        _pendingImageCapabilities = null;
+      }
+    }
+  }
+
+  Future<ImagePageManifest?> fetchImageManifest(
+    String pageUrl, {
+    StreamImageAbortSignal? abortSignal,
+  }) async {
+    if (!(await imageCapabilities()).manifests) return null;
+    final uri = resolveUri(pageUrl);
+    final response = await requestImageDerivative(
+        uri.replace(path: '${uri.path}/manifest', query: '').toString(),
+        abortSignal: abortSignal,
+        maximumBodyBytes: 64 * 1024);
+    if (response.statusCode == 404 || response.statusCode == 422) return null;
+    if (response.statusCode != 200) {
+      throw RemoteLibraryRequestException(
+          '远程图片信息请求失败：${response.statusCode}', response.statusCode);
+    }
+    return ImagePageManifest.fromJson(Map<String, dynamic>.from(
+        jsonDecode(utf8.decode(response.body)) as Map));
+  }
+
+  Future<Uint8List?> loadCoverDerivative(
+    String url, {
+    CoverIdentity? identity,
+    StreamImageAbortSignal? abortSignal,
+    int? minimumWidth,
+    int? minimumHeight,
+    BoxFit fit = BoxFit.contain,
+  }) async {
+    var uri = resolveUri(_currentCoverUrl(url));
+    final segments = uri.pathSegments;
+    if (segments.length != 5 ||
+        segments[0] != 'api' ||
+        segments[1] != 'library' ||
+        segments[2] != 'items' ||
+        segments[4] != 'cover') {
+      return null;
+    }
+    final capabilities = await imageCapabilities();
+    if (!capabilities.supportsCovers) return null;
+    var sourceVersion = uri.queryParameters['v'];
+    if (sourceVersion == null || sourceVersion.isEmpty) return null;
+    final widths = capabilities.coverWidths.toSet().toList()..sort();
+    final targetWidth = minimumWidth ?? 768;
+    var widthIndex = widths.indexWhere((width) => width >= targetWidth);
+    if (widthIndex < 0) return null;
+    final format = capabilities.coverFormats.contains('jpeg')
+        ? 'jpeg'
+        : capabilities.coverFormats.first;
+    var versionRefreshed = false;
+    for (var attempt = 0; attempt < widths.length + 4; attempt++) {
+      if (abortSignal?.isAborted == true) {
+        throw StateError('Image load aborted');
+      }
+      final response = await requestImageDerivative(
+          imageVariantUrl(uri.toString(),
+              width: widths[widthIndex],
+              format: format,
+              sourceVersion: sourceVersion!),
+          isCover: true,
+          abortSignal: abortSignal);
+      if (response.kind == ImageDerivativeResponseKind.ready) {
+        if (!response.isImage ||
+            response.headers['x-image-source-version'] != sourceVersion ||
+            !_looksLikeEncodedImage(response.body)) {
+          throw const RemoteLibraryDataSourceException('远程封面派生响应无效');
+        }
+        if (minimumWidth != null && minimumHeight != null) {
+          final width =
+              int.tryParse(response.headers['x-image-width'] ?? '') ?? 0;
+          final height =
+              int.tryParse(response.headers['x-image-height'] ?? '') ?? 0;
+          if (width <= 0 || height <= 0) {
+            throw const RemoteLibraryDataSourceException('远程封面尺寸无效');
+          }
+          final enough = fit == BoxFit.cover
+              ? width >= minimumWidth && height >= minimumHeight
+              : width >= minimumWidth || height >= minimumHeight;
+          if (!enough) {
+            if (++widthIndex >= widths.length) return null;
+            continue;
+          }
+        }
+        return response.body;
+      }
+      if (response.kind == ImageDerivativeResponseKind.preparing) {
+        if (attempt == 3) return null;
+        final delay = int.tryParse(response.headers['retry-after'] ?? '') ?? 1;
+        await Future<void>.delayed(
+            Duration(milliseconds: delay.clamp(0, 2) * 1000));
+        continue;
+      }
+      if (response.kind == ImageDerivativeResponseKind.versionChanged) {
+        if (versionRefreshed) {
+          throw const RemoteLibraryRequestException('封面持续变化，请稍后重试', 409);
+        }
+        final detail = await fetchItemDetail(segments[3], forceRefresh: true);
+        final refreshed = resolveUri(detail.coverUrl);
+        final version = refreshed.queryParameters['v'];
+        if (version == null ||
+            version.isEmpty ||
+            version == sourceVersion ||
+            refreshed.path != uri.path ||
+            refreshed.origin != uri.origin) {
+          throw const RemoteLibraryRequestException('封面版本刷新失败', 409);
+        }
+        versionRefreshed = true;
+        _coverVersionAliases[url] = refreshed.toString();
+        // New bytes are persisted under the refreshed URL/version. Drop the
+        // old in-memory key so later consumers resolve the current provider.
+        PaintingBinding.instance.imageCache.evict(
+            _RemoteLibraryCoverImageProvider(
+                client: this,
+                url: url,
+                identity: identity,
+                frameWidth: minimumWidth,
+                frameHeight: minimumHeight,
+                fit: fit));
+        uri = refreshed;
+        sourceVersion = version;
+        continue;
+      }
+      if (response.statusCode == 404 || response.statusCode == 422) return null;
+      throw RemoteLibraryRequestException(
+          '远程封面派生请求失败：${response.statusCode}', response.statusCode);
+    }
+    return null;
+  }
+
+  Future<ImageDerivativeResponse> loadImageDerivative(
+    String url, {
+    String? etag,
+    int maximumBodyBytes = 32 * 1024 * 1024,
+    Future<Uint8List?> Function()? localBody,
+    bool isCover = false,
+    StreamImageAbortSignal? abortSignal,
+  }) async {
+    var conditional = etag;
+    var unconditionalRetry = false;
+    for (var attempt = 0; attempt < 5; attempt++) {
+      final response = await requestImageDerivative(url,
+          etag: conditional,
+          maximumBodyBytes: maximumBodyBytes,
+          isCover: isCover,
+          abortSignal: abortSignal);
+      if (response.kind == ImageDerivativeResponseKind.notModified) {
+        final bytes = await localBody?.call();
+        if (bytes != null &&
+            bytes.length <= maximumBodyBytes &&
+            _looksLikeEncodedImage(bytes)) {
+          return ImageDerivativeResponse(
+              statusCode: 200,
+              headers: {
+                ...response.headers,
+                'content-length': '${bytes.length}'
+              },
+              body: bytes);
+        }
+        if (unconditionalRetry) {
+          throw const RemoteLibraryDataSourceException('远程条件响应缺少本地正文');
+        }
+        conditional = null;
+        unconditionalRetry = true;
+        continue;
+      }
+      if (response.kind != ImageDerivativeResponseKind.preparing ||
+          attempt == 4) {
+        return response;
+      }
+      final delay = (int.tryParse(response.headers['retry-after'] ?? '') ?? 1)
+          .clamp(0, 2);
+      await Future<void>.delayed(Duration(seconds: delay));
+      if (abortSignal?.isAborted == true) {
+        throw StateError('Image load aborted');
+      }
+    }
+    throw StateError('Image derivative retry exhausted');
+  }
+
+  static bool _looksLikeEncodedImage(Uint8List bytes) =>
+      bytes.length >= 12 &&
+      ((bytes[0] == 0xff && bytes[1] == 0xd8) ||
+          (bytes[0] == 137 &&
+              bytes[1] == 80 &&
+              bytes[2] == 78 &&
+              bytes[3] == 71) ||
+          (ascii.decode(bytes.sublist(0, 4), allowInvalid: true) == 'RIFF' &&
+              ascii.decode(bytes.sublist(8, 12), allowInvalid: true) ==
+                  'WEBP'));
+
+  /// Read status bodies separately from image bodies; always recycle the pool.
+  Future<ImageDerivativeResponse> requestImageDerivative(
+    String url, {
+    String? etag,
+    bool isCover = false,
+    StreamImageAbortSignal? abortSignal,
+    int maximumBodyBytes = 32 * 1024 * 1024,
+  }) async {
+    final limiter = isCover ? _browseImageLimiter : _readerImageLimiter;
+    var acquired = false;
+    var released = false;
+    void release() {
+      if (acquired && !released) {
+        released = true;
+        limiter.release();
+      }
+    }
+
+    HttpClientRequest? request;
+    var bodyFinished = false;
+    try {
+      final permit = limiter.acquire();
+      await _withAbort<void>(permit, abortSignal, () {
+        unawaited(permit.then((_) {
+          acquired = true;
+          release();
+        }));
+      });
+      acquired = true;
+      if (abortSignal?.isAborted == true) {
+        throw StateError('Image load aborted');
+      }
+      final opening = _openWithTimeout(
+          _httpClient.getUrl(resolveUri(url)), const Duration(seconds: 5));
+      request = await _withAbort<HttpClientRequest>(opening, abortSignal, () {
+        unawaited(opening.then((lateRequest) => lateRequest.abort(),
+            onError: (_) {}));
+      });
+      if (abortSignal != null) {
+        unawaited(abortSignal.aborted.then((_) {
+          if (!bodyFinished) request?.abort();
+        }));
+      }
+      if (etag != null) {
+        request.headers.set(HttpHeaders.ifNoneMatchHeader, etag);
+      }
+      final response = await _withAbort<HttpClientResponse>(
+          request.close().timeout(const Duration(seconds: 10)),
+          abortSignal,
+          () => request?.abort());
+      final headers = <String, String>{};
+      response.headers.forEach(
+          (name, values) => headers[name.toLowerCase()] = values.join(', '));
+      final limit = response.statusCode == 200 ? maximumBodyBytes : 64 * 1024;
+      if (response.contentLength > limit) {
+        request.abort();
+        throw const RemoteLibraryDataSourceException('远程派生响应超过预算');
+      }
+      final bytes = BytesBuilder(copy: false);
+      await for (final chunk in _abortableDerivativeBody(
+          _guardedImageBody(request, response, release, () {}), abortSignal)) {
+        if (abortSignal?.isAborted == true) {
+          request.abort();
+          throw StateError('Image load aborted');
+        }
+        if (bytes.length + chunk.length > limit) {
+          request.abort();
+          throw const RemoteLibraryDataSourceException('远程派生响应超过预算');
+        }
+        bytes.add(chunk);
+      }
+      return ImageDerivativeResponse(
+          statusCode: response.statusCode,
+          headers: headers,
+          body: bytes.takeBytes());
+    } catch (_) {
+      request?.abort();
+      rethrow;
+    } finally {
+      bodyFinished = true;
+      release();
+    }
+  }
+
+  static Stream<List<int>> _abortableDerivativeBody(
+      Stream<List<int>> body, StreamImageAbortSignal? signal) async* {
+    if (signal == null) {
+      yield* body;
+      return;
+    }
+    StreamSubscription<List<int>>? subscription;
+    var finished = false;
+    final controller = StreamController<List<int>>(
+        onPause: () => subscription?.pause(),
+        onResume: () => subscription?.resume());
+    Future<void> abort() async {
+      if (finished) return;
+      finished = true;
+      // Cancelling the response stream releases its connection even after
+      // request.abort has become ineffective because headers already arrived.
+      await subscription?.cancel();
+      controller.addError(StateError('Image load aborted'));
+      await controller.close();
+    }
+
+    subscription =
+        body.listen(controller.add, onError: (Object error, StackTrace stack) {
+      if (finished) return;
+      finished = true;
+      controller.addError(error, stack);
+      unawaited(controller.close());
+    }, onDone: () {
+      if (finished) return;
+      finished = true;
+      unawaited(controller.close());
+    });
+    if (signal.isAborted) {
+      unawaited(abort());
+    } else {
+      unawaited(signal.aborted.then((_) => abort()));
+    }
+    try {
+      yield* controller.stream;
+    } finally {
+      finished = true;
+      await subscription.cancel();
+    }
   }
 
   factory RemoteLibraryClient.fromCurrentSettings() {
@@ -1613,14 +2315,17 @@ class RemoteLibraryClient {
     );
   }
 
-  ImageProvider<Object>? coverImageProviderForUrl(String url) {
-    final resolved = resolveUrlString(url);
+  ImageProvider<Object>? coverImageProviderForUrl(String url,
+      {CoverIdentity? identity, CoverOwnerKind? requestCategory}) {
+    final resolved = _currentCoverUrl(resolveUrlString(url));
     if (resolved.isEmpty) {
       return null;
     }
     return _RemoteLibraryCoverImageProvider(
       client: this,
       url: resolved,
+      identity: identity ?? _coverIdentityForUrl(resolved),
+      requestCategory: requestCategory,
     );
   }
 
@@ -1731,23 +2436,546 @@ class RemoteLibraryClient {
         .toList(growable: false);
   }
 
-  Future<List<RemoteFavoriteItem>> fetchFavoritesInFolder(String folder) async {
-    final payload = await _getJsonMap(
-      '/api/library/favorites/${Uri.encodeComponent(folder)}',
-    );
+  bool _hasRemoteFavoriteIdentityFields(Map value) {
+    for (final field in [
+      'itemId',
+      'id',
+      'displayId',
+      'name',
+      'author',
+      'target',
+      'time',
+    ]) {
+      if (value[field] != null && value[field] is! String) return false;
+    }
+    final itemId = value['itemId'] as String?;
+    final id = value['id'] as String?;
+    if ((itemId == null || itemId.trim().isEmpty) &&
+        (id == null || id.trim().isEmpty)) {
+      return false;
+    }
+    if (value['coverUrl'] != null && value['coverUrl'] is! String) {
+      return false;
+    }
+    if (value['type'] != null && value['type'] is! int) return false;
+    if (value['tags'] != null &&
+        (value['tags'] is! List ||
+            (value['tags'] as List).any((tag) => tag is! String))) {
+      return false;
+    }
+    return true;
+  }
+
+  Future<List<RemoteFavoriteItem>> fetchFavoritesInFolder(String folder) =>
+      _fetchFavoritesInFolder(folder);
+
+  Future<List<RemoteFavoriteItem>> _fetchFavoritesInFolder(String folder,
+      {bool requireCompleteOwnerSync = false}) async {
+    final normalizedFolder = folder.trim();
+    final scope = _remoteFavoriteCoverScope(normalizedFolder);
+    final epoch = _remoteFavoriteScopeEpoch(scope);
+    final path =
+        '/api/library/favorites/${Uri.encodeComponent(normalizedFolder)}';
+    late final Map<String, dynamic> payload;
+    try {
+      payload = await _getJsonMap(path);
+    } catch (error) {
+      if (_remoteFavoriteScopeEpoch(scope) == epoch) {
+        await _bestEffortMarkRemoteFavoriteScopeFailed(normalizedFolder);
+      }
+      rethrow;
+    }
+    final responseIsCurrent = _remoteFavoriteScopeEpoch(scope) == epoch;
     final itemsValue = payload['items'];
     if (itemsValue is! List) {
+      if (responseIsCurrent) {
+        await _bestEffortMarkRemoteFavoriteScopeFailed(normalizedFolder);
+      }
+      if (requireCompleteOwnerSync && responseIsCurrent) {
+        throw const RemoteLibraryDataSourceException('远程收藏封面关联刷新未能完整确认');
+      }
       return const <RemoteFavoriteItem>[];
     }
-    return itemsValue
-        .whereType<Map>()
-        .map(
-          (item) => RemoteFavoriteItem.fromJson(
-            item.map((key, value) => MapEntry(key.toString(), value)),
-            this,
-          ),
-        )
-        .toList(growable: false);
+    final items = <RemoteFavoriteItem>[];
+    var malformedCount = 0;
+    for (final value in itemsValue) {
+      if (value is! Map || !_hasRemoteFavoriteIdentityFields(value)) {
+        malformedCount++;
+        continue;
+      }
+      try {
+        items.add(RemoteFavoriteItem.fromJson(
+          value.map((key, value) => MapEntry(key.toString(), value)),
+          this,
+        ));
+      } catch (_) {
+        malformedCount++;
+      }
+    }
+    final synchronized = responseIsCurrent
+        ? await _bestEffortRememberRemoteFavoriteOwners(normalizedFolder, items,
+            unresolvedCount: malformedCount, expectedEpoch: epoch)
+        : true;
+    if (requireCompleteOwnerSync && !synchronized) {
+      throw const RemoteLibraryDataSourceException('远程收藏封面关联刷新未能完整确认');
+    }
+    return items;
+  }
+
+  String _remoteFavoriteCoverScope(String folder) =>
+      'remoteLibraryFavorite:${sha256.convert(utf8.encode(jsonEncode([
+                sha256.convert(utf8.encode(baseUrl)).toString(),
+                folder.trim(),
+              ]))).toString()}';
+
+  int _remoteFavoriteScopeEpoch(String scope) =>
+      _remoteFavoriteScopeEpochs['${App.dataPath}|$scope'] ?? 0;
+
+  void _advanceRemoteFavoriteScopeEpoch(String scope) {
+    final key = '${App.dataPath}|$scope';
+    _remoteFavoriteScopeEpochs[key] = _remoteFavoriteScopeEpoch(scope) + 1;
+  }
+
+  void _advanceRemoteFavoriteFolderEpoch(String folder) {
+    _advanceRemoteFavoriteScopeEpoch(_remoteFavoriteCoverScope(folder));
+  }
+
+  Directory get _remoteFavoriteSnapshotDirectory => Directory(
+        p.join(App.dataPath, 'cover_lifecycle', 'remote_favorites'),
+      );
+
+  File _remoteFavoriteSnapshotFile(String scope) => File(
+        p.join(_remoteFavoriteSnapshotDirectory.path,
+            '${scope.substring('remoteLibraryFavorite:'.length)}.json'),
+      );
+
+  Future<T> _withRemoteFavoriteScopeLock<T>(
+          String scope, Future<T> Function() action) =>
+      _withRemoteFavoriteScopeLockForRoot(App.dataPath, scope, action);
+
+  static Future<T> _withRemoteFavoriteScopeLockForRoot<T>(
+      String dataRoot, String scope, Future<T> Function() action) {
+    return Zone.root.run<Future<T>>(() {
+      final key = '$dataRoot|$scope';
+      final previous = _remoteFavoriteScopeTails[key] ?? Future<void>.value();
+      final operation = previous.then((_) => action());
+      final tail = operation.then<void>((_) {}, onError: (_, __) {});
+      _remoteFavoriteScopeTails[key] = tail;
+      unawaited(tail.then((_) {
+        if (identical(_remoteFavoriteScopeTails[key], tail)) {
+          _remoteFavoriteScopeTails.remove(key);
+        }
+      }));
+      return operation;
+    });
+  }
+
+  Future<void> _writeRemoteFavoriteSnapshot(
+      File file, Map<String, dynamic> snapshot) async {
+    await file.parent.create(recursive: true);
+    final part = File('${file.path}.part');
+    await part.writeAsString(jsonEncode(snapshot), flush: true);
+    await part.rename(file.path);
+  }
+
+  static bool _isSha256(String value) =>
+      RegExp(r'^[0-9a-f]{64}$', caseSensitive: false).hasMatch(value);
+
+  static String? _canonicalRemoteFavoriteUrl(String value) {
+    final uri = Uri.tryParse(value);
+    if (uri == null ||
+        !uri.hasAuthority ||
+        !const {'http', 'https'}.contains(uri.scheme.toLowerCase())) {
+      return null;
+    }
+    final query = Map<String, String>.from(uri.queryParameters)..remove('v');
+    return uri.replace(queryParameters: query).toString() == value
+        ? value
+        : null;
+  }
+
+  static String _remoteFavoriteScopeForDigest(String service, String folder) =>
+      'remoteLibraryFavorite:${sha256.convert(utf8.encode(jsonEncode([
+                service,
+                folder,
+              ]))).toString()}';
+
+  static String _remoteFavoriteOwnerIdForDigest(
+          String service, String folder, String itemId, String canonicalUrl) =>
+      sha256
+          .convert(utf8.encode(jsonEncode([
+            service,
+            folder,
+            itemId,
+            canonicalUrl,
+          ])))
+          .toString();
+
+  static ({List<CoverReference> references, int unresolvedCount})
+      _decodeRemoteFavoriteSnapshot(Map<String, dynamic> raw,
+          {required String expectedScope, required String fileHash}) {
+    final folder = raw['folder'];
+    final service = raw['service'];
+    final unresolved = raw['unresolvedCount'];
+    final rawReferences = raw['references'];
+    if (raw['version'] != 2 ||
+        raw['scope'] != expectedScope ||
+        folder is! String ||
+        folder.trim() != folder ||
+        service is! String ||
+        !_isSha256(service) ||
+        !_isSha256(fileHash) ||
+        expectedScope != _remoteFavoriteScopeForDigest(service, folder) ||
+        unresolved is! int ||
+        unresolved < 0 ||
+        rawReferences is! List) {
+      throw const FormatException('远程收藏封面快照头无效');
+    }
+    final references = <CoverReference>[];
+    for (final value in rawReferences) {
+      if (value is! Map<String, dynamic>) {
+        throw const FormatException('远程收藏封面快照条目无效');
+      }
+      final itemId = value['itemId'];
+      final cover = value['canonicalCoverUrl'];
+      final sourceKey = value['sourceKey'];
+      final installationId = value['installationId'];
+      final id = value['id'];
+      final ownerId = value['ownerId'];
+      if (itemId is! String ||
+          itemId.trim().isEmpty ||
+          itemId.trim() != itemId ||
+          cover is! String ||
+          _canonicalRemoteFavoriteUrl(cover) == null ||
+          sourceKey != 'remote_library' ||
+          installationId != service ||
+          id is! String ||
+          ownerId is! String ||
+          ownerId !=
+              _remoteFavoriteOwnerIdForDigest(service, folder, itemId, cover)) {
+        throw const FormatException('远程收藏封面快照身份无效');
+      }
+      final expectedWorkId =
+          sha256.convert(utf8.encode(jsonEncode([cover]))).toString();
+      if (id != expectedWorkId) {
+        throw const FormatException('远程收藏封面快照作品摘要无效');
+      }
+      final identity = CoverIdentity.fromSource(sourceKey as String, id,
+          installationId: installationId as String);
+      if (identity == null) {
+        throw const FormatException('远程收藏封面快照作品身份无效');
+      }
+      references.add(CoverReference(identity: identity, ownerId: ownerId));
+    }
+    return (references: references, unresolvedCount: unresolved);
+  }
+
+  Map<String, dynamic> _remoteFavoriteSnapshotPayload(
+          String folder, Iterable<Map<String, String>> entries,
+          {required int unresolvedCount}) =>
+      {
+        'version': 2,
+        'scope': _remoteFavoriteCoverScope(folder),
+        'service': sha256.convert(utf8.encode(baseUrl)).toString(),
+        'folder': folder,
+        'references': entries.toList(growable: false),
+        'unresolvedCount': unresolvedCount,
+      };
+
+  String _remoteFavoriteOwnerId(
+          String folder, RemoteFavoriteItem item, String canonicalCoverUrl) =>
+      sha256
+          .convert(utf8.encode(jsonEncode([
+            sha256.convert(utf8.encode(baseUrl)).toString(),
+            folder.trim(),
+            item.itemId.trim(),
+            canonicalCoverUrl,
+          ])))
+          .toString();
+
+  /// Publishes only identities proven by a canonical cover URL or a known
+  /// item route. Missing metadata remains unresolved and therefore cannot
+  /// authorize retention or deletion.
+  Future<void> synchronizeRemoteFavoriteCoverOwners(
+      String folder, Iterable<RemoteFavoriteItem> items,
+      {int unresolvedCount = 0}) async {
+    await _synchronizeRemoteFavoriteCoverOwners(
+      folder,
+      items,
+      unresolvedCount: unresolvedCount,
+    );
+  }
+
+  Future<bool> _synchronizeRemoteFavoriteCoverOwners(
+      String folder, Iterable<RemoteFavoriteItem> items,
+      {int unresolvedCount = 0, int? expectedEpoch}) async {
+    final normalizedFolder = folder.trim();
+    final scope = _remoteFavoriteCoverScope(normalizedFolder);
+    return await _withRemoteFavoriteScopeLock(scope, () async {
+      if (expectedEpoch != null &&
+          _remoteFavoriteScopeEpoch(scope) != expectedEpoch) {
+        return true;
+      }
+      final references = <CoverReference>[];
+      final snapshotEntries = <Map<String, String>>[];
+      var unresolved = unresolvedCount;
+      final serviceDigest = sha256.convert(utf8.encode(baseUrl)).toString();
+      if (unresolved < 0) {
+        final ledger = await CoverLifecycleStore.forCurrentRoot();
+        await ledger.markScopeFailed(
+            kind: CoverOwnerKind.networkFavorite, scope: scope);
+        return false;
+      }
+      for (final item in items) {
+        final canonical = _currentCoverUrl(resolveUrlString(item.coverUrl));
+        final identity = _coverIdentityForUrl(canonical);
+        final ownerLocator = _canonicalRemoteCoverLocator(this, canonical);
+        if (identity == null ||
+            identity.sourceKey != 'remote_library' ||
+            identity.installationId != serviceDigest ||
+            ownerLocator == null ||
+            ownerLocator.isEmpty ||
+            item.itemId.trim().isEmpty) {
+          unresolved++;
+          continue;
+        }
+        final ownerId = _remoteFavoriteOwnerId(
+          normalizedFolder,
+          item,
+          ownerLocator,
+        );
+        references.add(CoverReference(identity: identity, ownerId: ownerId));
+        snapshotEntries.add({
+          'itemId': item.itemId.trim(),
+          'canonicalCoverUrl': ownerLocator,
+          'sourceKey': identity.sourceKey,
+          'installationId': identity.installationId ?? '',
+          'id': identity.workId,
+          'ownerId': ownerId,
+        });
+      }
+      final ledger = await CoverLifecycleStore.forCurrentRoot();
+      if (expectedEpoch != null &&
+          _remoteFavoriteScopeEpoch(scope) != expectedEpoch) {
+        return true;
+      }
+      if (unresolved > 0 &&
+          await ledger.hasOwnerScopeReferences(
+              CoverOwnerKind.networkFavorite, scope)) {
+        // A partial successful response cannot prove that previously known
+        // items were removed. Preserve those claims and require a later full
+        // refresh before replacing the scope.
+        await _preserveRemoteFavoriteSnapshotAsPartial(
+            normalizedFolder, scope, unresolved);
+        await ledger.markScopeFailed(
+            kind: CoverOwnerKind.networkFavorite, scope: scope);
+        return false;
+      }
+      final snapshot = _remoteFavoriteSnapshotPayload(
+          normalizedFolder, snapshotEntries,
+          unresolvedCount: unresolved);
+      final file = _remoteFavoriteSnapshotFile(scope);
+      // Persist the authoritative snapshot before replacing ledger references.
+      // A crash after this write can replay the new snapshot; the reverse order
+      // could replay a removed item from the old snapshot.
+      await _writeRemoteFavoriteSnapshot(file, snapshot);
+      await ledger.replaceOwnerScope(
+        kind: CoverOwnerKind.networkFavorite,
+        scope: scope,
+        references: references,
+        unresolvedCount: unresolved,
+      );
+      return unresolved == 0;
+    });
+  }
+
+  /// 从已确认的本地快照恢复远程收藏，不请求网络；快照缺失不能视为空收藏夹。
+  static Future<void> synchronizeRemoteFavoriteCoverOwnersOnStartup() async {
+    final dataRoot = App.dataPath;
+    final directory =
+        Directory(p.join(dataRoot, 'cover_lifecycle', 'remote_favorites'));
+    final ledger = await CoverLifecycleStore.forCurrentRoot();
+    final seen = <String>{};
+    if (await directory.exists()) {
+      await for (final entity in directory.list(followLinks: false)) {
+        if (entity is! File || !entity.path.endsWith('.json')) continue;
+        final scope =
+            'remoteLibraryFavorite:${p.basenameWithoutExtension(entity.path)}';
+        seen.add(scope);
+        await _withRemoteFavoriteScopeLockForRoot(dataRoot, scope, () async {
+          try {
+            final rawValue = jsonDecode(await entity.readAsString());
+            if (rawValue is! Map<String, dynamic>) {
+              throw const FormatException('远程收藏封面快照格式无效');
+            }
+            final decoded = _decodeRemoteFavoriteSnapshot(rawValue,
+                expectedScope: scope,
+                fileHash: p.basenameWithoutExtension(entity.path));
+            await ledger.replaceOwnerScope(
+              kind: CoverOwnerKind.networkFavorite,
+              scope: scope,
+              references: decoded.references,
+              unresolvedCount: decoded.unresolvedCount,
+            );
+          } catch (_) {
+            await ledger.markScopeFailed(
+              kind: CoverOwnerKind.networkFavorite,
+              scope: scope,
+            );
+          }
+        });
+      }
+    } else {
+      for (final state in await ledger.recoveryStates()) {
+        if (state.kind == CoverOwnerKind.networkFavorite &&
+            state.scope.startsWith('remoteLibraryFavorite:') &&
+            await ledger.hasOwnerScopeReferences(state.kind, state.scope)) {
+          await _withRemoteFavoriteScopeLockForRoot(dataRoot, state.scope,
+              () async {
+            final file = File(p.join(
+                dataRoot,
+                'cover_lifecycle',
+                'remote_favorites',
+                '${state.scope.substring('remoteLibraryFavorite:'.length)}.json'));
+            if (!await file.exists() &&
+                await ledger.hasOwnerScopeReferences(state.kind, state.scope)) {
+              await ledger.markScopeFailed(
+                  kind: state.kind, scope: state.scope);
+            }
+          });
+        }
+      }
+      return;
+    }
+    for (final state in await ledger.recoveryStates()) {
+      if (state.kind == CoverOwnerKind.networkFavorite &&
+          state.scope.startsWith('remoteLibraryFavorite:') &&
+          !seen.contains(state.scope)) {
+        await _withRemoteFavoriteScopeLockForRoot(dataRoot, state.scope,
+            () async {
+          final file = File(p.join(
+              dataRoot,
+              'cover_lifecycle',
+              'remote_favorites',
+              '${state.scope.substring('remoteLibraryFavorite:'.length)}.json'));
+          if (!await file.exists() &&
+              await ledger.hasOwnerScopeReferences(state.kind, state.scope)) {
+            await ledger.markScopeFailed(kind: state.kind, scope: state.scope);
+          }
+        });
+      }
+    }
+  }
+
+  Future<bool> _bestEffortRememberRemoteFavoriteOwners(
+    String folder,
+    Iterable<RemoteFavoriteItem> items, {
+    int unresolvedCount = 0,
+    int? expectedEpoch,
+  }) async {
+    try {
+      return await _synchronizeRemoteFavoriteCoverOwners(folder, items,
+          unresolvedCount: unresolvedCount, expectedEpoch: expectedEpoch);
+    } catch (error) {
+      await _bestEffortMarkRemoteFavoriteScopeFailed(folder);
+      LogManager.addLog(LogLevel.warning, 'RemoteLibCover',
+          '远程收藏封面关联同步未完成：${error.runtimeType}');
+      return false;
+    }
+  }
+
+  Future<void> _bestEffortMarkRemoteFavoriteScopeFailed(String folder) async {
+    try {
+      final scope = _remoteFavoriteCoverScope(folder);
+      await _withRemoteFavoriteScopeLock(scope, () async {
+        final ledger = await CoverLifecycleStore.forCurrentRoot();
+        await ledger.markScopeFailed(
+          kind: CoverOwnerKind.networkFavorite,
+          scope: scope,
+        );
+      });
+    } catch (error) {
+      LogManager.addLog(LogLevel.warning, 'RemoteLibCover',
+          '远程收藏封面失败状态未能同步：${error.runtimeType}');
+    }
+  }
+
+  Future<void> _preserveRemoteFavoriteSnapshotAsPartial(
+      String folder, String scope, int unresolvedCount) async {
+    final file = _remoteFavoriteSnapshotFile(scope);
+    if (!await file.exists()) return;
+    final rawValue = jsonDecode(await file.readAsString());
+    if (rawValue is! Map<String, dynamic>) {
+      throw const FormatException('远程收藏封面快照格式无效');
+    }
+    final decoded = _decodeRemoteFavoriteSnapshot(rawValue,
+        expectedScope: scope, fileHash: p.basenameWithoutExtension(file.path));
+    final rawReferences = rawValue['references'] as List;
+    final entries = rawReferences.map((raw) {
+      final entry = raw as Map<String, dynamic>;
+      return <String, String>{
+        'itemId': entry['itemId'] as String,
+        'canonicalCoverUrl': entry['canonicalCoverUrl'] as String,
+        'sourceKey': entry['sourceKey'] as String,
+        'installationId': entry['installationId'] as String,
+        'id': entry['id'] as String,
+        'ownerId': entry['ownerId'] as String,
+      };
+    }).toList(growable: false);
+    if (decoded.references.length != entries.length) {
+      throw const FormatException('远程收藏封面快照条目无效');
+    }
+    await _writeRemoteFavoriteSnapshot(
+      file,
+      _remoteFavoriteSnapshotPayload(
+        folder,
+        entries,
+        unresolvedCount: decoded.unresolvedCount + unresolvedCount,
+      ),
+    );
+  }
+
+  Future<bool> _bestEffortRefreshRemoteFavoriteOwners(String folder) async {
+    try {
+      await _fetchFavoritesInFolder(folder, requireCompleteOwnerSync: true);
+      return true;
+    } catch (error) {
+      await _bestEffortMarkRemoteFavoriteScopeFailed(folder);
+      LogManager.addLog(LogLevel.warning, 'RemoteLibCover',
+          '远程收藏变更后的封面关联刷新失败：${error.runtimeType}');
+      return false;
+    }
+  }
+
+  Future<bool> _bestEffortClearRemoteFavoriteOwners(String folder) async {
+    final normalizedFolder = folder.trim();
+    final scope = _remoteFavoriteCoverScope(normalizedFolder);
+    try {
+      await _withRemoteFavoriteScopeLock(scope, () async {
+        final ledger = await CoverLifecycleStore.forCurrentRoot();
+        final snapshot = _remoteFavoriteSnapshotPayload(
+          normalizedFolder,
+          const <Map<String, String>>[],
+          unresolvedCount: 0,
+        );
+        // The folder deletion is already confirmed by the service. Persist an
+        // empty snapshot before clearing ledger refs so startup cannot replay
+        // the deleted folder from stale metadata.
+        await _writeRemoteFavoriteSnapshot(
+            _remoteFavoriteSnapshotFile(scope), snapshot);
+        await ledger.replaceOwnerScope(
+          kind: CoverOwnerKind.networkFavorite,
+          scope: scope,
+          references: const <CoverReference>[],
+        );
+      });
+      return true;
+    } catch (error) {
+      await _bestEffortMarkRemoteFavoriteScopeFailed(normalizedFolder);
+      LogManager.addLog(LogLevel.warning, 'RemoteLibCover',
+          '远程收藏文件夹删除后的封面关联清理失败：${error.runtimeType}');
+      return false;
+    }
   }
 
   Future<List<RemoteImageFavorite>> fetchImageFavorites() async {
@@ -1782,6 +3010,8 @@ class RemoteLibraryClient {
       '/api/library/favorites/${Uri.encodeComponent(folder)}',
     );
     _clearCaches();
+    _advanceRemoteFavoriteFolderEpoch(folder);
+    await _bestEffortClearRemoteFavoriteOwners(folder);
   }
 
   Future<void> renameRemoteFolder(String folder, String newName) async {
@@ -1791,6 +3021,14 @@ class RemoteLibraryClient {
       body: {'newName': newName},
     );
     _clearCaches();
+    if (folder.trim() != newName.trim()) {
+      _advanceRemoteFavoriteFolderEpoch(folder);
+      _advanceRemoteFavoriteFolderEpoch(newName);
+      final refreshed = await _bestEffortRefreshRemoteFavoriteOwners(newName);
+      if (refreshed) {
+        await _bestEffortClearRemoteFavoriteOwners(folder);
+      }
+    }
   }
 
   Future<void> addRemoteFavorite(String folder, FavoriteItem item) async {
@@ -1800,6 +3038,8 @@ class RemoteLibraryClient {
       body: item.toJson(),
     );
     _clearCaches();
+    _advanceRemoteFavoriteFolderEpoch(folder);
+    await _bestEffortRefreshRemoteFavoriteOwners(folder);
   }
 
   Future<void> deleteRemoteFavorite(
@@ -1809,6 +3049,8 @@ class RemoteLibraryClient {
       '/api/library/favorites/${Uri.encodeComponent(folder)}/${Uri.encodeComponent(item.target)}',
     );
     _clearCaches();
+    _advanceRemoteFavoriteFolderEpoch(folder);
+    await _bestEffortRefreshRemoteFavoriteOwners(folder);
   }
 
   Future<void> addRemoteImageFavorite(ImageFavorite item) async {
@@ -2265,7 +3507,12 @@ class RemoteLibraryClient {
     return null;
   }
 
-  Future<RemoteLibraryComicItem> fetchItemDetail(String itemId) async {
+  Future<RemoteLibraryComicItem> fetchItemDetail(String itemId,
+      {bool forceRefresh = false}) async {
+    if (forceRefresh) {
+      _detailCache.remove(itemId);
+      _pendingDetailRequests.remove(itemId);
+    }
     _invalidateCachesForAppStateIfNeeded();
     final cached = _detailCache[itemId];
     if (cached != null && cached.hasUsableDetailPayload) {
@@ -2486,17 +3733,52 @@ class RemoteLibraryClient {
           response.statusCode,
         );
       }
-      // Permit ownership transfers to the body stream — released in its finally
-      // (on normal completion, error, or consumer cancellation).
+      final headers = <String, List<String>>{};
+      response.headers.forEach((name, values) => headers[name] = values);
+      late final HttpImageBodyContract bodyContract;
+      try {
+        bodyContract = HttpImageBodyContract.fromHeaders(
+          headers,
+          // Keep the reader's original staging limit; never use compressed
+          // Content-Length as a bound on bytes delivered after decompression.
+          maximumBytes: 512 << 20,
+          autoUncompress: response.compressionState ==
+              HttpClientResponseCompressionState.decompressed,
+        );
+      } catch (_) {
+        // A rejected header still owns a live response/connection. No body
+        // consumer will be installed, so release both socket and permit here.
+        try {
+          request.abort();
+        } catch (_) {}
+        try {
+          await response.listen((_) {}, onError: (_) {}).cancel();
+        } catch (_) {}
+        releasePermit();
+        rethrow;
+      }
+      // Permit ownership transfers to the validated body stream — released in
+      // its finally on normal completion, validation failure or cancellation.
       return StreamImageLoadResult(
-        stream: _guardedImageBody(
-          request,
-          response,
-          releasePermit,
-          () => _rebuildTransportsIfCurrent(transportGeneration),
-        ),
-        expectedTotalBytes:
-            response.contentLength >= 0 ? response.contentLength : null,
+        stream: _abortableDerivativeBody(
+            _guardedImageBody(
+              request,
+              response,
+              releasePermit,
+              () => _rebuildTransportsIfCurrent(transportGeneration),
+              bodyContract,
+            ),
+            abortSignal),
+        expectedTotalBytes: bodyContract.expectedBytes,
+        cancel: () async {
+          try {
+            request?.abort();
+          } catch (_) {}
+          try {
+            await response.listen((_) {}, onError: (_) {}).cancel();
+          } catch (_) {}
+          releasePermit();
+        },
       );
     } on TimeoutException {
       // Critical: a front-end .timeout() does NOT cancel the underlying
@@ -2562,12 +3844,13 @@ class RemoteLibraryClient {
     HttpClientRequest request,
     HttpClientResponse response,
     void Function() releasePermit,
-    void Function() onTransportFailure,
-  ) async* {
+    void Function() onTransportFailure, [
+    HttpImageBodyContract? bodyContract,
+  ]) async* {
     var completed = false;
     var transportFailure = false;
     try {
-      yield* response.timeout(
+      final body = response.timeout(
         const Duration(seconds: 15),
         onTimeout: (sink) {
           try {
@@ -2580,6 +3863,9 @@ class RemoteLibraryClient {
           sink.close();
         },
       );
+      // Derivative callers retain their existing protocol; only the complete
+      // image entry supplies this decoded-body contract.
+      yield* bodyContract?.validate(body) ?? body;
       completed = true;
     } on SocketException {
       transportFailure = true;

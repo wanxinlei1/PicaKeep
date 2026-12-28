@@ -8,7 +8,7 @@ class AndroidMulticastLock {
   static final AndroidMulticastLock instance = AndroidMulticastLock._();
 
   static const MethodChannel _channel =
-      MethodChannel('lingxue.picakeep/multicast_lock');
+      MethodChannel('shiki.picakeep/multicast_lock');
 
   Future<void> acquire() async {
     if (!Platform.isAndroid) {

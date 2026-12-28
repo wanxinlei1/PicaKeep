@@ -3,15 +3,24 @@ import 'dart:typed_data';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/painting.dart';
 import 'package:picakeep/foundation/image_loader/base_image_provider.dart';
+import 'reader_image_limits.dart';
 
 class StreamImageLoadResult {
   const StreamImageLoadResult({
     required this.stream,
     this.expectedTotalBytes,
+    this.cancel,
+    this.onDecodeFailure,
   });
 
   final Stream<List<int>> stream;
   final int? expectedTotalBytes;
+
+  /// Discard a response whose headers arrived before a consumer was admitted.
+  final Future<void> Function()? cancel;
+
+  /// 已读完的字节不可解码时，由实际来源决定是否可以重新读取。
+  final Future<bool> Function()? onDecodeFailure;
 }
 
 class StreamImageAbortSignal {
@@ -33,6 +42,11 @@ class StreamImageProvider extends BaseImageProvider<StreamImageProvider> {
   final FutureOr<StreamImageLoadResult> Function()? loadWithProgress;
   final String imageKey;
   final StreamImageAbortSignal? abortSignal;
+  StreamImageLoadResult? _lastLoad;
+
+  @override
+  Future<bool> recoverDecodeFailure(Object error) async =>
+      await _lastLoad?.onDecodeFailure?.call() ?? false;
 
   StreamImageProvider(this.loader, this.imageKey, {this.abortSignal})
       : loadWithProgress = null;
@@ -40,6 +54,9 @@ class StreamImageProvider extends BaseImageProvider<StreamImageProvider> {
   StreamImageProvider.withProgress(this.loadWithProgress, this.imageKey,
       {this.abortSignal})
       : loader = null;
+
+  @override
+  bool get supportsReaderInputLimits => true;
 
   @override
   String get key => imageKey;
@@ -54,14 +71,37 @@ class StreamImageProvider extends BaseImageProvider<StreamImageProvider> {
     if (abortSignal?.isAborted == true) {
       throw StateError('Image load aborted');
     }
+    final limits = ReaderImageReadLimits.current;
+    limits?.check(0);
     final result = loadWithProgress == null
         ? StreamImageLoadResult(stream: await loader!())
         : await loadWithProgress!();
+    _lastLoad = result;
+    try {
+      limits?.check(result.expectedTotalBytes ?? 0);
+    } catch (_) {
+      if (result.cancel != null) {
+        await result.cancel!();
+      } else {
+        await result.stream.listen((_) {}, onError: (Object _) {}).cancel();
+      }
+      rethrow;
+    }
     final bytesBuilder = BytesBuilder(copy: false);
     var cumulativeBytesLoaded = 0;
     StreamSubscription<List<int>>? subscription;
     final loadCompleter = Completer<Uint8List>();
+    var stopping = false;
+    Future<void> stop(Object error, StackTrace stack) async {
+      if (stopping || loadCompleter.isCompleted) return;
+      stopping = true;
+      await Future<void>.value();
+      try { await subscription?.cancel(); } catch (_) {}
+      bytesBuilder.clear();
+      if (!loadCompleter.isCompleted) loadCompleter.completeError(error, stack);
+    }
     void completeError(Object error, StackTrace stackTrace) {
+      bytesBuilder.clear();
       if (!loadCompleter.isCompleted) {
         loadCompleter.completeError(error, stackTrace);
       }
@@ -70,8 +110,16 @@ class StreamImageProvider extends BaseImageProvider<StreamImageProvider> {
     subscription = result.stream.listen(
       (chunk) {
         if (abortSignal?.isAborted == true) {
-          unawaited(subscription?.cancel());
-          completeError(StateError('Image load aborted'), StackTrace.current);
+          unawaited(stop(StateError('Image load aborted'), StackTrace.current));
+          return;
+        }
+        if (stopping || loadCompleter.isCompleted) return;
+        try {
+          limits?.check(cumulativeBytesLoaded + chunk.length);
+        } catch (error, stack) {
+          // Do not complete the load (and release its reservation) until the
+          // underlying subscription has really finished cancelling.
+          unawaited(stop(error, stack));
           return;
         }
         bytesBuilder.add(chunk);
@@ -84,25 +132,29 @@ class StreamImageProvider extends BaseImageProvider<StreamImageProvider> {
         );
       },
       onError: (Object error, StackTrace stackTrace) {
-        completeError(error, stackTrace);
+        unawaited(stop(error, stackTrace));
       },
       onDone: () {
-        if (!loadCompleter.isCompleted) {
-          loadCompleter.complete(bytesBuilder.takeBytes());
+        if (!stopping && !loadCompleter.isCompleted) {
+          try {
+            limits?.check(cumulativeBytesLoaded);
+            loadCompleter.complete(bytesBuilder.takeBytes());
+          } catch (error, stack) { completeError(error, stack); }
         }
       },
       cancelOnError: true,
     );
 
     if (abortSignal != null) {
-      unawaited(abortSignal!.aborted.then((_) async {
-        try {
-          await subscription?.cancel();
-        } catch (_) {}
-        completeError(StateError('Image load aborted'), StackTrace.current);
-      }));
+      unawaited(abortSignal!.aborted.then((_) =>
+          stop(StateError('Image load aborted'), StackTrace.current)));
     }
 
+    final cancelled = limits?.cancelled;
+    if (cancelled != null && !identical(cancelled, abortSignal?.aborted)) {
+      unawaited(cancelled.then((_) =>
+          stop(StateError('Reader image input cancelled'), StackTrace.current)));
+    }
     return loadCompleter.future;
   }
 }

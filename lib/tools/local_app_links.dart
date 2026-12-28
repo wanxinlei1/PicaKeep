@@ -131,11 +131,23 @@ Future<void> handleLocalAppLinks(String url) async {
     if (c != null) foundName = c.name;
   } catch (_) {}
   if (foundName == null) {
-    for (final item in LocalFavoritesManager().allComics()) {
-      if (item.comic.target == parsed.rawId &&
-          item.comic.type == parsed.favType) {
-        foundName = item.comic.name;
-        break;
+    // 深链入口原来**完全没有**初始化收藏库：`allComics()` 直接读句柄，未 ready
+    // 时读到空列表，于是"明明收藏过"却提示未找到。这里补就绪：`ensureReady()`
+    // 已 ready 时只等一次上下文租约（深链可能连续触发/系统重投，不能每次重开
+    // 两库），未 ready 时才真正初始化。
+    final favorites = LocalFavoritesManager();
+    try {
+      await favorites.ensureReady();
+    } catch (_) {
+      // 收藏库打不开不该让深链整条失效：下面按"未找到"正常提示。
+    }
+    if (favorites.isStorageReady) {
+      for (final item in favorites.allComics()) {
+        if (item.comic.target == parsed.rawId &&
+            item.comic.type == parsed.favType) {
+          foundName = item.comic.name;
+          break;
+        }
       }
     }
   }
@@ -176,7 +188,7 @@ Future<void> handleLocalAppLinks(String url) async {
 /// 会被整段塞进 JSON success envelope，在主线程逐字符转义，造成数秒级 ANR。
 /// 原生侧先按 MIME 过滤非纯文本、再按 [maxChars] 截断后才返回，envelope 极小。
 const MethodChannel _clipboardChannel =
-    MethodChannel('lingxue.picakeep/clipboard');
+    MethodChannel('shiki.picakeep/clipboard');
 
 Future<String?> _readClipboardTextTruncated({int maxChars = 10000}) async {
   try {

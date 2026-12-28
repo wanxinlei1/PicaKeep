@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:crypto/crypto.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/foundation.dart' show visibleForTesting;
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/ai/ai_attachments.dart';
 import 'package:picakeep/foundation/ai/ai_settings.dart';
@@ -294,6 +295,11 @@ class LlmResponse {
 class LlmClient {
   LlmClient._();
 
+  @visibleForTesting
+  static Dio Function()? dioFactoryForTesting;
+  @visibleForTesting
+  static Future<void> Function()? beforeDispatchForTesting;
+
   /// DeepSeek 模板下 Base URL 留空时的官方默认地址。
   static const _deepseekDefaultBaseUrl = 'https://api.deepseek.com';
 
@@ -307,7 +313,9 @@ class LlmClient {
     void Function(String delta)? onReasoningDelta,
     void Function(String delta)? onContentDelta,
     CancelToken? cancelToken,
+    bool Function()? beforeDispatch,
   }) async {
+    if (cancelToken?.isCancelled == true) return const LlmResponse();
     final template = appdata.settings[aiProviderTemplateSettingIndex];
     var baseUrl = appdata.settings[aiBaseUrlSettingIndex].trim();
     if (baseUrl.isEmpty && template == 'deepseek') {
@@ -326,13 +334,16 @@ class LlmClient {
       return const LlmResponse(error: 'Model ID 未配置，请在设置中填写');
     }
 
-    final dio = logDio();
-
     // 构建请求体（15轮03号计划：改用 toRequestJson，带图消息展开为 parts；
     // 存档路径仍走 toJson，见 ai_conversation_store.dart）
     final requestMessages = <Map<String, dynamic>>[];
     for (final m in messages) {
-      requestMessages.add(await m.toRequestJson());
+      if (cancelToken?.isCancelled == true) return const LlmResponse();
+      final serialized = await m.toRequestJson();
+      // Attachment reads yield to stop/delete/steer. Never dispatch a request
+      // merely because its serialization began before the owner was cancelled.
+      if (cancelToken?.isCancelled == true) return const LlmResponse();
+      requestMessages.add(serialized);
     }
     final requestBody = <String, dynamic>{
       'model': modelId,
@@ -385,6 +396,15 @@ class LlmClient {
         ? baseUrl
         : '${baseUrl.replaceAll(RegExp(r'/+$'), '')}/chat/completions';
 
+    if (cancelToken?.isCancelled == true) return const LlmResponse();
+    final dio = dioFactoryForTesting?.call() ?? logDio();
+    final dispatchGate = beforeDispatchForTesting;
+    if (dispatchGate != null) await dispatchGate();
+    if (cancelToken?.isCancelled == true) return const LlmResponse();
+    if (beforeDispatch?.call() == false) {
+      return const LlmResponse(error: '封面来源或视觉设置已改变，未发送本次模型请求');
+    }
+
     if (wantStream) {
       return _chatStreaming(
         dio,
@@ -405,9 +425,11 @@ class LlmClient {
 
     // 发送请求
     try {
+      if (cancelToken?.isCancelled == true) return const LlmResponse();
       final response = await dio.post<Map<String, dynamic>>(
         endpoint,
         data: requestBody,
+        cancelToken: cancelToken,
         options: Options(
           headers: {
             'Authorization': 'Bearer $apiKey',
@@ -478,6 +500,7 @@ class LlmClient {
         usage: usage,
       );
     } on DioException catch (e) {
+      if (e.type == DioExceptionType.cancel) return const LlmResponse();
       return LlmResponse(error: e.message ?? 'Network error: $e');
     } catch (e) {
       return LlmResponse(error: '未知错误: $e');
@@ -502,6 +525,7 @@ class LlmClient {
     CancelToken? cancelToken,
   }) async {
     try {
+      if (cancelToken?.isCancelled == true) return const LlmResponse();
       final response = await dio.post<ResponseBody>(
         endpoint,
         data: requestBody,
@@ -675,7 +699,7 @@ class LlmClient {
       count++;
       buffer
         ..write(m.content ?? '')
-        ..write(' ');
+        ..write('\u0000');
     }
     final chars = buffer.length;
     final hash = aiDiagnosticSha256(buffer.toString());

@@ -29,7 +29,8 @@ void main() {
     await pump(tester, streaming: false, hasContent: true);
     expect(find.text('思考过程'), findsOneWidget);
     expect(contentVisible(tester), isFalse);
-    expect(find.byIcon(Icons.chevron_right), findsOneWidget);
+    // 111 号计划 v8：提示行外壳的折叠箭头是 expand_more（旧版是 chevron_right）。
+    expect(find.byIcon(Icons.expand_more), findsOneWidget);
 
     await tester.tap(find.text('思考过程'));
     await tester.pumpAndSettle();
@@ -37,10 +38,10 @@ void main() {
     expect(find.byIcon(Icons.expand_less), findsOneWidget);
   });
 
-  testWidgets('折叠图标为 16px 小图标', (tester) async {
+  testWidgets('折叠图标为 18px 小图标', (tester) async {
     await pump(tester, streaming: false, hasContent: true);
-    final icon = tester.widget<Icon>(find.byIcon(Icons.chevron_right));
-    expect(icon.size, 16);
+    final icon = tester.widget<Icon>(find.byIcon(Icons.expand_more));
+    expect(icon.size, 18);
   });
 
   testWidgets('展开后点内容本身 → 折叠（SelectableText.onTap）', (tester) async {

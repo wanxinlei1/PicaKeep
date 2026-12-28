@@ -192,7 +192,7 @@ Section: graphics
 Priority: optional
 Architecture: ${ARCH}
 Maintainer: PicaComic
-Depends: libgtk-3-0, xvfb, libayatana-appindicator3-1
+Depends: libgtk-3-0, xvfb, libayatana-appindicator3-1, libwebkit2gtk-4.1-0
 Description: 本地漫画阅读器 / 收藏管理器
  有显示器时启动图形界面;无显示器(如 NAS)时终端运行 picakeep
  自动转为后台服务端,网页端管理能力与桌面版完全一致。

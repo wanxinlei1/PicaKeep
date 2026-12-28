@@ -8,16 +8,20 @@ import 'package:picakeep/foundation/ai/ai_conversation_store.dart';
 import 'package:picakeep/foundation/ai/ai_result_item.dart';
 import 'package:picakeep/foundation/app.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 /// 34号计划：AiConversationStore.renameConversation() 单元测试。
 void main() {
   late Directory tempDir;
 
   setUpAll(() {
+    configureCoverLifecycleSqlite();
     tempDir = Directory.systemTemp.createTempSync('ai_conversation_store_test');
     App.dataPath = tempDir.path;
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     tempDir.deleteSync(recursive: true);
   });
 
@@ -162,8 +166,8 @@ void main() {
 
   // ── 15轮03号计划：附件子目录随会话删除/清理同步移除 ─────────────────────
 
-  Directory attachmentsDirOf(String id) => Directory(
-      '${aiAttachmentsRoot()}${Platform.pathSeparator}$id');
+  Directory attachmentsDirOf(String id) =>
+      Directory('${aiAttachmentsRoot()}${Platform.pathSeparator}$id');
 
   test('delete() 同步删除该会话的附件子目录', () async {
     final id = await createConversation();

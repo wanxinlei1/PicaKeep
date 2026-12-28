@@ -7,18 +7,22 @@ import 'package:picakeep/foundation/ai/ai_conversation_store.dart';
 import 'package:picakeep/foundation/ai/llm_client.dart';
 import 'package:picakeep/foundation/app.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 /// 15轮03号计划步骤 19：附件字段（AiChatMessage.attachmentPaths /
 /// LlmMessage.imagePaths）的序列化往返与旧存档兼容。
 void main() {
   late Directory tempDir;
 
   setUpAll(() {
+    configureCoverLifecycleSqlite();
     tempDir =
         Directory.systemTemp.createTempSync('ai_attachment_serialization_');
     App.dataPath = tempDir.path;
   });
 
-  tearDownAll(() {
+  tearDownAll(() async {
+    await closeCoverLifecycleFixture();
     tempDir.deleteSync(recursive: true);
   });
 
@@ -73,8 +77,7 @@ void main() {
     expect(json, {'role': 'user', 'content': '纯文本'});
   });
 
-  test('serializeConversationForTesting 产物含新字段，save→load 一轮字段不丢',
-      () async {
+  test('serializeConversationForTesting 产物含新字段，save→load 一轮字段不丢', () async {
     final displayMessages = [
       AiChatMessage.user('看图', attachmentPaths: const ['conv-s/a.jpg']),
     ];
@@ -106,8 +109,7 @@ void main() {
     final loadedDm =
         (loaded!['displayMessages'] as List).first as Map<String, dynamic>;
     expect(loadedDm['attachmentPaths'], ['conv-s/a.jpg']);
-    final loadedHm =
-        (loaded['history'] as List).first as Map<String, dynamic>;
+    final loadedHm = (loaded['history'] as List).first as Map<String, dynamic>;
     expect(loadedHm['imagePaths'], ['conv-s/a.jpg']);
 
     // 反序列化回内存对象后字段仍在（restore 会重建 system prompt，

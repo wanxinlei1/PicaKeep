@@ -11,6 +11,8 @@ import 'package:picakeep/foundation/history.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:sqlite3/open.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 class _FakePathProvider extends PathProviderPlatform {
   _FakePathProvider(this.root);
 
@@ -114,6 +116,7 @@ void main() {
       appdata.settings[22] = previousPath;
       HistoryManager().dispose();
       LocalFavoritesManager().dispose();
+      await closeCoverLifecycleFixture();
       await root.delete(recursive: true);
     }
   });

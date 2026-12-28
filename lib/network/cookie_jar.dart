@@ -170,6 +170,63 @@ class CookieJarSql {
     }
   }
 
+  /// Clear exactly one host family, including child hosts; never shared parent
+  /// domains such as .net and never another source in the shared NH cookie DB.
+  void deleteDomainAndSubdomains(String host) {
+    final normalized = host.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+    if (normalized.isEmpty || !normalized.contains('.')) {
+      throw ArgumentError('Invalid domain');
+    }
+    _db.execute(
+        "DELETE FROM cookies WHERE lower(ltrim(domain, ' .')) = ? OR lower(ltrim(domain, ' .')) LIKE ?;",
+        [normalized, '%.$normalized']);
+  }
+
+  /// Transaction snapshots are used only by independent per-installation jars.
+  List<Cookie> snapshotAll() => _db
+      .select('SELECT DISTINCT domain FROM cookies;')
+      .expand((row) => _loadWithDomain(row['domain'] as String))
+      .toList();
+  List<Cookie> snapshotDomainAndSubdomains(String host) {
+    final normalized = host.toLowerCase().replaceFirst(RegExp(r'^\.'), '');
+    return _db
+        .select(
+            "SELECT DISTINCT domain FROM cookies WHERE lower(ltrim(domain, ' .')) = ? OR lower(ltrim(domain, ' .')) LIKE ?;",
+            [normalized, '%.$normalized'])
+        .expand((row) => _loadWithDomain(row['domain'] as String))
+        .toList();
+  }
+
+  void restoreDomainAndSubdomains(String host, List<Cookie> cookies) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      deleteDomainAndSubdomains(host);
+      for (final cookie in cookies) {
+        final domain = cookie.domain!.replaceFirst(RegExp(r'^\.'), '');
+        saveFromResponse(Uri.https(domain, cookie.path ?? '/'), [cookie]);
+      }
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
+  void restoreSnapshot(List<Cookie> cookies) {
+    _db.execute('BEGIN IMMEDIATE;');
+    try {
+      _db.execute('DELETE FROM cookies;');
+      for (final cookie in cookies) {
+        final domain = cookie.domain!.replaceFirst(RegExp(r'^\.'), '');
+        saveFromResponse(Uri.https(domain, cookie.path ?? '/'), [cookie]);
+      }
+      _db.execute('COMMIT;');
+    } catch (_) {
+      _db.execute('ROLLBACK;');
+      rethrow;
+    }
+  }
+
   void deleteAll() {
     _db.execute('DELETE FROM cookies;');
   }

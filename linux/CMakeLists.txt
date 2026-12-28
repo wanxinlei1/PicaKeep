@@ -7,7 +7,7 @@ project(runner LANGUAGES CXX)
 set(BINARY_NAME "picakeep")
 # The unique GTK application identifier for this application. See:
 # https://wiki.gnome.org/HowDoI/ChooseApplicationID
-set(APPLICATION_ID "lingxue.picakeep")
+set(APPLICATION_ID "shiki.picakeep")
 
 # Explicitly opt in to modern CMake behaviors to avoid warnings with recent
 # versions of CMake.
@@ -110,7 +110,7 @@ install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/resources/app_icon.png"
   COMPONENT Runtime)
 
 install(FILES "${CMAKE_CURRENT_SOURCE_DIR}/runner/resources/app_icon.png"
-  RENAME "lingxue.picakeep.png"
+  RENAME "shiki.picakeep.png"
   DESTINATION "${INSTALL_BUNDLE_DATA_DIR}/icons/hicolor/512x512/apps"
   COMPONENT Runtime)
 

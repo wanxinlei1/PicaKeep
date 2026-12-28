@@ -1,0 +1,209 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏夹菜单 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 本屏局部样式只写布局尺寸；颜色 / 字号 / 圆角 / 阴影全部走 tokens.css 变量。
+
+     背景页是收藏页（.backdrop--favorites），与 new-folder.html、multi-select.html
+     三屏结构完全一致：顶栏 → 网络收藏区 → 操作按钮行 → 分组 chip 行 → 双列夹网格。
+     基座 app.css 没有的两个细节（夹卡片右侧的 ⋮、略紧凑的 chip 内边距）在局部补，
+     不改进 app.css。 */
+
+  /* 收藏页背景的共用样式（紧凑 chip 内边距、夹网格上留白、64 高的夹卡片、⋮ 槽位）
+     已回填到基座 app.css 的 .chipbar .chip / .folders / .folders__grid .folder /
+     .folder__more。本屏只写「⋮ 按下态」和菜单锚点这两个本屏独有的部分。 */
+
+  /* 卡片与 ⋮ 的按下态（菜单正锚定在「单行本」卡片的 ⋮ 下方） */
+  .folder.is-pressed {
+    border-color: var(--color-line-strong);
+    background: var(--color-surface-2);
+  }
+
+  /* ── 夹菜单的锚点 ─────────────────────────────────────────────────────
+     菜单贴在「单行本」卡片 ⋮ 的右下方：⋮ 的按下圆底在 y≈464–500，菜单从
+     508 起、右边与屏幕边距对齐（390 宽下菜单左边缘 158，不出屏）。
+
+     这个 top 是按上面的固定结构算出来的（54 状态栏 + 64 顶栏 + 36 分区标题 +
+     132 网络源 + 80 操作行 + 60 chip 行 + 24 网格上留白 + 64 卡片行 + 8 间距）；
+     收藏页各段高度不随宽度变化，375 / 430 宽下依然贴住 ⋮。 */
+  .folder-menu {
+    top: 508px;
+    right: var(--gutter);
+    /* 短屏（如 375 × 667）时 top 不动，靠 max-height 让菜单自己滚，不顶出屏幕 */
+    max-height: calc(100vh - 508px - 24px);
+    overflow-y: auto;
+    overscroll-behavior: contain;
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：收藏页（被遮罩压暗，只作场景说明）。当前分组：默认 -->
+  <div class="backdrop backdrop--favorites">
+    <header class="topbar">
+      <div class="topbar__heading">
+        <h1 class="topbar__title">收藏</h1>
+        <p class="topbar__sub">4 个分组 · 9 个收藏夹</p>
+      </div>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+      </span>
+    </header>
+
+    <!-- 网络收藏区：6 个平台源，双列 -->
+    <section class="section">
+      <div class="section__head">
+        <h2 class="section__title">网络</h2>
+        <span class="section__count">6 个平台</span>
+      </div>
+      <div class="net-list">
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Picacg</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">E-Hentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">禁漫</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Nhentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Pixiv</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Komiic</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+      </div>
+    </section>
+
+    <!-- 操作按钮行：新建 / 搜索 / 排序 / 更新信息 / 档位 -->
+    <div class="actions">
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-folder-new"></use></svg>
+        新建
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+        搜索
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-sort"></use></svg>
+        排序
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-refresh"></use></svg>
+        更新信息
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-grid"></use></svg>
+        档位
+      </span>
+    </div>
+
+    <!-- 分组 chip 行（当前：默认） -->
+    <div class="chipbar">
+      <div class="chipbar__scroll">
+        <span class="chip is-active">
+          <svg class="chip__star" width="16" height="16"><use href="icons.svg#i-star"></use></svg>
+          默认
+        </span>
+        <span class="chip">禁漫</span>
+        <span class="chip">自建</span>
+        <span class="chip">E-Hentai</span>
+      </div>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-tune"></use></svg>
+      </span>
+    </div>
+
+    <!-- 双列夹网格：默认分组的 2 个收藏夹，「单行本」的 ⋮ 处于按下态 -->
+    <div class="folders">
+      <ul class="folders__grid">
+        <li>
+          <div class="folder">
+            <svg class="folder__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+            <span class="folder__name">全部收藏</span>
+            <span class="folder__count">42</span>
+            <span class="folder__more"><svg width="18" height="18"><use href="icons.svg#i-more-v"></use></svg></span>
+          </div>
+        </li>
+        <li>
+          <div class="folder is-pressed">
+            <svg class="folder__icon" width="18" height="18"><use href="icons.svg#i-folder"></use></svg>
+            <span class="folder__name">单行本</span>
+            <span class="folder__count">18</span>
+            <span class="folder__more is-pressed"><svg width="18" height="18"><use href="icons.svg#i-more-v"></use></svg></span>
+          </div>
+        </li>
+      </ul>
+    </div>
+
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：收藏夹 ⋮ 菜单，贴在「单行本」卡片 ⋮ 的右下方 -->
+  <div class="menu folder-menu" role="menu" aria-label="收藏夹操作">
+    <div class="menu__head">收藏夹 <strong>单行本</strong> · 18 本</div>
+
+    <a class="menu__item" role="menuitem" href="new-folder.html">
+      <svg width="18" height="18"><use href="icons.svg#i-edit"></use></svg>
+      重命名
+    </a>
+    <button class="menu__item" type="button" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-refresh"></use></svg>
+      更新卡片信息
+    </button>
+    <a class="menu__item" role="menuitem" href="move-picker.html">
+      <svg width="18" height="18"><use href="icons.svg#i-folder-move"></use></svg>
+      移动到分组
+      <span class="menu__hint">3 个可选</span>
+    </a>
+    <a class="menu__item" role="menuitem" href="copy-picker.html">
+      <svg width="18" height="18"><use href="icons.svg#i-copy"></use></svg>
+      复制到分组
+    </a>
+
+    <hr class="menu__sep">
+
+    <button class="menu__item menu__item--danger" type="button" role="menuitem">
+      <svg width="18" height="18"><use href="icons.svg#i-trash"></use></svg>
+      删除
+    </button>
+  </div>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

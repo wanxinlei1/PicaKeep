@@ -1,0 +1,246 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏 · 新建 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* ── 新建弹窗：胶囊切换「收藏夹 / 分组」───────────────────────── */
+  .scrim {
+    position: fixed;
+    inset: 0;
+    background: rgba(0, 0, 0, .55);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: var(--space-5);
+    z-index: 40;
+  }
+
+  .sheet {
+    width: 100%;
+    max-width: 342px;
+    padding: var(--space-5) var(--space-4) var(--space-4);
+    border-radius: var(--radius-xl);
+    background: var(--color-surface-2);
+    border: 1px solid var(--color-line-strong);
+    box-shadow: var(--shadow-lg);
+  }
+
+  /* 胶囊切换：两个状态，选中项用 surface-3 抬起来 */
+  .segmented {
+    display: grid;
+    grid-template-columns: 1fr 1fr;
+    gap: 2px;
+    padding: 3px;
+    margin: 0 0 var(--space-4);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+  }
+  .segmented__btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 6px;
+    min-height: 44px;
+    border: 0;
+    border-radius: var(--radius-sm);
+    background: transparent;
+    color: var(--color-muted);
+    font-family: inherit;
+    font-size: var(--text-md);
+    font-weight: 500;
+    cursor: pointer;
+    transition: background var(--dur) var(--ease), color var(--dur) var(--ease);
+  }
+  .segmented__btn:hover { color: var(--color-text); }
+  .segmented__btn[aria-selected="true"] {
+    background: var(--color-surface-3);
+    color: var(--color-text);
+    font-weight: 600;
+  }
+  .segmented__btn:focus-visible { outline: 2px solid var(--color-primary); outline-offset: 1px; }
+
+  .sheet__title {
+    margin: 0 0 var(--space-1);
+    font-size: var(--text-lg);
+    font-weight: 600;
+    letter-spacing: -0.01em;
+  }
+  .sheet__desc {
+    margin: 0 0 var(--space-4);
+    font-size: var(--text-sm);
+    line-height: 1.55;
+    color: var(--color-muted);
+  }
+
+  .field {
+    margin: 0 0 var(--space-2);
+  }
+  .field__label {
+    display: block;
+    margin-bottom: 6px;
+    font-size: var(--text-sm);
+    color: var(--color-text-2);
+  }
+  .field__input {
+    width: 100%;
+    min-height: 48px;
+    padding: 0 var(--space-3);
+    border: 1px solid var(--color-line-strong);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    color: var(--color-text);
+    font-family: inherit;
+    font-size: var(--text-base);
+    /* 真实现是 60 字上限，这里给出同样的量级提示 */
+  }
+  .field__input::placeholder { color: var(--color-muted); }
+  .field__input:focus {
+    outline: none;
+    border-color: var(--color-primary);
+    box-shadow: 0 0 0 3px rgba(201, 169, 180, .18);
+  }
+  .field__meta {
+    display: flex;
+    justify-content: space-between;
+    gap: var(--space-2);
+    margin: 6px 0 0;
+    font-size: var(--text-xs);
+    color: var(--color-muted);
+    font-variant-numeric: tabular-nums;
+  }
+
+  /* 目标分组：如果当前在某个分组里，新建的夹默认放进去 */
+  .target {
+    display: flex;
+    align-items: center;
+    gap: var(--space-2);
+    margin: var(--space-3) 0 0;
+    padding: var(--space-2) var(--space-3);
+    border-radius: var(--radius-md);
+    background: var(--color-surface);
+    border: 1px solid var(--color-line);
+    font-size: var(--text-sm);
+    color: var(--color-muted);
+  }
+  .target strong { color: var(--color-text-2); font-weight: 600; }
+
+  .sheet__actions {
+    display: flex;
+    gap: var(--space-2);
+    margin-top: var(--space-5);
+  }
+  .sheet__actions .btn { flex: 1; justify-content: center; }
+</style>
+</head>
+<body>
+<div class="screen" aria-hidden="true">
+
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <header class="topbar">
+    <a class="topbar__back" href="favorites-home.html" aria-label="返回">
+      <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+    </a>
+    <div>
+      <h1 class="topbar__title">收藏</h1>
+      <p class="topbar__sub">本地 · 默认分组 · 7 个收藏夹</p>
+    </div>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn" type="button" aria-label="搜索收藏">
+      <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+    </button>
+  </header>
+
+  <section class="section" aria-labelledby="net-title">
+    <div class="section__head">
+      <h2 class="section__title" id="net-title">网络收藏</h2>
+      <span class="section__count">6 个来源</span>
+    </div>
+    <nav class="net-list">
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Picacg</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">E-Hentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">禁漫</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Nhentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Pixiv</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Komiic</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+    </nav>
+  </section>
+</div>
+
+<!-- ── 新建弹窗：默认停在"新建收藏夹"，可一键切到"新建分组" ── -->
+<div class="scrim">
+  <div class="sheet" role="dialog" aria-modal="true" aria-labelledby="sheet-title">
+
+    <div class="segmented" role="tablist" aria-label="新建什么">
+      <button class="segmented__btn" type="button" role="tab" aria-selected="true">
+        <svg width="16" height="16"><use href="icons.svg#i-folder"></use></svg>
+        收藏夹
+      </button>
+      <button class="segmented__btn" type="button" role="tab" aria-selected="false">
+        <svg width="16" height="16"><use href="icons.svg#i-folder-new"></use></svg>
+        分组
+      </button>
+    </div>
+
+    <h2 class="sheet__title" id="sheet-title">新建收藏夹</h2>
+    <p class="sheet__desc">收藏夹用来装漫画；分组用来归类收藏夹。</p>
+
+    <label class="field">
+      <span class="field__label">收藏夹名称</span>
+      <input class="field__input" type="text" placeholder="例如：单行本" value="">
+    </label>
+    <p class="field__meta">
+      <span>不能与同组内的收藏夹重名</span>
+      <span>0 / 60</span>
+    </p>
+
+    <p class="target">
+      <svg width="16" height="16"><use href="icons.svg#i-folder"></use></svg>
+      将建在 <strong>默认</strong> 分组
+    </p>
+
+    <div class="sheet__actions">
+      <a class="btn btn--ghost" href="favorites-home.html">取消</a>
+      <button class="btn btn--primary" type="button">新建</button>
+    </div>
+  </div>
+</div>
+</body>
+</html>

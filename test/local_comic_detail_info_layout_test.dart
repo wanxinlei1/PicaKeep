@@ -229,46 +229,72 @@ void main() {
   });
 
   group('local detail search keyword contract', () {
-    test('keeps EH namespace separate and quotes whitespace values', () {
+    // 2026-12-02 32 号计划 §13：旧契约 EH/NH 拼 `namespace:"value"` 已被显式推翻。
+    // 现在默认（译文模式）只填译文，不带 namespace、不带引号。
+    test('defaults to translated text without namespace or quotes (V17)', () {
       expect(
         buildLocalInfoSearchKeyword(
-          source: DownloadType.ehentai,
+          displayText: '伊落玛丽',
+          rawValue: 'mari iochi',
+          rawNamespace: 'character',
+        ),
+        '伊落玛丽',
+      );
+      expect(
+        buildLocalInfoSearchKeyword(
           displayText: '狐女',
           rawValue: 'fox girl',
           rawNamespace: 'artist',
         ),
-        'artist:"fox girl"',
+        '狐女',
       );
     });
 
-    test('normalizes a legacy flat namespace without duplicating it', () {
+    test('raw mode returns plain original value without namespace (V18)', () {
       expect(
         buildLocalInfoSearchKeyword(
-          source: DownloadType.nhentai,
+          displayText: '伊落玛丽',
+          rawValue: 'mari iochi',
+          rawNamespace: 'character',
+          preferTranslated: false,
+        ),
+        'mari iochi',
+      );
+      // 旧调用方可能传扁平 `namespace:value`：原文模式防御性剥一层前缀，
+      // 避免搜索词带 `character:`。
+      expect(
+        buildLocalInfoSearchKeyword(
           displayText: '狐女',
           rawValue: 'Artists:fox girl',
           rawNamespace: 'Artists',
+          preferTranslated: false,
         ),
-        'Artists:"fox girl"',
+        'fox girl',
       );
     });
 
     test('metadata and empty values stay plain or inert', () {
       expect(
         buildLocalInfoSearchKeyword(
-          source: DownloadType.ehentai,
           displayText: '123',
         ),
         '123',
       );
       expect(
         buildLocalInfoSearchKeyword(
-          source: DownloadType.nhentai,
           displayText: '未知',
           rawValue: ' ',
           rawNamespace: 'artist',
         ),
         isEmpty,
+      );
+      expect(
+        buildLocalInfoSearchKeyword(
+          displayText: '中文标签',
+          rawValue: '中文标签',
+          preferTranslated: false,
+        ),
+        '中文标签',
       );
     });
   });

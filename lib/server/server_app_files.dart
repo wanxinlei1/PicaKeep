@@ -65,6 +65,25 @@ extension ServerAppFiles on PicaKeepAdminServer {
   }
 
   Future<Response> _fileResponse(Request request, String filePath) async {
+    // HTTP正文可能订阅较晚；从响应构造到消费/取消都保持派生文件使用权。
+    final release = DerivedImageStore.protectPath(filePath);
+    try {
+      final response = await _unleasedFileResponse(request, filePath);
+      Stream<List<int>> leasedBody() async* {
+        try {
+          yield* response.read();
+        } finally {
+          release();
+        }
+      }
+      return response.change(body: leasedBody());
+    } catch (_) {
+      release();
+      rethrow;
+    }
+  }
+
+  Future<Response> _unleasedFileResponse(Request request, String filePath) async {
     final directFile = File(filePath);
 
     if (await directFile.exists()) {

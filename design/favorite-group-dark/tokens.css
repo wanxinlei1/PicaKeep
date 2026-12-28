@@ -1,0 +1,89 @@
+/* 收藏页分组 UI · 深色版设计变量
+ *
+ * 配色来自参考图 reference.png（2151×1600 深色编辑器界面）实测取色：
+ *   #161618 56%  → 页面底色（不是纯黑，带一点冷灰）
+ *   #222226 16%  → 次一级表面 / 分组块
+ *   #333336 17%  → 卡片、输入框、浮起的块
+ *   #F1EBE7  5%  → 主文字（暖白，不是纯白）
+ *   #D0C0C1  3%  → 次一级文字（暖灰带一点粉）
+ *   #7E6775  3%  → 描边、图标、低饱和点缀（藕灰）
+ *
+ * 气质：深色、低饱和、暖白文字 + 藕灰点缀。层级靠"表面色逐级变亮"拉开，
+ * 不靠阴影（深色底上阴影几乎看不见）。圆角偏小、偏克制。
+ */
+
+:root {
+  /* ── 颜色：按角色定义 ────────────────────────────────────────── */
+  --color-bg: #161618;              /* 页面底色 */
+  --color-surface: #1d1d20;         /* 顶部块、底栏这种"贴边"表面 */
+  --color-surface-2: #222226;       /* 分组块、输入框 */
+  --color-surface-3: #333336;       /* 卡片、选中的胶囊 */
+  --color-surface-4: #3d3d41;       /* 悬浮层、按下态 */
+
+  --color-text: #f1ebe7;            /* 主文字：暖白 */
+  --color-text-2: #d0c0c1;          /* 次一级文字：暖灰带粉 */
+  --color-muted: #a2969a;           /* 说明文字；深底上仍 ≥ 4.5:1 */
+  --color-line: #2e2e31;            /* 分割线（比表面亮一档就够） */
+  --color-line-strong: #3e3e43;     /* 卡片描边 */
+
+  --color-primary: #c9a9b4;         /* 主色：把参考图的藕灰提到可做强调的亮度 */
+  --color-primary-ink: #1a1416;     /* 主色上的文字 */
+  --color-accent: #7e6775;          /* 参考图里的藕灰，做低饱和点缀 */
+  --color-accent-soft: #2c2429;     /* 藕灰的极暗版，做选中底 */
+
+  --color-success: #8fae9a;
+  --color-warning: #c9a86a;
+  --color-danger: #c9787a;
+
+  /* ── 字体 ────────────────────────────────────────────────────── */
+  --font-sans: -apple-system, BlinkMacSystemFont, "PingFang SC",
+    "HarmonyOS Sans SC", "MiSans", "Microsoft YaHei", system-ui, sans-serif;
+  --font-display: var(--font-sans);
+  --font-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+
+  /* ── 字号阶梯（1.25）─────────────────────────────────────────── */
+  --text-xs: 11px;
+  --text-sm: 12.5px;
+  --text-md: 14px;
+  --text-base: 15px;
+  --text-lg: 17px;
+  --text-xl: 20px;
+  --text-2xl: 25px;
+
+  /* ── 间距（4 / 8 的倍数）────────────────────────────────────── */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 24px;
+  --space-6: 32px;
+  --space-7: 48px;
+
+  /* ── 圆角：偏克制，不用大圆角 ───────────────────────────────── */
+  --radius-xs: 6px;
+  --radius-sm: 8px;
+  --radius-md: 10px;
+  --radius-lg: 14px;
+  --radius-xl: 18px;
+  --radius-full: 999px;
+
+  /* ── 阴影：深色底上只留很轻的一层，主要靠表面色分层 ─────────── */
+  --shadow-sm: 0 1px 2px rgba(0, 0, 0, 0.4);
+  --shadow-md: 0 6px 18px rgba(0, 0, 0, 0.45);
+  --shadow-lg: 0 18px 48px rgba(0, 0, 0, 0.55);
+
+  /* ── 动效 ────────────────────────────────────────────────────── */
+  --ease: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --dur: 200ms;
+
+  /* ── 布局 ────────────────────────────────────────────────────── */
+  --status-bar: 54px;
+  --home-indicator: 34px;
+  --gutter: 16px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur: 0ms;
+  }
+}

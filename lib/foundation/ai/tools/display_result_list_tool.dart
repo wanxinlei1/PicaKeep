@@ -1,4 +1,5 @@
 import '../ai_sources.dart';
+import '../ai_js_sources.dart';
 import '../ai_tool.dart';
 import '../ai_result_item.dart';
 
@@ -16,69 +17,79 @@ class DisplayResultListTool extends AiTool {
       '若返回零结果，不得重试或编造条目；工具成功前不得向用户声称清单已展示。';
 
   @override
-  Map<String, Object?> get parametersSchema => const {
+  Map<String, Object?> get parametersSchema => <String, Object?>{
         'type': 'object',
-        'properties': {
-          'items': {
+        'properties': <String, Object?>{
+          'items': <String, Object?>{
             'type': 'array',
             'description': '要展示的漫画条目列表。每项应包含尽可能多的字段：'
                 'id（漫画ID）、title（标题）、author（作者）、'
-                'coverUrl（封面URL）、source（来源：picacg/jm/ehentai/nhentai）、'
+                'coverUrl（封面URL）、source（来源：picacg/jm/ehentai/nhentai/pixiv/komiic，'
+                '或当前给 AI 用的 JS 自定源 custom_js_<key>）、'
                 'tags（标签数组）、availability（可用性信息，可选）。',
-            'items': {
+            'items': <String, Object?>{
               'type': 'object',
-              'properties': {
-                'id': {
+              'properties': <String, Object?>{
+                'id': <String, Object?>{
                   'type': 'string',
                   'description': '必填，漫画唯一标识；URL 或数字 ID 均可。',
                 },
-                'title': {
+                'title': <String, Object?>{
                   'type': 'string',
                   'description': '必填，可展示的漫画标题。',
                 },
-                'author': {
+                'author': <String, Object?>{
                   'type': 'string',
                 },
-                'coverUrl': {
+                'coverUrl': <String, Object?>{
                   'type': 'string',
                 },
-                'source': {
+                'source': <String, Object?>{
                   'type': 'string',
-                  'enum': [
+                  'enum': <String>[
                     aiSourcePicacg,
                     aiSourceJm,
                     aiSourceEhentai,
                     aiSourceNhentai,
+                    aiSourcePixiv,
+                    aiSourceKomiic,
+                    // 127 号计划：当前给 AI 用的 JS 自定源动态追加在内置 6 源之后
+                    // （与 `orderedAiSourceKeys` 同序）。未激活 / 未勾选 / 停用
+                    // 的源不进 enum；条目解码本身走 `normalizeAiSource`（接受
+                    // 合法 JS 源形态，不依赖启用状态），本工具只做展示不取数。
+                    ...aiActiveJsSourceKeys(),
                   ],
-                  'description': '来源：picacg / jm / ehentai / nhentai',
+                  'description': '来源：picacg / jm / ehentai / nhentai / '
+                      'pixiv / komiic；当前给 AI 用的 JS 自定源用 '
+                      'custom_js_<key>（如 custom_js_wnacg）',
                 },
-                'tags': {
+                'tags': <String, Object?>{
                   'type': 'array',
                   'items': {'type': 'string'},
                 },
-                'availability': {
+                'availability': <String, Object?>{
                   'type': 'object',
-                  'properties': {
+                  'properties': <String, Object?>{
                     'remoteDownloaded': {'type': 'boolean'},
                     'localDownloaded': {'type': 'boolean'},
                     'favorited': {'type': 'boolean'},
                     'summary': {'type': 'string'},
-                    'states': {
+                    'states': <String, Object?>{
                       'type': 'array',
-                      'items': {'type': 'string'},
+                      'items': <String, Object?>{'type': 'string'},
                     },
                   },
                 },
               },
-              'required': ['id', 'title'],
+              'required': <String>['id', 'title'],
             },
           },
-          'label': {
+          'label': <String, Object?>{
             'type': 'string',
             'description': '清单标签（可选），如"原神可莉·非R18G"，会显示在清单标题中。',
           },
         },
-        'required': ['items'],
+        'required': <String>['items'],
       };
 
   @override

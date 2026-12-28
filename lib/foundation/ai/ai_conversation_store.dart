@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'ai_attachments.dart';
 import 'ai_conversation.dart';
+import 'ai_cover_owners.dart';
 import 'ai_prompt_tags.dart';
 import 'ai_sources.dart';
 import 'llm_client.dart';
@@ -43,6 +44,9 @@ class AiConversationMeta {
 /// 对话持久化存储（纯静态方法）
 class AiConversationStore {
   AiConversationStore._();
+
+  @visibleForTesting
+  static Future<void> Function(String id)? afterConversationReadForTesting;
 
   static const int _maxConversations = 50;
 
@@ -84,7 +88,9 @@ class AiConversationStore {
       if (!await file.exists()) return null;
 
       final content = await file.readAsString();
-      return jsonDecode(content) as Map<String, dynamic>;
+      final data = jsonDecode(content) as Map<String, dynamic>;
+      await afterConversationReadForTesting?.call(id);
+      return data;
     } catch (e) {
       print('Failed to load conversation $id: $e');
       return null;
@@ -189,8 +195,10 @@ class AiConversationStore {
       final indexFile = File(_indexPath);
       await indexFile
           .writeAsString(jsonEncode(index.map((m) => m.toJson()).toList()));
+      await syncAiConversationCoverOwnerAfterStorageChange(id);
     } catch (e) {
       print('Failed to save conversation $id: $e');
+      await markAiConversationCoverOwnerFailed(id);
     }
   }
 
@@ -250,8 +258,10 @@ class AiConversationStore {
       final indexFile = File(_indexPath);
       await indexFile
           .writeAsString(jsonEncode(index.map((m) => m.toJson()).toList()));
+      await syncAiConversationCoverOwnerAfterStorageChange(id, deleted: true);
     } catch (e) {
       print('Failed to delete conversation $id: $e');
+      await markAiConversationCoverOwnerFailed(id);
     }
   }
 
@@ -297,6 +307,8 @@ class AiConversationStore {
         // 15轮03号计划（决策D）：清理超量会话时同步删除附件子目录。
         await deleteAiConversationAttachments(meta.id);
         index.removeWhere((m) => m.id == meta.id);
+        await syncAiConversationCoverOwnerAfterStorageChange(meta.id,
+            deleted: true);
       }
     } catch (e) {
       print('Failed to prune conversations: $e');
@@ -374,11 +386,26 @@ class AiConversationStore {
       aiSourceJm,
       aiSourceEhentai,
       aiSourceNhentai,
+      // 第十八轮新增源：漏加的后果是「长期来源限定」里选了 pixiv/komiic 时
+      // 序列化后集合为空 → `_serializeAllowedSources` 返回 null →
+      // 长期来源限制被静默清空（表现为"设了限定却没生效"）。
+      aiSourcePixiv,
+      aiSourceKomiic,
     ];
     final normalized =
         sources.map(normalizeAiSource).whereType<String>().toSet();
     if (normalized.isEmpty) return null;
-    return order.where(normalized.contains).toList(growable: false);
+    // 127 号计划：内置 6 源按固定顺序在前；其余被 normalizeAiSource 接受的来源
+    // （当前只可能是 `custom_js_<key>` 的 JS 自定源）按 key 排序追加。绝不能像
+    // 以前那样只用内置 order 过滤——那会把 `#搜绅士`（custom_js_wnacg）从长期
+    // 来源限制里静默丢掉（设了限定，存盘再读就没了）。排序只求稳定，不依赖
+    // 源注册表 / 显示名；哪些 JS 源当前可用由运行期可见性层再取交集。
+    final builtIns = order.where(normalized.contains).toList(growable: false);
+    final others = normalized
+        .where((source) => !order.contains(source))
+        .toList()
+      ..sort();
+    return <String>[...builtIns, ...others];
   }
 
   /// 反序列化 AiChatMessage

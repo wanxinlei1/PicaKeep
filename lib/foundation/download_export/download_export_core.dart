@@ -6,6 +6,7 @@ import 'package:archive/archive_io.dart';
 import '../archive/archive_errors.dart';
 import '../archive/archive_models.dart';
 import '../archive/archive_reading_service.dart';
+import '../pixiv_library_merge_gate.dart';
 import '../privileged_storage_access.dart';
 import 'download_export_formatter.dart';
 import 'download_export_models.dart';
@@ -13,6 +14,13 @@ import 'download_export_paths.dart';
 
 typedef DownloadExportProgressCallback = void Function(
     DownloadExportProgress progress);
+
+/// 可选能力：交付 sink 若在写入前能确定目标路径，就实现它让 Pixiv 库合并
+/// 的写闸门先拒绝源/目标根内的交付目标。旧 sink 契约保持不变；平台系统
+/// 对话框只在 deliver 内才知道最终路径，无法在本文检查。
+abstract interface class DownloadExportPathAwareArtifactSink {
+  Iterable<String> get deliveryTargetPaths;
+}
 
 class DownloadExportSourceException implements Exception {
   const DownloadExportSourceException(this.message);
@@ -61,6 +69,34 @@ abstract class DownloadExportSourceFile {
     DownloadExportCancellationToken cancellation,
     void Function(int bytes) onBytes,
   );
+}
+
+/// A scanned illustration is a file, never a request to export its siblings.
+class DownloadExportSingleFileSource extends DownloadExportContentSource {
+  const DownloadExportSingleFileSource({required this.filePath});
+
+  final String filePath;
+
+  @override
+  Future<List<DownloadExportSourceFile>> listFiles(
+    DownloadExportCancellationToken cancellation,
+  ) async {
+    cancellation.throwIfCancelled();
+    if (filePath.trim().isEmpty) {
+      throw const DownloadExportSourceException('本地图片路径为空');
+    }
+    if (!await PrivilegedStorageAccess.fileExists(filePath)) {
+      throw const DownloadExportSourceException('本地图片不存在或无法访问');
+    }
+    return [
+      _LocalDownloadExportFile(
+        sourcePath: filePath,
+        relativePath: DownloadExportPathTools.sanitizeSegment(
+          filePath.replaceAll('\\', '/').split('/').last,
+        ),
+      ),
+    ];
+  }
 }
 
 class DownloadExportDirectorySource extends DownloadExportContentSource {
@@ -114,12 +150,13 @@ class DownloadExportDirectorySource extends DownloadExportContentSource {
     final result = <DownloadExportSourceFile>[];
     final usedPaths = <String>{};
     final episodeKeys = episodeFiles.keys.toList()..sort();
-    for (final episodeKey in episodeKeys) {
+    for (var i = 0; i < episodeKeys.length; i++) {
       cancellation.throwIfCancelled();
-      final chapterName = episodeNames.length > 1 &&
-              episodeKey >= 0 &&
-              episodeKey < episodeNames.length
-          ? DownloadExportPathTools.sanitizeSegment(episodeNames[episodeKey])
+      final episodeKey = episodeKeys[i];
+      // 键只用于排序与取组内容，不作 episodeNames 的下标：章名一律按枚举位置
+      // 取，兼容单组 `{0}` 与多组 `{1..N}` 两种键。
+      final chapterName = episodeNames.length > 1 && i < episodeNames.length
+          ? DownloadExportPathTools.sanitizeSegment(episodeNames[i])
           : '';
       final sourcePaths = episodeFiles[episodeKey] ?? const <String>[];
       final sortedPaths = sourcePaths.toList()
@@ -261,7 +298,8 @@ class DownloadExportArchiveSource extends DownloadExportContentSource {
     final entries = <_ArchiveSelection>[];
     if (episodeFiles.isNotEmpty) {
       final keys = episodeFiles.keys.toList()..sort();
-      for (final key in keys) {
+      for (var i = 0; i < keys.length; i++) {
+        final key = keys[i];
         final paths = episodeFiles[key] ?? const <String>[];
         for (final uri in paths) {
           final parsed = parseArchiveUri(uri);
@@ -269,7 +307,8 @@ class DownloadExportArchiveSource extends DownloadExportContentSource {
             throw const DownloadExportSourceException('压缩包条目路径无效');
           }
           entries.add(_ArchiveSelection(
-            chapterIndex: key,
+            // 位置下标而非键：键可能是 `{0}` 或 `{1..N}`，章名按枚举位取。
+            chapterIndex: i,
             entryPath: parsed.entryPath,
           ));
         }
@@ -302,6 +341,7 @@ class DownloadExportArchiveSource extends DownloadExportContentSource {
       var outputPath = DownloadExportPathTools.sanitizeRelativePath(
         selection.entryPath,
       );
+      // chapterIndex 是章节在 episodeNames 中的 0-based 位置（非 Map 键）。
       if (episodeNames.length > 1 &&
           selection.chapterIndex >= 0 &&
           selection.chapterIndex < episodeNames.length) {
@@ -353,6 +393,54 @@ class DownloadExportUnsupportedSource extends DownloadExportContentSource {
 class DownloadExportService {
   const DownloadExportService();
 
+  static Iterable<String> _pixivMergeSourcePaths(
+      DownloadExportContentSource source) sync* {
+    if (source is DownloadExportSingleFileSource) {
+      yield source.filePath;
+    } else if (source is DownloadExportDirectorySource) {
+      yield source.rootPath;
+      for (final files in source.episodeFiles.values) {
+        yield* files;
+      }
+    } else if (source is DownloadExportArchiveSource) {
+      yield source.archivePath;
+    }
+  }
+
+  static void _ensurePixivMergeExportPath(String path, String operation) {
+    final value = path.trim();
+    if (value.isEmpty ||
+        value.startsWith('archive:') ||
+        value.contains('://')) {
+      return;
+    }
+    PixivLibraryMergeGate.ensureWritersAllowed(value, operation: operation);
+  }
+
+  /// 导出源、临时工作区与已知交付目标都在写盘前经过合并闸门；命中即抛
+  /// [PixivLibraryMergeBlocked]，由 exportAndDeliver 的 catch 转成 failure。
+  static void _ensurePixivMergeExportAllowed(
+    List<DownloadExportRequest> requests,
+    DownloadExportArtifactSink sink,
+    Directory? tempRoot,
+  ) {
+    for (final request in requests) {
+      for (final path in _pixivMergeSourcePaths(request.source)) {
+        _ensurePixivMergeExportPath(path, '导出相关源资料');
+      }
+    }
+    _ensurePixivMergeExportPath(
+        tempRoot?.path ?? Directory.systemTemp.path, '创建导出临时工作区');
+    final aware = sink is DownloadExportPathAwareArtifactSink
+        ? sink as DownloadExportPathAwareArtifactSink
+        : null;
+    if (aware != null) {
+      for (final path in aware.deliveryTargetPaths) {
+        _ensurePixivMergeExportPath(path, '交付导出文件');
+      }
+    }
+  }
+
   /// Builds the exact manifest text shared by text delivery, clipboard
   /// copying and the manifest embedded in a content ZIP.
   Future<String> buildManifestText({
@@ -361,6 +449,7 @@ class DownloadExportService {
     DownloadExportCancellationToken? cancellation,
     DownloadExportProgressCallback? onProgress,
     bool omitEmptyOptionalFields = false,
+    DownloadExportStyle style = DownloadExportStyle.style1,
   }) async {
     if (requests.isEmpty || fields.isEmpty) return '';
     final token = cancellation ?? DownloadExportCancellationToken();
@@ -396,6 +485,7 @@ class DownloadExportService {
       records,
       fields,
       omitEmptyOptionalFields: omitEmptyOptionalFields,
+      style: style,
     );
   }
 
@@ -408,6 +498,7 @@ class DownloadExportService {
     DownloadExportProgressCallback? onProgress,
     String? suggestedName,
     Directory? tempRoot,
+    DownloadExportStyle style = DownloadExportStyle.style1,
   }) async {
     final token = cancellation ?? DownloadExportCancellationToken();
     if (requests.isEmpty) {
@@ -431,6 +522,7 @@ class DownloadExportService {
     Directory? workspace;
     File? artifactFile;
     try {
+      _ensurePixivMergeExportAllowed(requests, sink, tempRoot);
       final root = tempRoot ?? Directory.systemTemp;
       workspace = await Directory(
         '${root.path}${Platform.pathSeparator}picakeep_export_${DateTime.now().microsecondsSinceEpoch}',
@@ -448,6 +540,7 @@ class DownloadExportService {
           token: token,
           onProgress: onProgress,
           suggestedName: suggestedName,
+          style: style,
         );
       }
       return await _exportManifest(
@@ -459,6 +552,7 @@ class DownloadExportService {
         token: token,
         onProgress: onProgress,
         suggestedName: suggestedName,
+        style: style,
       );
     } on DownloadExportCancelledException {
       return DownloadExportResult(
@@ -502,6 +596,7 @@ class DownloadExportService {
     required DownloadExportCancellationToken token,
     required DownloadExportProgressCallback? onProgress,
     required String? suggestedName,
+    DownloadExportStyle style = DownloadExportStyle.style1,
   }) async {
     _report(
       onProgress,
@@ -519,6 +614,7 @@ class DownloadExportService {
       fields: fields,
       cancellation: token,
       onProgress: onProgress,
+      style: style,
     );
     await artifactFile.writeAsString(content, encoding: utf8, flush: true);
     token.throwIfCancelled();
@@ -553,6 +649,7 @@ class DownloadExportService {
     required DownloadExportCancellationToken token,
     required DownloadExportProgressCallback? onProgress,
     required String? suggestedName,
+    DownloadExportStyle style = DownloadExportStyle.style1,
   }) async {
     final records = <DownloadExportManifestRecord>[];
     final failures = <DownloadExportFailure>[];
@@ -595,6 +692,10 @@ class DownloadExportService {
           var sourceFileIndex = 0;
           for (final sourceFile in sourceFiles) {
             token.throwIfCancelled();
+            if (sourceFile is _LocalDownloadExportFile) {
+              _ensurePixivMergeExportPath(
+                  sourceFile.sourcePath, '读取导出源文件');
+            }
             final relativePath = DownloadExportPathTools.uniqueRelativePath(
               '$rootName/${sourceFile.relativePath}',
               usedZipPaths,
@@ -667,6 +768,7 @@ class DownloadExportService {
           records,
           DownloadExportFieldConfiguration.compact(),
           omitEmptyOptionalFields: true,
+          style: style,
         ),
         encoding: utf8,
         flush: true,

@@ -1,0 +1,22 @@
+名称: aria2
+版本: 1.37.0
+官方制品: aria2-1.37.0-win-64bit-build1.zip (2,475,379 B)
+官方制品 SHA256: 67D015301EEF0B612191212D564C5BB0A14B5B9C4796B76454276A4D28D9B288
+下载地址: https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0-win-64bit-build1.zip
+aria2c.exe 字节数: 5649408
+aria2c.exe SHA256: BE2099C214F63A3CB4954B09A0BECD6E2E34660B886D4C898D260FEBFE9D70C2
+COPYING 字节数: 18092
+COPYING SHA256: 8177F97513213526DF2CF6184D8FF986C675AFB514D4E68A404010521B880643
+COPYING SHA1: d159169d1050894d3ea3b98e1c965c4058208fe1
+LICENSE.OpenSSL 字节数: 6968
+LICENSE.OpenSSL SHA256: 8BF8790ACC763BBAE4E03F90FD28EE25ACDF6DAADD3B2ADC90101365A403ED07
+对应源码: aria2-1.37.0.tar.xz (1,705,256 B)
+源码地址: https://github.com/aria2/aria2/releases/download/release-1.37.0/aria2-1.37.0.tar.xz
+源码 tag: release-1.37.0
+源码仓库: https://github.com/aria2/aria2
+许可证: GPL-2.0-or-later（详细文本见同目录 COPYING）
+OpenSSL 例外: 见同目录 LICENSE.OpenSSL（GPL 的 OpenSSL 链接例外要求随二进制保留该许可文本）
+书面要约: 依据 GNU GPLv2 §3(b)，自本软件分发之日起三年内，任何第三方均可向本项目仓库 Issues（https://github.com/wgh136/PicaKeep/issues）提出书面请求，免费获得与本二进制严格对应的完整源码（包括构建脚本与必要安装信息）；亦可直接从上述源码地址下载，内容与 tag release-1.37.0 一致。有效期示例：若于 2026-12-07 分发，则要约有效至 2029-12-06。
+修改说明: 未修改，原样分发（只从官方 zip 解出文件，未改字节、未重打包、未改文件名）
+打包方式: 独立进程聚合分发（应用运行时以子进程启动本 exe 并通过 loopback JSON-RPC 通信），未链接进 PicaKeep，未 import、未在 PicaKeep 进程内加载
+说明: aria2 官方未发布该制品的哈希（GitHub Releases API 的 digest 为 null），以上 SHA256 为下载后本地计算值，用于运行时释放校验

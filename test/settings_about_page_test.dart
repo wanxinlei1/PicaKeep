@@ -3,8 +3,14 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:picakeep/foundation/changelog_service.dart';
+import 'package:picakeep/pages/settings/changelog_page.dart';
 import 'package:picakeep/pages/settings/settings_page.dart';
+import 'package:picakeep/foundation/app_update.dart';
+import 'package:picakeep/foundation/app_update_version.dart';
 import 'package:url_launcher/url_launcher.dart';
+
+import 'support/release_identity.dart';
 
 PackageInfo _packageInfo({
   String version = '1.9.54',
@@ -12,7 +18,7 @@ PackageInfo _packageInfo({
 }) {
   return PackageInfo(
     appName: 'PicaKeep',
-    packageName: 'io.github.tanadiejiang.picakeep',
+    packageName: kAndroidPackageName,
     version: version,
     buildNumber: buildNumber,
   );
@@ -21,6 +27,8 @@ PackageInfo _packageInfo({
 Widget _aboutPage({
   required PackageInfoLoader packageInfoLoader,
   AboutUrlLauncher? aboutUrlLauncher,
+  AppUpdateLoader? updateLoader,
+  ChangelogLoader? changelogLoader,
   Key? settingsPageKey,
   double textScale = 1,
 }) {
@@ -37,9 +45,11 @@ Widget _aboutPage({
             width: 360,
             child: SettingsPage(
               key: settingsPageKey,
-              initialPage: 9,
+              initialPage: 10,
               packageInfoLoader: packageInfoLoader,
               aboutUrlLauncher: aboutUrlLauncher,
+              updateLoader: updateLoader,
+              changelogLoader: changelogLoader,
             ),
           ),
         ),
@@ -106,6 +116,7 @@ void main() {
     expect(find.text('问题反馈 (GitHub)'), findsOneWidget);
 
     await tester.ensureVisible(find.text('项目地址'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('项目地址'));
     await tester.pump();
     await tester.ensureVisible(find.text('问题反馈 (GitHub)'));
@@ -115,8 +126,8 @@ void main() {
     expect(
       openedUrls,
       orderedEquals([
-        Uri.parse('https://github.com/tanadiejiang/PicaKeep'),
-        Uri.parse('https://github.com/tanadiejiang/PicaKeep/issues'),
+        Uri.parse('https://github.com/cliallo-shiki/PicaKeep'),
+        Uri.parse('https://github.com/cliallo-shiki/PicaKeep/issues'),
       ]),
     );
     expect(
@@ -126,6 +137,56 @@ void main() {
         LaunchMode.externalApplication,
       ]),
     );
+  });
+
+  testWidgets('About exposes a changelog entry that opens the changelog page',
+      (tester) async {
+    await tester.pumpWidget(_aboutPage(
+      packageInfoLoader: () async => _packageInfo(),
+      changelogLoader: () async => const ChangelogLoadResult(entries: [
+        ChangelogEntry(version: '1.10.0', title: 'v1.10.0', body: '- ok'),
+      ]),
+    ));
+    await tester.pumpAndSettle();
+
+    expect(find.text('更新日志'), findsOneWidget);
+    await tester.ensureVisible(find.byKey(const ValueKey('about-changelog')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('about-changelog')));
+    await tester.pumpAndSettle();
+
+    expect(find.byType(ChangelogPage), findsOneWidget);
+    expect(find.text('V1.10.0'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'About exposes a working check-update entry without auto requests',
+      (tester) async {
+    var requests = 0;
+    await tester.pumpWidget(_aboutPage(
+      packageInfoLoader: () async =>
+          _packageInfo(version: '1.9.98', buildNumber: '15'),
+      updateLoader: () async {
+        requests++;
+        return AppUpdateRelease(
+            version: AppUpdateVersion.parse('1.9.99', buildNumber: '16'));
+      },
+    ));
+    await tester.pumpAndSettle();
+    expect(requests, 0);
+    expect(find.text('检查更新'), findsOneWidget);
+    expect(find.text('更新下载渠道'), findsOneWidget);
+    await tester.ensureVisible(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('检查更新'));
+    await tester.pumpAndSettle();
+    expect(requests, 1);
+    expect(find.text('发现新版本'), findsOneWidget);
+    expect(find.text('V1.9.99 (16)'), findsOneWidget);
+    await tester.tap(find.text('关闭'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('keeps the version area stable while loading and handles errors',
@@ -167,6 +228,7 @@ void main() {
 
     expect(find.text('版本未知'), findsOneWidget);
     await tester.ensureVisible(find.text('项目地址'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('项目地址'));
     await tester.pump();
     expect(find.text('无法打开项目地址'), findsOneWidget);

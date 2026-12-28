@@ -28,19 +28,7 @@ class ReadingSettings extends StatelessWidget {
         title: "自动翻页".tl,
         settingsIndex: 33,
         controlWidth: 120,
-        values: const [
-          "0",
-          "1",
-          "2",
-          "3",
-          "4",
-          "5",
-          "6",
-          "7",
-          "8",
-          "9",
-          "10"
-        ],
+        values: const ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10"],
         titles: const [
           "禁用",
           "1s",
@@ -75,6 +63,8 @@ class ReadingSettings extends StatelessWidget {
         title: "夜间模式降低图片亮度".tl,
         settingsIndex: 18,
       ),
+      // 059：全局设置页提供五档；阅读器内面板只有三档（同一个 settings[81]）。
+      const ReaderBackgroundSettingTile(),
       SelectSetting(
         title: "预加载".tl,
         settingsIndex: 28,
@@ -140,6 +130,7 @@ class ReadingSettings extends StatelessWidget {
       SwitchSetting(
         title: "高刷新率".tl,
         settingsIndex: 38,
+        onChanged: (_) => unawaited(App.applyDisplayModePreference()),
       ),
       SwitchSetting(
         title: "阅读器中双击放缩".tl,
@@ -153,6 +144,9 @@ class ReadingSettings extends StatelessWidget {
         title: "限制图片宽度".tl,
         settingsIndex: 43,
       ),
+      const _ReaderDisplayModeSetting(isComic: true),
+      const _ReaderDisplayModeSetting(isComic: false),
+      const _ReaderLargeImagePolicySetting(),
       SwitchSetting(
         title: "显示页面信息".tl,
         settingsIndex: 57,
@@ -166,6 +160,73 @@ class ReadingSettings extends StatelessWidget {
         settingsIndex: 70,
       ),
     ]);
+  }
+}
+
+class _ReaderLargeImagePolicySetting extends StatefulWidget {
+  const _ReaderLargeImagePolicySetting();
+
+  @override
+  State<_ReaderLargeImagePolicySetting> createState() =>
+      _ReaderLargeImagePolicySettingState();
+}
+
+class _ReaderLargeImagePolicySettingState
+    extends State<_ReaderLargeImagePolicySetting> {
+  @override
+  Widget build(BuildContext context) {
+    // Single-track reader: the shared row renders disabled, so there is no
+    // policy left to persist and the resolved value is informational only.
+    return const ReaderLargeImagePolicySetting(
+      value: ReaderLargeImagePolicy.strictOriginal,
+      onChanged: _ignorePolicy,
+    );
+  }
+}
+
+void _ignorePolicy(ReaderLargeImagePolicy policy) {}
+
+class _ReaderDisplayModeSetting extends StatefulWidget {
+  const _ReaderDisplayModeSetting({required this.isComic});
+  final bool isComic;
+
+  @override
+  State<_ReaderDisplayModeSetting> createState() =>
+      _ReaderDisplayModeSettingState();
+}
+
+class _ReaderDisplayModeSettingState extends State<_ReaderDisplayModeSetting> {
+  void _setMode(String value) {
+    final config = ReaderImagePipelineSettings.tryParse(
+          appdata.settings[readerImagePipelineSettingIndex],
+        ) ??
+        const ReaderImagePipelineSettings();
+    appdata.settings[readerImagePipelineSettingIndex] = config
+        .withMode(widget.isComic, ReaderDisplayMode.fromValue(value))
+        .encode();
+    appdata.updateSettings();
+    setState(() {});
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final config = ReaderImagePipelineSettings.tryParse(
+          appdata.settings[readerImagePipelineSettingIndex],
+        ) ??
+        const ReaderImagePipelineSettings();
+    final mode = widget.isComic ? config.comic : config.illust;
+    return ListTile(
+      enabled: false,
+      title: Text((widget.isComic ? '漫画图片显示' : '插画 / 图集图片显示').tl),
+      subtitle: const Text('等待优化'),
+      trailing: Select(
+        enabled: false,
+        initialValue: mode.name,
+        values: const ['sharpFirst', 'previewFirst'],
+        titles: ['清晰优先'.tl, '预览优先'.tl],
+        onChanged: _setMode,
+      ),
+    );
   }
 }
 

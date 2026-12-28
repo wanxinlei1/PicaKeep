@@ -1,0 +1,217 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>移动到分组 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 本屏局部布局（颜色 / 字号 / 圆角全部走 tokens.css 变量，这里只写尺寸）。
+     面板骨架、说明行强词（.sheet__sub strong）、底部「取消 + 主操作」并排
+     （.sheet__actions）、当前项的可读禁用态（.folder-row--current）都由基座
+     app.css 提供；move-picker 与 copy-picker 的样式块只差在尺寸注释，改这里请同步另一屏。 */
+
+  /* BRIEF 屏 10 / 11：面板高 52%（基座 .sheet 默认 68%，屏 1 是 68%）。
+     4 个选项 + 把手 + 标题 + 底栏一共需要 425px，比 390×844 的 52%（439）小；
+     更矮的屏（375×667 的 52% 只有 347）用 min-height 兜底，选项就不会被折进
+     滚动区、底栏也不会压住列表。 */
+  .sheet {
+    height: 52%;
+    min-height: 425px;
+  }
+
+  /* 矮屏（375×667）：52% 只有 347，装不下 425 的内容，所以面板仍按 min-height 撑开
+     （4 个选项不折进滚动区）。代价是面板顶边到 242，会盖住背景页的网络源那一行；
+     背景页只作氛围，矮屏上把网络源 / 操作 / 分组 chip 行收起来，只留顶栏，避免
+     面板文字与背景文字在包围盒上重叠（体检会误报叠字）。 */
+  @media (max-height: 700px) {
+    .backdrop--favorites .section,
+    .backdrop--favorites .actions,
+    .backdrop--favorites .chipbar {
+      display: none;
+    }
+  }
+
+  /* 目标分组单选列表：行高 56（BRIEF 指定，基座夹行是 44）、行间 8、上下各留 8 */
+  .target-list {
+    padding: var(--space-2) 0;
+  }
+
+  .target-list .folder-row {
+    min-height: 56px;
+  }
+
+  .target-list .folder-row + .folder-row {
+    margin-top: var(--space-2);
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：收藏页（被遮罩压暗，只作场景说明；里面只放 span，不造假的跳转目标）。
+       逐块与 folder-menu.html / new-folder.html 的收藏页背景一致：根页面顶栏
+       （收藏 + 「4 个分组 · 9 个收藏夹」+ 搜索）、网络源 6 个、操作 5 个、
+       分组 chip 行（默认带星标）。本屏面板高 52%，夹网格整块被面板盖住，见下方说明。 -->
+  <div class="backdrop backdrop--favorites">
+    <header class="topbar">
+      <div class="topbar__heading">
+        <h1 class="topbar__title">收藏</h1>
+        <p class="topbar__sub">4 个分组 · 9 个收藏夹</p>
+      </div>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+      </span>
+    </header>
+
+    <!-- 网络收藏区：6 个平台源，双列 -->
+    <section class="section">
+      <div class="section__head">
+        <h2 class="section__title">网络</h2>
+        <span class="section__count">6 个平台</span>
+      </div>
+      <div class="net-list">
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Picacg</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">E-Hentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">禁漫</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Nhentai</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Pixiv</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+        <span class="net-row">
+          <svg class="net-row__icon" width="18" height="18"><use href="icons.svg#i-cloud"></use></svg>
+          <span class="net-row__label">Komiic</span>
+          <svg class="net-row__chevron" width="16" height="16"><use href="icons.svg#i-chevron"></use></svg>
+        </span>
+      </div>
+    </section>
+
+    <!-- 操作按钮行：新建 / 搜索 / 排序 / 更新信息 / 档位 -->
+    <div class="actions">
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-folder-new"></use></svg>
+        新建
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+        搜索
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-sort"></use></svg>
+        排序
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-refresh"></use></svg>
+        更新信息
+      </span>
+      <span class="action">
+        <svg width="20" height="20"><use href="icons.svg#i-grid"></use></svg>
+        档位
+      </span>
+    </div>
+
+    <!-- 分组 chip 行（当前：默认） -->
+    <div class="chipbar">
+      <div class="chipbar__scroll">
+        <span class="chip is-active">
+          <svg class="chip__star" width="16" height="16"><use href="icons.svg#i-star"></use></svg>
+          默认
+        </span>
+        <span class="chip">禁漫</span>
+        <span class="chip">自建</span>
+        <span class="chip">E-Hentai</span>
+      </div>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-tune"></use></svg>
+      </span>
+    </div>
+
+    <!-- 夹网格被面板整块盖住：面板高 52%，顶边在 405；收藏页的夹网格从 426 起，
+         画出来只会露出卡片顶边一条，而且背景页的字会与面板里的字在几何上重叠
+         （自动检查会误报「文字叠在一起」）。背景页只作氛围，所以这一块不画，
+         完整的收藏页背景见 folder-menu.html / new-folder.html。 -->
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：移动到分组（单选目标分组） -->
+  <section class="sheet" role="dialog" aria-modal="false" aria-label="移动到分组">
+    <div class="sheet__handle"></div>
+
+    <div class="sheet__head">
+      <h2 class="sheet__title">移动到分组</h2>
+      <p class="sheet__sub">把选中的收藏夹移到目标分组</p>
+    </div>
+
+    <div class="sheet__scroll">
+      <div class="list target-list" role="radiogroup" aria-label="目标分组">
+        <!-- 当前所在分组（默认）：可读的禁用态，基座 .folder-row--current -->
+        <div class="folder-row folder-row--current" role="radio" aria-checked="false" aria-disabled="true">
+          <span class="radio"></span>
+          <span class="folder-row__name">默认</span>
+          <span class="badge is-soft">当前</span>
+          <span class="folder-row__count">2 个收藏夹</span>
+        </div>
+
+        <button class="folder-row is-checked" type="button" role="radio" aria-checked="true">
+          <span class="radio"></span>
+          <span class="folder-row__name">禁漫</span>
+          <span class="folder-row__count">2 个收藏夹</span>
+        </button>
+
+        <button class="folder-row" type="button" role="radio" aria-checked="false">
+          <span class="radio"></span>
+          <span class="folder-row__name">E-Hentai</span>
+          <span class="folder-row__count">3 个收藏夹</span>
+        </button>
+
+        <button class="folder-row" type="button" role="radio" aria-checked="false">
+          <span class="radio"></span>
+          <span class="folder-row__name">自建</span>
+          <span class="folder-row__count">2 个收藏夹</span>
+        </button>
+      </div>
+    </div>
+
+    <div class="sheet__footer">
+      <div class="sheet__actions">
+        <a class="btn btn--text" href="folder-menu.html">取消</a>
+        <a class="btn btn--primary" href="panel-local.html">移动</a>
+      </div>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

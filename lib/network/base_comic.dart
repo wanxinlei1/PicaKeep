@@ -14,6 +14,10 @@ abstract class BaseComic {
   String get description;
 
   bool get enableTagsTranslation => false;
+
+  /// JSON 序列化，供探索页快照持久化使用。
+  /// 实现必须包含 `'kind'` 字段以便 [baseComicFromJson] 分发。
+  Map<String, dynamic> toJson();
 }
 
 class CustomComic extends BaseComic {
@@ -54,4 +58,16 @@ class CustomComic extends BaseComic {
   final String description;
 
   final String sourceKey;
+
+  @override
+  Map<String, dynamic> toJson() => {
+    'kind': sourceKey, // custom_ 前缀
+    'title': title,
+    'subTitle': subTitle,
+    'cover': cover,
+    'id': id,
+    'tags': tags,
+    'description': description,
+    'sourceKey': sourceKey,
+  };
 }

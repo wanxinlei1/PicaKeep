@@ -1,3 +1,4 @@
+import 'package:picakeep/foundation/comic_source_preferences.dart';
 import 'dart:async';
 import 'dart:io';
 
@@ -8,26 +9,38 @@ import 'package:flutter_localizations/flutter_localizations.dart';
 
 import 'base.dart';
 import 'comic_source/comic_source.dart';
+import 'components/animated_segmented_control.dart';
 import 'components/window_frame.dart';
 import 'foundation/app.dart';
 import 'foundation/appearance_settings.dart';
+import 'foundation/cover_motion_settings.dart';
+import 'foundation/download_migration_controller.dart';
+import 'foundation/download_path_check.dart';
 import 'foundation/archive/archive_registry.dart';
-import 'foundation/history.dart';
-import 'foundation/local_favorites.dart';
+import 'foundation/explore/explore_bindings.dart';
+import 'foundation/image_pipeline/background_image_preparer.dart';
 import 'foundation/log_file_service.dart';
+import 'foundation/migration_checkpoints.dart';
+import 'foundation/pixiv_library_merge_gate.dart';
+import 'foundation/pixiv_library_merge.dart';
 import 'foundation/ai/ai_download_queue.dart';
+import 'foundation/cover_startup.dart';
 import 'foundation/online_download_manager.dart';
 import 'foundation/remote_library_event_channel.dart';
 import 'foundation/remote_library_data_source.dart';
 import 'foundation/untranslated_tags/untranslated_tag_coordinator.dart';
+import 'foundation/verification_server_paths.dart';
 import 'network/cookie_jar.dart';
 import 'network/jm_network/jm_network.dart';
 import 'pages/auth_page.dart';
-import 'pages/main_page.dart';
+import 'pages/onboarding/onboarding_page.dart';
 import 'server/local_server_runtime.dart';
 import 'server/local_server_runtime_sync.dart';
 import 'tools/block_screenshot.dart';
 import 'tools/dynamic_theme_channel.dart';
+import 'tools/download_notification_routes.dart';
+import 'tools/migration_notification_controller.dart';
+import 'tools/migration_notification_routes.dart';
 import 'tools/tags_translation.dart';
 import 'tools/translations.dart';
 
@@ -35,6 +48,8 @@ Future<void> main(List<String> args) async {
   AppStartupTrace.log('main.start');
   WidgetsFlutterBinding.ensureInitialized();
   AppStartupTrace.log('widgetsBinding.ready');
+  // Validate the explicit test-only option before any normal data initializer.
+  resolveVerificationServerPaths(args);
 
   // Headless 服务端模式：无界面、直接启动本地服务（供无显示器环境如 NAS 使用，
   // 由 xvfb 包裹运行）。不调用 runApp / window_manager，仅复用与桌面版完全相同的
@@ -58,19 +73,30 @@ Future<void> main(List<String> args) async {
 }
 
 Future<void> _runHeadlessServer(List<String> args) async {
-  final dataPathOverride = _resolveHeadlessDataPathOverride(args);
+  final verificationPaths = resolveVerificationServerPaths(args);
+  final dataPathOverride =
+      verificationPaths?.dataRoot ?? _resolveHeadlessDataPathOverride(args);
   await App.init(
     dataPathOverride: dataPathOverride,
-    migrateExistingData: true,
+    cachePathOverride: verificationPaths?.cacheRoot,
+    migrateExistingData: verificationPaths == null,
   );
+  // Keep this before the first settings/roots/cover/queue/foundation access.
+  // installAtStartup only reads the merge journal: it never resumes or writes.
+  await PixivLibraryMergeGate.installAtStartup();
+  // Register the explicit resume handler for the checkpoint now, without
+  // starting any resume/preflight/report work.
+  ensurePixivLibraryMergeResumeHandlerRegistered();
   await appdata.readEssentialData();
+  await initializeCoverLifecycle();
   ArchiveRegistry.initDefaults();
   // 初始化日志文件服务（每次启动创建新日志文件）
   await LogFileService.instance.init();
   await _initializeOnlineFoundation();
 
   final runtime = LocalServerRuntime.instance;
-  final configPath = _parseConfigPathArg(args);
+  unawaited(restoreCoverLifecycle());
+  final configPath = verificationPaths?.configPath ?? _parseConfigPathArg(args);
   if (configPath != null) {
     runtime.configPathOverride = configPath;
   }
@@ -151,12 +177,33 @@ Future<void> _initializeApplication() async {
   AppStartupTrace.log('initializeApplication.start');
   AppStartupTrace.log('App.init.start');
   await App.init();
+  // Same startup barrier as the headless --server path, before any settings,
+  // roots, cover, foundation or UI access. It reads journal state only and
+  // registers the merge checkpoint without resuming it.
+  await PixivLibraryMergeGate.installAtStartup();
+  ensurePixivLibraryMergeResumeHandlerRegistered();
+  downloadMigrationAcquireWriteBarrier = ({required from, required to}) async {
+    final lease = await OnlineDownloadManager.instance
+        .acquireDownloadMigration(from: from, to: to);
+    return (committed) => lease.release(committed: committed);
+  };
   AppStartupTrace.log('App.init.done');
 
   await appdata.readEssentialData();
+  // 077 P0：M1/M2/M3 的未完成迁移查询/续跑入口必须在启动路径注册，
+  // 不能等用户先进「下载文件夹」页。注册只读，不建目录/数据库。
+  registerMigrationCheckpoints();
+  AppStartupTrace.log('migrationCheckpoints.registered');
+  // 079 P1-2：迁移后台通知接线。放在注册之后，确保壳单例已构造、M4 adapter
+  // 已挂；`attach()` 内部自带 `Platform.isAndroid` 守卫，且冷启动守卫保证
+  // 不会把上一轮残留的 `stage=='done'` 推成"刚完成"通知。
+  MigrationNotificationController.instance.attach();
   ArchiveRegistry.initDefaults();
   // 初始化日志文件服务（每次启动创建新日志文件）
   await LogFileService.instance.init();
+  // 启动路径校验放在日志服务之后，保证 warning 能落盘；仍在下载根被使用前（`_initializeOnlineFoundation` 之前）。
+  await checkDownloadPathOnStartup();
+  await initializeCoverLifecycle();
   await _initializeOnlineFoundation();
   if (_shouldLoadTranslationsBeforeRunApp()) {
     await loadTranslations();
@@ -170,15 +217,29 @@ Future<void> _initializeApplication() async {
 }
 
 Future<void> _initializeOnlineFoundation() async {
+  BackgroundImagePreparer.instance.activate();
   SingleInstanceCookieJar('${App.dataPath}${Platform.pathSeparator}cookies.db');
   await ComicSource.init();
   await AiDownloadQueue.instance.load();
   unawaited(OnlineDownloadManager.instance.loadQueue());
+  // 探索能力：在 ComicSource.init() 之后组装四源 Provider。
+  // 只建立描述与加载入口，不在此发任何网络请求。
+  ExploreBindings.comicSourceSettingsReader = (index) {
+    final settings = appdata.settings;
+    if (index < 0 || index >= settings.length) return '';
+    return settings[index];
+  };
+  ExploreBindings.install();
   // tags 翻译数据：非阻塞预热，搜索/详情页翻译按需使用。
   unawaited(_warmTagTranslations());
   // jm 启动预热：活域名重选 + 已登录则用存储账密重换新鲜会话 cookie。
-  // 必须在 ComicSource.init() 之后（账密已读回内存）。
-  JmNetwork().warmUpOnStartup();
+  // 必须在 ComicSource.init() 之后（账密已读回内存）。R18 关闭时 JM 已隐藏，
+  // 这里也不发起任何网络请求（与自动签到同一口径：隐藏源等同停用后台能力）。
+  final jmSource = ComicSource.find('jm');
+  if (jmSource != null && jmSource.isEnabled && jmSource.isListed) {
+    JmNetwork().warmUpOnStartup();
+  }
+  unawaited(ComicSourceCheckIn.instance.synchronize());
 }
 
 Future<void> _warmTagTranslations() async {
@@ -237,10 +298,7 @@ void _configureGlobalImageCache() {
 
 Future<void> _warmStartupManagers() async {
   try {
-    await Future.wait([
-      LocalFavoritesManager().init(),
-      HistoryManager().init(),
-    ]);
+    await restoreCoverLifecycle();
   } catch (e, s) {
     debugPrint('Failed to warm startup managers: $e\n$s');
   }
@@ -432,12 +490,16 @@ class _PicaKeepAppState extends State<PicaKeepApp> with WidgetsBindingObserver {
         state == AppLifecycleState.inactive ||
         state == AppLifecycleState.paused) {
       RemoteLibraryEventChannel.instance.onBackground();
+      unawaited(OnlineDownloadManager.instance.persistQueue());
       _requireAuthOnResume = appdata.settings[13] == '1';
       _lastBackgroundedAt = DateTime.now();
       return;
     }
 
     if (state == AppLifecycleState.resumed) {
+      DownloadNotificationRoutes.instance.foregrounded();
+      MigrationNotificationRoutes.instance.foregrounded();
+      unawaited(App.applyDisplayModePreference());
       RemoteLibraryClient.rebuildAllTransports();
       RemoteLibraryEventChannel.instance.onForeground();
       _scheduleDynamicColorRefresh();
@@ -545,7 +607,7 @@ class _PicaKeepAppState extends State<PicaKeepApp> with WidgetsBindingObserver {
   @override
   Widget build(BuildContext context) {
     return MaterialApp(
-      title: 'PicaKeep',
+      title: 'Pica Keep',
       navigatorKey: App.navigatorKey,
       debugShowCheckedModeBanner: false,
       locale: App.locale,
@@ -570,13 +632,19 @@ class _PicaKeepAppState extends State<PicaKeepApp> with WidgetsBindingObserver {
         // 选「跟随系统」时返回 null，保持系统 textScaler 不变。
         final scale =
             resolveAppTextScale(appdata.settings[appTextScaleSettingIndex]);
-        if (scale == null) {
-          return framedChild;
-        }
-        return MediaQuery.withClampedTextScaling(
-          minScaleFactor: scale,
-          maxScaleFactor: scale,
-          child: framedChild,
+        final Widget scaledChild = scale == null
+            ? framedChild
+            : MediaQuery.withClampedTextScaling(
+                minScaleFactor: scale,
+                maxScaleFactor: scale,
+                child: framedChild,
+              );
+        // 分段控件手感全局生效：builder 位于 Navigator 之上，覆盖全部路由与弹窗；
+        // 动效页保留更近的本地 scope（拖动时实时预览），近者优先。手感值走内存
+        // 设置槽，保存后经 App.updater → setState 重建 MaterialApp 即可刷新。
+        return SegmentedSpringScope(
+          feel: readSegmentedSpringFeel(),
+          child: scaledChild,
         );
       },
       theme: ThemeData(
@@ -592,7 +660,18 @@ class _PicaKeepAppState extends State<PicaKeepApp> with WidgetsBindingObserver {
         useMaterial3: true,
       ),
       themeMode: _getThemeMode(),
-      home: appdata.settings[13] == '1' ? const AuthPage() : const MainPage(),
+      // 首启门（**锁在前**）：应用锁 → 未完成引导 → 主页。
+      //
+      // 为什么在这里而不是首帧后 `App.globalTo` 推入：`home:` 是全应用唯一的
+      // 首屏分流点，首帧就是正确页面，不会先闪主页再跳引导，也不会把引导页
+      // 盖在已挂载的主页之上（返回键 / 桌面窗口交互都要另处理）。
+      //
+      // 为什么必须走 `startupHome()` 而不是就地写判据：`AuthPage` 首次解锁后的
+      // 落点必须是同一道门（同样调用 `startupHome`），否则开了应用锁的用户解锁
+      // 后会直接进主页、永远看不到引导；两处各写一份判据会在以后改槽位时分叉。
+      //
+      // 该表达式含运行时 `appdata.settings` 读取，不能是 `const`。
+      home: startupHome(),
     );
   }
 }

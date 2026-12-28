@@ -2,10 +2,10 @@
 
 import 'dart:convert';
 import 'dart:io';
+import 'package:picakeep/base.dart';
 
 import 'package:flutter/material.dart';
 import 'package:picakeep/pages/reader/comic_reading_page.dart';
-import 'package:picakeep/foundation/def.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 
 ComicType comicTypeForDownloadType(DownloadType type) {
@@ -24,6 +24,10 @@ ComicType comicTypeForDownloadType(DownloadType type) {
       return ComicType.nhentai;
     case DownloadType.copyManga:
     case DownloadType.komiic:
+      return ComicType.other;
+    case DownloadType.pixiv:
+      // 第十八轮：pixiv 有专属 ComicType，不再归入 other（other 是纯兜底）。
+      return ComicType.pixiv;
     case DownloadType.other:
     case DownloadType.favorite:
       return ComicType.other;
@@ -48,10 +52,55 @@ String downloadTypeDisplayName(DownloadType type) {
       return '拷贝漫画';
     case DownloadType.komiic:
       return 'Komiic';
+    case DownloadType.pixiv:
+      return 'Pixiv';
     case DownloadType.favorite:
       return '收藏';
     case DownloadType.other:
       return '其它';
+  }
+}
+
+/// [DownloadType] → 来源标识（`sourceKey`）的**单值入口**（068）。
+///
+/// ## 为什么必须提升到这里
+///
+/// 这张表原本是 `local_library_static.dart` 里的私有 `_sourceKeyForDownloadType`，
+/// 只有本地库的阅读数据在用。068 的「本地详情推荐按来源隔离」也要它（推荐 scope
+/// 归类），两份表迟早分叉 —— `local_library_static.dart:949-955` 记的正是上一次
+/// 分叉事故。所以这里给出公开定义，私有函数改成转调，行为不可见变化。
+///
+/// ## 为什么 `komiic` 返回的是大写的 `'Komiic'`
+///
+/// 历史事实：下载/历史/收藏侧写入的是 `'Komiic'`（见 [FavoriteType.komiic]
+/// 的判据 `sourceKey == 'Komiic'`），而 [ComicSource.key] 注册的是小写
+/// `'komiic'`。**不要在这里改大小写**：那会改变既有阅读数据里 `sourceKey` /
+/// `tagSource` 的取值，让历史标签与阅读器认知漂移。需要大小写归一的地方
+/// （如 068 的 `LocalDetailRecommendationScope`）**在消费侧**做 `toLowerCase`。
+String sourceKeyForDownloadType(DownloadType type) {
+  switch (type) {
+    case DownloadType.picacg:
+      return 'picacg';
+    case DownloadType.ehentai:
+      return 'ehentai';
+    case DownloadType.jm:
+      return 'jm';
+    case DownloadType.hitomi:
+      return 'hitomi';
+    case DownloadType.htmanga:
+      return 'htmanga';
+    case DownloadType.nhentai:
+      return 'nhentai';
+    case DownloadType.copyManga:
+      return 'copy_manga';
+    case DownloadType.komiic:
+      return 'Komiic';
+    case DownloadType.pixiv:
+      return 'pixiv';
+    case DownloadType.favorite:
+      return 'local_album';
+    case DownloadType.other:
+      return 'other';
   }
 }
 
@@ -64,6 +113,8 @@ enum DownloadType {
   nhentai,
   copyManga,
   komiic,
+  // 第十八轮新增：Pixiv 下载类型。
+  pixiv,
   other,
   favorite;
 }
@@ -151,7 +202,17 @@ DownloadedItem? parseDownloadedItemRecordData(
   }
 
   try {
-    if (isEhentaiGalleryId(normalizedId) &&
+    // **优先信数据自带的 `sourceKey`**，它只由 `CustomDownloadedItem.toJson` 写入
+    // （其余类的 toJson 都不写这个键，已逐个核对），所以命中即自定义源条目。
+    //
+    // 为什么不靠下面的 id 前缀枚举：那是"猜"，新源加入时必须记得回来补一个分支
+    // —— Pixiv 的 `pixiv123` 与 Komiic 的 `komiic123` 就是这么漏掉的，一路落到
+    // 最后的 `ScannedDownloadedComic`（"扫描到的本地漫画"），于是源标签错、
+    // 大小显示"未知"、作者不显示：那个类根本不读 `sourceName` / `comicSize`，
+    // 而数据里明明都有。
+    if (data.containsKey('sourceKey')) {
+      comic = CustomDownloadedItem.fromJson(data);
+    } else if (isEhentaiGalleryId(normalizedId) &&
         (data.containsKey('galleryTitle') || data.containsKey('gallery'))) {
       comic = DownloadedGallery.fromJson(data);
     } else if (normalizedId.contains('-')) {
@@ -195,6 +256,16 @@ DownloadedItem? _parseDownloadedItemFallback(Map<String, dynamic> data) {
   }
   if (data.containsKey('sourceKey')) {
     return CustomDownloadedItem.fromJson(data);
+  }
+  // 标题里含 '-' 的记录（如 AI 生成作品的 id 直接用了标题）会先命中
+  // `normalizedId.contains('-')` 的 CustomDownloadedItem 分支；但这类数据没有
+  // sourceKey，解析必失败。它们的 json 形状（comicId/title/author/chapters/
+  // tagList…）恰好是 ScannedDownloadedComic 的容错入参，故在此兜底。
+  // 顺序放在 comicID/sourceKey 之后，不改任何既有分支的优先级。
+  // 只有「主解析全失败 + 无其它兜底 key + 有 comicId」的记录才会走到这里
+  // —— 即历史上「下载目录已被删除、json 里没有来源标识」的扫描类本地条目。
+  if (data.containsKey('comicId')) {
+    return ScannedDownloadedComic.fromJson(data);
   }
   return null;
 }
@@ -532,7 +603,9 @@ class DownloadedGallery extends DownloadedItem {
   List<String> get eps => ["EP 1"];
 
   @override
-  String get name => subtitle.isNotEmpty ? subtitle : galleryTitle;
+  String get name => appdata.settings[78] == '1' && subtitle.isNotEmpty
+      ? subtitle
+      : galleryTitle;
 
   @override
   String get id {
@@ -992,7 +1065,74 @@ class NhentaiDownloadedComic extends DownloadedItem {
   }
 }
 
+/// 自定义源（Pixiv / Komiic / 拷贝漫画等）条目在阅读器里的收藏类型。
+///
+/// 抽成顶层函数的原因：同一个条目会在**两条加载链路**上各造一次 ReadingData ——
+/// 老 `DownloadManager` 链路走 [CustomDownloadedItem.createReadingPage]，新
+/// `OnlineDownloadManager` 链路走 `OnlineDownloadedCustom.createReadingPage`。
+/// 收藏态各写一份迟早会出现"同一个作品在两条链路上收藏状态不一致"，
+/// 所以口径只能有一份。
+///
+/// 注意这里**不看 `DownloadType`**：自定义源的 `type` 恒为
+/// `DownloadType.other`，区分来源只能靠 `sourceKey`（与 21 号计划
+/// 「信数据自带的 sourceKey」同一结论）。
+FavoriteType customDownloadedFavoriteType(String sourceKey) {
+  if (sourceKey.startsWith('custom_')) return FavoriteType(sourceKey.hashCode);
+  if (sourceKey == 'copy_manga') {
+    return FavoriteType.copyManga;
+  }
+  if (sourceKey == 'Komiic') {
+    return FavoriteType.komiic;
+  }
+  return const FavoriteType(0);
+}
+
+/// 来源标识（`sourceKey` / `sourceName`）是不是 Pixiv。
+///
+/// 大小写与空白不敏感：来源标识不是枚举，写入侧可能带脏值。
+bool isPixivSourceLabel(String value) => value.trim().toLowerCase() == 'pixiv';
+
+/// 下载记录 id 是否带 Pixiv 前缀（`pixiv150034783`）。
+///
+/// 只用于**兜底**：老式行没有可解析的 `json` 时拿不到 `sourceKey`，
+/// 只能靠 id 前缀认出来。正常路径请用 [isPixivDownloadedItem]。
+bool isPixivDownloadId(String id) =>
+    id.trim().toLowerCase().startsWith('pixiv');
+
+/// 这条下载记录是否来自 **Pixiv**（36 号）。
+///
+/// ## 用途
+///
+/// 用户要求「Pixiv 的已下载内容就不用显示在这里了」——
+/// 「已下载」页（`pages/download_page.dart`）的所有档位都不再列出 Pixiv 内容。
+/// 理由：Pixiv 的下载有自己的入口（图集页的「插画」视图），混在通用下载列表里
+/// 既重复，那里的列表封面也常常解析不出来（打包/单文件形态的封面在归档内部）。
+///
+/// 另外 `foundation/pixiv_download_migration.dart` 也用它**挑出要搬迁的记录**。
+///
+/// ## 判据为什么是两条
+///
+/// 1. **`sourceKey` / `sourceName`**（首选）：`CustomDownloadedItem` 从 db 的
+///    `json` 列读出来，Pixiv 记录里这两个字段都是 `pixiv`（真机取证见 33 号）。
+/// 2. **`id` 前缀兜底**：老式行没有可解析的 `json` 时会被构造成
+///    `ScannedDownloadedComic`（见 `local_library_static.dart` 的
+///    `_downloadedItemFromDbRow`），那个类**没有** `sourceKey` 字段。
+///    只认第 1 条会让这类记录漏网，用户就会看到"过滤没生效"。
+///
+/// ⚠️ 不要把它写成"id 以 pixiv 开头"这一条 —— id 前缀是**写入侧的实现细节**，
+/// 真正表达来源的是 `sourceKey`；前缀只用来兜住拿不到 `sourceKey` 的老行。
+bool isPixivDownloadedItem(DownloadedItem item) {
+  if (item is CustomDownloadedItem) {
+    if (isPixivSourceLabel(item.sourceKey) ||
+        isPixivSourceLabel(item.sourceName)) {
+      return true;
+    }
+  }
+  return isPixivDownloadId(item.id);
+}
+
 class CustomDownloadedItem extends DownloadedItem {
+  final String? installationId;
   @override
   double? comicSize;
 
@@ -1027,7 +1167,34 @@ class CustomDownloadedItem extends DownloadedItem {
 
   final String cover;
 
+  /// 上传者（JS 源详情 `JsComicDetail.uploader`；没有则空串）。
+  ///
+  /// 仅 JS 下载记录写入（`online_download_manager` 的 JS 分支 + 队列恢复），
+  /// 本地详情页据它显示「上传者」行（120 号计划）。旧记录缺该键 → `''`，
+  /// 与 EH 无上传者时一致（`add()` 会过滤空串，不显示空行）。
+  final String uploader;
+
+  /// 作品宽度 / 高度（像素）。**可空**，缺失一律 `null`。
+  ///
+  /// 用途：列表按真实比例预排版（瀑布流按比例算高度），避免"先按占位比例渲染、
+  /// 图片到位后再跳一下"。
+  ///
+  /// 为什么可空而不是默认 `0`：老记录没有这两个键；`0` 会被当成"比例为 0"算出
+  /// 错误高度（甚至除零），而 `null` 才能让消费侧明确走"比例未知"的占位分支。
+  ///
+  /// 目前只有 Pixiv 写入（`PixivComicInfo.width/height` 是作品级原图尺寸），
+  /// 其余来源留空 —— 它们没有现成的尺寸来源，要填得先解码图片。
+  final int? width;
+  final int? height;
+
+  /// 已完整下载的作品页数；旧记录未知时为空，不能按章节数或文件名推断。
+  final int? pageCount;
+
+  /// 来源作者标识（Pixiv userId）。作者显示名不具有唯一性。
+  final String? authorId;
+
   CustomDownloadedItem({
+    this.installationId,
     this.comicSize,
     required this.downloadedEps,
     this.chapters,
@@ -1039,6 +1206,11 @@ class CustomDownloadedItem extends DownloadedItem {
     required this.sourceName,
     required this.cover,
     required this.comicId,
+    this.width,
+    this.height,
+    this.pageCount,
+    this.authorId,
+    this.uploader = '',
   });
 
   @override
@@ -1056,6 +1228,7 @@ class CustomDownloadedItem extends DownloadedItem {
 
   @override
   Map<String, dynamic> toJson() => {
+        if (installationId != null) 'installationId': installationId,
         "comicSize": comicSize,
         "downloadedEps": downloadedEps,
         "chapters": chapters,
@@ -1067,10 +1240,16 @@ class CustomDownloadedItem extends DownloadedItem {
         "sourceName": sourceName,
         "cover": cover,
         "comicId": comicId,
+        "width": width,
+        "height": height,
+        "pageCount": pageCount,
+        "authorId": authorId,
+        "uploader": uploader,
       };
 
   CustomDownloadedItem.fromJson(Map<String, dynamic> json)
-      : comicSize = json["comicSize"],
+      : installationId = json['installationId'] as String?,
+        comicSize = json["comicSize"],
         downloadedEps = List<int>.from(json["downloadedEps"] ?? []),
         chapters = json["chapters"] != null
             ? Map<String, String>.from(json["chapters"])
@@ -1082,24 +1261,41 @@ class CustomDownloadedItem extends DownloadedItem {
         sourceKey = json["sourceKey"] ?? '',
         sourceName = json["sourceName"] ?? '',
         cover = json["cover"] ?? '',
-        comicId = json["comicId"] ?? '';
+        comicId = json["comicId"] ?? '',
+        // 老记录没有这两个键 → null（而不是 0）。
+        // 用 `as num?` 再 toInt：JSON 往返后整型可能退化成 double。
+        width = (json["width"] as num?)?.toInt(),
+        height = (json["height"] as num?)?.toInt(),
+        pageCount = _positivePageCount(json['pageCount']),
+        authorId = json['authorId']?.toString().trim().isNotEmpty == true
+            ? json['authorId'].toString().trim()
+            : null,
+        uploader = json['uploader']?.toString() ?? '';
+
+  static int? _positivePageCount(Object? value) {
+    final number = value is num ? value : num.tryParse(value?.toString() ?? '');
+    if (number == null ||
+        !number.isFinite ||
+        number <= 0 ||
+        number != number.round()) {
+      return null;
+    }
+    return number.toInt();
+  }
 
   @override
   Widget createReadingPage({int? ep, int? page}) {
+    return ComicReadingPage(createLocalReadingData(), page ?? 1, ep ?? 1);
+  }
+
+  LocalReadingData createLocalReadingData() {
     var epsMap = <String, String>{};
     if (chapters != null) {
       epsMap.addAll(chapters!);
     } else {
       epsMap["1"] = "EP 1";
     }
-    FavoriteType favType;
-    if (sourceKey == 'copy_manga') {
-      favType = FavoriteType.copyManga;
-    } else if (sourceKey == 'Komiic') {
-      favType = FavoriteType.komiic;
-    } else {
-      favType = const FavoriteType(0);
-    }
+    final favType = customDownloadedFavoriteType(sourceKey);
     var data = LocalReadingData(
       title: name,
       id: id,
@@ -1111,6 +1307,6 @@ class CustomDownloadedItem extends DownloadedItem {
       favoriteType: favType,
     );
     data.downloadedEps = downloadedEps;
-    return ComicReadingPage(data, page ?? 1, ep ?? 1);
+    return data;
   }
 }

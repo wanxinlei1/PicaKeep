@@ -1,0 +1,145 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏面板 · 本地页签 · 还没有收藏夹 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+<style>
+  /* 本屏局部样式只写布局尺寸；颜色 / 字号 / 圆角 / 阴影全部走 tokens.css 变量。 */
+
+  /* 面板 56%：空态 + 新建收藏夹要一起放进滚动区，比首屏矮一档（BRIEF 屏 4 规格）。 */
+  .sheet {
+    height: 56%;
+  }
+
+  /* 空态是这一屏的主角，但下面还跟着新建表单：收紧 .empty 默认的 32 上下留白，
+     让「图标 + 标题 + 说明 + 输入框 + 归属行 + 新建并选中」在 390×844 里
+     刚好不用滚动（内容 269 ≤ 滚动区 287；矮屏见下方 media query）。 */
+  .sheet__scroll > .empty {
+    padding: var(--space-2) var(--space-5) var(--space-3);
+  }
+
+  /* 新建区：输入框（带「将建在 默认 分组」归属行）+ 新建并选中，
+     和空态之间由 .empty 的下内边距隔开 */
+  .create-pane {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-2);
+    padding: 0 var(--gutter) var(--space-3);
+  }
+
+  /* 矮屏（375×667）：56% 只有 373，装不下空态 + 新建区（约 264 + 面板头部 185）。
+     面板按 min-height 撑到 464（69%）让整块不用滚动；同时把背景页的详情内容收起来
+     （只留顶栏），避免面板顶到背景文字上被判成叠字——背景页只作氛围。 */
+  @media (max-height: 700px) {
+    .sheet {
+      min-height: 464px;
+    }
+
+    .backdrop--detail .detail {
+      display: none;
+    }
+  }
+</style>
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 9:41 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 背景页：在线漫画详情页（被遮罩压暗，只作场景说明） -->
+  <div class="backdrop backdrop--detail">
+    <header class="topbar">
+      <span class="topbar__back" aria-hidden="true">
+        <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+      </span>
+      <span class="topbar__spacer"></span>
+      <span class="icon-btn" aria-hidden="true">
+        <svg width="20" height="20"><use href="icons.svg#i-more-v"></use></svg>
+      </span>
+    </header>
+
+    <div class="detail">
+      <div class="detail__top">
+        <div class="detail__cover cover cover--a">
+          <span class="cover__title">葬送の<br>フリーレン</span>
+        </div>
+        <div class="detail__body">
+          <h1 class="detail__title">葬送のフリーレン</h1>
+          <p class="detail__meta">山田鐘人 / アベツカサ</p>
+          <p class="detail__meta">全 138 话 · 评分 4.8</p>
+          <div class="detail__tags">
+            <span class="badge">奇幻</span>
+            <span class="badge">冒险</span>
+            <span class="badge">连载中</span>
+          </div>
+        </div>
+      </div>
+      <div class="detail__cta">开始阅读</div>
+    </div>
+
+    <div class="scrim"></div>
+  </div>
+
+  <!-- 浮层：收藏面板，停在「本地」页签 · 还没有任何收藏夹 -->
+  <section class="sheet" role="dialog" aria-modal="false" aria-label="收藏">
+    <div class="sheet__handle"></div>
+
+    <div class="tabs" role="tablist" aria-label="收藏类型">
+      <a class="tab" href="panel-network.html" role="tab" aria-selected="false">网络</a>
+      <span class="tab is-active" role="tab" aria-selected="true">
+        本地
+        <span class="tab__indicator"></span>
+      </span>
+    </div>
+
+    <p class="notice">新建收藏夹后会自动勾选</p>
+
+    <div class="sheet__scroll">
+
+      <!-- 空态：没有收藏夹时，先解释再给一个新建入口 -->
+      <div class="empty">
+        <span class="empty__icon">
+          <svg width="40" height="40"><use href="icons.svg#i-folder-off"></use></svg>
+        </span>
+        <h2 class="empty__title">还没有收藏夹</h2>
+        <p class="empty__desc">新建一个收藏夹，把漫画收进来</p>
+      </div>
+
+      <!-- 新建区：输入名称 → 新建并选中（真实链接到屏 7）。
+           空库正是最需要说明归属的场景：与 panel-local 同款「将建在 默认 分组」。 -->
+      <div class="create-pane">
+        <div class="field">
+          <label class="field__label" for="new-folder-name">新收藏夹名称</label>
+          <input class="field__input" id="new-folder-name" name="new-folder-name" type="text"
+                 placeholder="例如：2024 冬 新刊" autocomplete="off">
+          <p class="field__meta">
+            <svg width="16" height="16"><use href="icons.svg#i-folder"></use></svg>
+            将建在 <strong>默认</strong> 分组
+          </p>
+        </div>
+        <a class="btn btn--ghost btn--block" href="new-folder.html">新建并选中</a>
+      </div>
+
+    </div>
+
+    <div class="sheet__footer">
+      <a class="btn btn--primary btn--block" href="panel-local.html">完成</a>
+    </div>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>

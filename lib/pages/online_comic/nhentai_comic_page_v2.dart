@@ -1,8 +1,17 @@
 import 'package:flutter/material.dart';
+import 'dart:convert';
+import 'package:crypto/crypto.dart';
+import 'package:picakeep/components/tag_actions.dart';
+import 'package:picakeep/components/operation_feedback.dart';
+import 'local_favorite_actions.dart';
+import 'platform_favorite_panel.dart';
+import 'download_feedback.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/foundation/app_page_route.dart';
 import 'package:picakeep/components/info_value_action.dart';
 import 'package:picakeep/foundation/history.dart';
+import 'package:picakeep/foundation/comic_preview.dart';
+import 'package:picakeep/components/bounded_comic_preview.dart';
 import 'package:picakeep/foundation/download_author_resolver.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/foundation/online_download_manager.dart';
@@ -18,7 +27,7 @@ import 'package:picakeep/pages/reader/comic_reading_page.dart';
 /// Nhentai 画廊详情页 V2。
 ///
 /// 继承 [BaseOnlineComicPage]<[NhentaiComic]>。与 ehentai 同构（单本无章节，照铁律
-/// `extractEpisodes => null`，不铺缩略图网格，直接用基类「阅读」大胶囊）。差异：
+/// `extractEpisodes => null`，逐页预览按十二格窗口展示）。差异：
 /// nhentai 无星级评分（不重写 buildCustomSection）、无 Content Warning。
 class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
   const NhentaiComicPageV2(this.comicId, {super.key});
@@ -63,7 +72,8 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
 
   @override
   int? extractPages(NhentaiComic data) =>
-      data.thumbnails.isEmpty ? null : data.thumbnails.length;
+      int.tryParse(data.tags['Pages']?.firstOrNull ?? '') ??
+      (data.thumbnails.isEmpty ? null : data.thumbnails.length);
 
   // nhentai 无浏览量/点赞/评论数/章节，简介为空。
   @override
@@ -80,6 +90,7 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
     if (data.recommendations.isEmpty) return null;
     return data.recommendations
         .map((c) => OnlineComicRecommendation(
+              id: c.id,
               title: c.title,
               cover: c.cover,
               subTitle: c.lang,
@@ -98,7 +109,7 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
   @override
   Future<bool> loadFavoriteState(NhentaiComic data) async {
     if (data.favorite) return true;
-    return LocalFavoritesManager().isExist(data.id);
+    return isLocalFavoriteTarget(data.id, FavoriteType.nhentai);
   }
 
   // ── 标签点击：跳搜索 ─────────────────────────────────────────────────────
@@ -162,6 +173,12 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
       String category = '',
     }) {
       final normalized = raw.trim();
+      if (category.isNotEmpty) {
+        return TagAction(
+            data: TagActionData.forSource('nhentai', raw, category, display),
+            onTap: () => onTagTap(context, normalized, category),
+            child: valChip(display));
+      }
       return InfoValueAction(
         data: InfoValueData(
           displayText: display,
@@ -252,6 +269,13 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
   @override
   Future<void> onRead(BuildContext context, NhentaiComic data,
       {int ep = 1}) async {
+    await readPreviewPage(context, data, 1);
+  }
+
+  Future<void> readPreviewPage(
+      BuildContext context, NhentaiComic data, int pageNumber) async {
+    final pages = int.tryParse(data.tags['Pages']?.firstOrNull ?? '');
+    if (pageNumber < 1 || (pages != null && pageNumber > pages)) return;
     final authors = resolveNhentaiAuthors(data.tags).join(', ');
     await History.ensureForLocalRead(
       target: data.id,
@@ -265,69 +289,104 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
       AppPageRoute(
         builder: (_) => ComicReadingPage(
           NhentaiReadingData(comic: data),
+          pageNumber,
           1,
-          ep, // ep=1，NhentaiReadingData.loadEpNetwork 忽略此参数（无章节）
         ),
       ),
     );
   }
 
+  String _previewScope(NhentaiComic data) => sha256
+      .convert(utf8.encode('${data.id}:${ComicSource.find(sourceKey)?.data}'))
+      .toString();
+
+  @override
+  bool get fullBleedAfterDescription => true;
+
+  @override
+  Widget? buildSectionAfterDescription(
+      BuildContext context, NhentaiComic data) {
+    final scope = _previewScope(data);
+    return BoundedComicPreview(
+        key: ValueKey(scope),
+        document: data.previews ?? const ComicPreviewDocument([]),
+        scope: scope,
+        currentScope: () => _previewScope(data),
+        onRead: (page) => readPreviewPage(context, data, page),
+        headers: (_) => const {'Referer': 'https://nhentai.net/'});
+  }
+
   // ── 收藏（平台 toggle + 本地双层）────────────────────────────────────────
 
   @override
+  Future<bool?> performCancelPlatformFavorite(NhentaiComic data) async {
+    final res = await NhentaiNetwork().unfavoriteComic(data.id, data.token);
+    // NH 的 loadFavoriteState 是 `data.favorite || 本地已收藏`，不会重拉详情，
+    // 所以取消成功即确定（本地仍收藏时由基类置 false 后不影响本地状态）。
+    return res.success ? true : false;
+  }
+
+  @override
+  FavoriteItem? buildLocalFavoriteItem(NhentaiComic data) => FavoriteItem(
+        target: data.id,
+        name: data.title,
+        coverPath: data.cover,
+        author: resolveNhentaiAuthors(data.tags).join(', '),
+        type: FavoriteType.nhentai,
+        tags: data.tags.values.expand((tags) => tags).toList(),
+      );
+
+  @override
   Future<void> onFavorite(BuildContext context, NhentaiComic data) async {
-    final localFav = LocalFavoritesManager().isExist(data.id);
-    await showModalBottomSheet<void>(
-      context: context,
-      builder: (ctx) => _NhentaiFavoritePanel(
-        platformFavorite: data.favorite,
-        localFavorite: localFav,
-        loggedIn: ComicSource.find('nhentai')?.isLoggedIn ?? false,
-        onPlatformToggle: () async {
-          Navigator.of(ctx).pop();
-          final wantFav = !data.favorite;
-          final res = wantFav
-              ? await NhentaiNetwork().favoriteComic(data.id, data.token)
-              : await NhentaiNetwork().unfavoriteComic(data.id, data.token);
-          if (!context.mounted) return;
-          if (res.success) {
-            data.favorite = wantFav;
-            refreshFavorite(wantFav || localFav);
-            ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text(wantFav ? '已收藏' : '已取消收藏')));
-          } else {
-            ScaffoldMessenger.of(context).showSnackBar(
-                SnackBar(content: Text('操作失败：${res.errorMessageWithoutNull}')));
-          }
-        },
-        onLocalAdd: () {
-          Navigator.of(ctx).pop();
-          final authors = resolveNhentaiAuthors(data.tags).join(', ');
-          LocalFavoritesManager().addComic(
-            'local',
-            FavoriteItem(
-              target: data.id,
-              name: data.title,
-              coverPath: data.cover,
-              author: authors,
-              type: FavoriteType.nhentai,
-              tags: data.tags.values.expand((l) => l).toList(),
-            ),
-          );
-          refreshFavorite(true);
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('已添加到本地收藏')));
-        },
-        onLocalRemove: () {
-          Navigator.of(ctx).pop();
-          LocalFavoritesManager()
-              .deleteComicWithTarget('local', data.id, FavoriteType.nhentai);
-          refreshFavorite(data.favorite);
-          ScaffoldMessenger.of(context)
-              .showSnackBar(const SnackBar(content: Text('已取消本地收藏')));
-        },
-      ),
+    final localItem = buildLocalFavoriteItem(data)!;
+    final wasFavorite = data.favorite;
+    final loggedIn = ComicSource.find('nhentai')?.isLoggedIn ?? false;
+    final accountSnapshot = NhentaiNetwork().identitySnapshot;
+
+    final result = await showPlatformFavoritePanel(
+      context,
+      sourceTitle: 'Nhentai',
+      localItem: localItem,
+      // 初始勾选态取**平台态**（不是 `currentFavorite`，后者含本地收藏，
+      // 会把"本地已收藏"误判成"平台已收藏"）。
+      isFavorite: wasFavorite,
+      canFavorite: loggedIn,
+      additionalIdentityIsCurrent: () =>
+          NhentaiNetwork().identitySnapshot == accountSnapshot,
+      // NH 没有收藏夹概念，单夹表达；行为与改造前的整本 toggle 等价。
+      folders: const [
+        FavoriteFolderOption(id: 'nhentai', name: 'Nhentai 收藏'),
+      ],
+      onSubmitPlatform: ({String? folderId, required bool favorite}) async {
+        // 接口是「翻转」而非置位：只有目标态与当前态不同才允许调用
+        // （面板已保证无变化不提交，这里再兜一层）。
+        if (favorite == wasFavorite) {
+          return const PlatformFavoriteSubmitResult.ok();
+        }
+        final res = favorite
+            ? await NhentaiNetwork().favoriteComic(data.id, data.token)
+            : await NhentaiNetwork().unfavoriteComic(data.id, data.token);
+        if (!res.success) {
+          return PlatformFavoriteSubmitResult.failed(
+              '操作失败：${res.errorMessageWithoutNull}');
+        }
+        return const PlatformFavoriteSubmitResult.ok();
+      },
     );
+
+    if (!context.mounted || result == null) return;
+    if (result.platformSubmitted) {
+      final nowFavorite = result.platformTarget ?? wasFavorite;
+      data.favorite = nowFavorite;
+      showOperationFeedback(
+          context, nowFavorite ? '已加入网络收藏' : '已取消网络收藏',
+          favoriteTarget: nowFavorite);
+    }
+    final localResult = result.localResult;
+    if (localResult != null) {
+      showLocalFavoriteResultFeedback(context, localResult);
+    }
+    refreshFavorite(data.favorite || isLocallyFavorited(localItem));
   }
 
   // ── 评论按钮（非 null → 基类显示评论图标）───────────────────────────────
@@ -343,10 +402,8 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
 
   @override
   Future<void> onDownload(BuildContext context, NhentaiComic data) async {
-    await OnlineDownloadManager.instance.enqueueNhentai(data);
-    if (!context.mounted) return;
-    ScaffoldMessenger.of(context)
-        .showSnackBar(const SnackBar(content: Text('已加入下载队列')));
+    await enqueueDownloadWithFeedback(
+        context, () => OnlineDownloadManager.instance.enqueueNhentai(data));
   }
 
   // ── 相似搜索（用标题做精确关键词搜索）──────────────────────────────────
@@ -375,78 +432,4 @@ class NhentaiComicPageV2 extends BaseOnlineComicPage<NhentaiComic> {
   @override
   List<String>? downloadCandidateIds(NhentaiComic data) =>
       ['nhentai${data.id}'];
-}
-
-// ═══════════════════════════════════════════════════════════════════════════
-//  收藏面板（平台单一 toggle + 本地收藏）
-// ═══════════════════════════════════════════════════════════════════════════
-
-class _NhentaiFavoritePanel extends StatelessWidget {
-  const _NhentaiFavoritePanel({
-    required this.platformFavorite,
-    required this.localFavorite,
-    required this.loggedIn,
-    required this.onPlatformToggle,
-    required this.onLocalAdd,
-    required this.onLocalRemove,
-  });
-
-  final bool platformFavorite;
-  final bool localFavorite;
-  final bool loggedIn;
-  final VoidCallback onPlatformToggle;
-  final VoidCallback onLocalAdd;
-  final VoidCallback onLocalRemove;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          const SizedBox(height: 8),
-          Container(
-            width: 40,
-            height: 4,
-            decoration: BoxDecoration(
-              color: Theme.of(context).colorScheme.outline,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-          const SizedBox(height: 12),
-          Text('收藏', style: Theme.of(context).textTheme.titleMedium),
-          const Divider(),
-          // 本地收藏
-          ListTile(
-            leading: Icon(
-              localFavorite ? Icons.bookmark : Icons.bookmark_border,
-              color:
-                  localFavorite ? Theme.of(context).colorScheme.primary : null,
-            ),
-            title: Text(localFavorite ? '已本地收藏（点击取消）' : '添加到本地收藏'),
-            onTap: localFavorite ? onLocalRemove : onLocalAdd,
-          ),
-          // 平台收藏（需登录）
-          if (loggedIn)
-            ListTile(
-              leading: Icon(
-                platformFavorite ? Icons.favorite : Icons.favorite_border,
-                color: platformFavorite
-                    ? Theme.of(context).colorScheme.primary
-                    : null,
-              ),
-              title: Text(platformFavorite ? '取消平台收藏' : '添加到平台收藏'),
-              onTap: onPlatformToggle,
-            )
-          else
-            const ListTile(
-              leading: Icon(Icons.info_outline),
-              title: Text('登录 Nhentai 后可使用平台收藏'),
-              enabled: false,
-            ),
-          const SizedBox(height: 12),
-        ],
-      ),
-    );
-  }
 }

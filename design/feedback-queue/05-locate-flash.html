@@ -1,0 +1,115 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>点击定位 · 操作任务队列 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<main class="screen">
+
+  <div class="spec-strip">
+    <span class="spec-dot spec-dot--primary"></span>
+    <span class="spec-strip__label">定位 · 目标缓慢呼吸闪两下</span>
+    <span class="spec-strip__right">1.2s / 轮 · 循环演示</span>
+  </div>
+
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="16" height="16" aria-hidden="true"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="16" height="16" aria-hidden="true"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="22" height="16" aria-hidden="true"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <header class="app-header">
+    <button class="icon-btn" type="button" aria-label="返回">
+      <svg width="22" height="22" aria-hidden="true"><use href="icons.svg#i-back"></use></svg>
+    </button>
+    <h1 class="app-header__title">搜索结果</h1>
+    <button class="text-btn" type="button">取消</button>
+  </header>
+
+  <div class="search-block">
+    <div class="search-field">
+      <svg width="18" height="18" aria-hidden="true"><use href="icons.svg#i-search"></use></svg>
+      <span class="search-field__text">白鹭与夏夜</span>
+      <span class="search-field__clear" aria-hidden="true">×</span>
+    </div>
+  </div>
+
+  <div class="chipbar">
+    <span class="chip is-active">全部</span>
+    <span class="chip">同人志</span>
+    <span class="chip">画集</span>
+    <span class="chip">中文</span>
+  </div>
+
+  <div class="selection-bar">
+    <span class="selection-bar__count"><strong>3</strong> 项已选</span>
+    <span class="selection-bar__actions">
+      <span class="selection-bar__action">下载</span>
+      <span class="selection-bar__action">导出清单</span>
+    </span>
+  </div>
+
+  <div class="result-meta">
+    <span>搜索结果</span>
+    <span>共 12 项</span>
+  </div>
+
+  <section class="result-list" aria-label="搜索结果列表">
+    <article class="result-card is-selected">
+      <span class="cover cover--a" aria-hidden="true"></span>
+      <div class="result-card__main">
+        <h2 class="result-card__title">白鹭与夏夜 · 第 3 卷</h2>
+        <p class="result-card__sub">澄川真昼</p>
+        <div class="tag-row"><span class="tag">同人志</span><span class="tag">全彩 48P</span></div>
+      </div>
+      <span class="result-card__check" aria-hidden="true"><svg width="12" height="12"><use href="icons.svg#i-check"></use></svg></span>
+    </article>
+
+    <!-- 目标卡片：选中描边 + 缓慢呼吸两下（CSS 动画，循环便于观察） -->
+    <article class="result-card is-selected is-target">
+      <span class="cover cover--b" aria-hidden="true"></span>
+      <div class="result-card__main">
+        <h2 class="result-card__title">在盛夏的最后一班电车上遇见你</h2>
+        <p class="result-card__sub">Studio Kaze</p>
+        <div class="tag-row"><span class="tag">画集</span><span class="tag tag--error">下载失败</span></div>
+      </div>
+      <span class="result-card__check" aria-hidden="true"><svg width="12" height="12"><use href="icons.svg#i-check"></use></svg></span>
+    </article>
+
+    <article class="result-card is-selected">
+      <span class="cover cover--c" aria-hidden="true"></span>
+      <div class="result-card__main">
+        <h2 class="result-card__title">雾中列车与纸质月亮</h2>
+        <p class="result-card__sub">柚木凛</p>
+        <div class="tag-row"><span class="tag">同人志</span><span class="tag">黑白 24P</span></div>
+      </div>
+      <span class="result-card__check" aria-hidden="true"><svg width="12" height="12"><use href="icons.svg#i-check"></use></svg></span>
+    </article>
+  </section>
+
+  <p class="motion-note">
+    <span class="spec-dot spec-dot--primary" aria-hidden="true"></span>
+    <span>目标卡片：描边 / 外发光由弱 → 强 → 弱，缓慢呼吸 2 次（约 2.4s），循环播放便于观察节奏。</span>
+  </p>
+
+  <!-- 点击异常通知后定位；长文案单行省略，右侧箭头保留 -->
+  <div class="capsule-stack">
+    <button class="capsule capsule--error" type="button" aria-label="1 项失败，点击定位">
+      <svg class="capsule__icon" width="20" height="20" aria-hidden="true"><use href="icons.svg#i-error"></use></svg>
+      <span class="capsule__text">1 项失败 · 《盛夏电车》下载失败</span>
+      <span class="capsule__trailing" aria-hidden="true"><svg width="14" height="14"><use href="icons.svg#i-chevron-right"></use></svg></span>
+    </button>
+  </div>
+
+  <div class="home-indicator"></div>
+</main>
+</body>
+</html>

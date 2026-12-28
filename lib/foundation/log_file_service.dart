@@ -1,11 +1,39 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:typed_data';
 
 import 'package:archive/archive_io.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app.dart';
 import 'log.dart';
+
+/// 允许 AI 读取的日志文件名（逻辑 id）：只接受本应用生成的日志文件。
+///
+/// 049 号计划的安全边界：模型只能传这个白名单里的**文件名**，永远不能传路径；
+/// 目录拼接、父目录校验都在 [LogFileService.readRange] 内部完成。
+bool isAllowedAppLogFileName(String name) =>
+    RegExp(r'^picakeep-log-\d{8}_\d{6}\.(txt|log)$').hasMatch(name);
+
+/// 只读日志文件访问面。实现方只能返回 logs 目录下、由自身枚举过的文件；
+/// [readRange] 只接受逻辑文件名（[LogFileInfo.name]），绝不接受路径。
+///
+/// 049 号计划：查询引擎（`foundation/log_query.dart`）只依赖这个接口，
+/// 测试用内存 fake 即可覆盖解析/过滤/分页，不需要真实日志目录。
+abstract interface class AppLogFileAccess {
+  bool get initialized;
+
+  String? get currentFileName;
+
+  /// 仅供脱敏前缀替换，不输出，也不用于拼日志路径。
+  String? get appDataPath;
+
+  Future<void> flush();
+
+  Future<List<LogFileInfo>> listFiles();
+
+  Future<Uint8List> readRange(String fileId, int start, int end);
+}
 
 /// Creates sanitized copies of values that may be written to or exported as logs.
 class LogCredentialRedactor {
@@ -121,7 +149,7 @@ class LogCredentialRedactor {
 }
 
 /// 日志文件服务：每次启动创建独立日志文件，实时写入，管理历史。
-class LogFileService {
+class LogFileService implements AppLogFileAccess {
   LogFileService._();
 
   static LogFileService? _instance;
@@ -131,6 +159,10 @@ class LogFileService {
   static const flushInterval = Duration(seconds: 2);
   static const _tempExportDirectoryName = 'picakeep_redacted_logs';
 
+  /// 单次 [readRange] 读取上限。查询引擎窗口最大 2 MiB，不会触发；
+  /// 只用于防外部误用（一次读完整份超大日志）。
+  static const _maxReadBytes = 4 * 1024 * 1024;
+
   Directory? _logDir;
   File? _currentFile;
   IOSink? _sink;
@@ -139,6 +171,25 @@ class LogFileService {
   bool _initialized = false;
 
   String? get currentFilePath => _currentFile?.path;
+
+  /// 是否已经调用过 [init]（日志目录与当前文件已就绪）。
+  @override
+  bool get initialized => _initialized;
+
+  /// 当前日志文件的逻辑文件名（basename），不暴露路径。
+  @override
+  String? get currentFileName =>
+      _currentFile == null ? null : _fileName(_currentFile!.path);
+
+  /// App 数据目录只用于 AI 读取时的前缀脱敏，不输出、也不用于拼日志路径。
+  @override
+  String? get appDataPath {
+    try {
+      return App.dataPath;
+    } catch (_) {
+      return null;
+    }
+  }
 
   Future<void> init() async {
     if (_initialized) return;
@@ -275,7 +326,14 @@ class LogFileService {
   }
 
   /// 列出历史日志文件信息
-  Future<List<LogFileInfo>> listHistory() async {
+  Future<List<LogFileInfo>> listHistory() => listFiles();
+
+  /// 枚举 logs 目录下的日志文件（含当前文件），按 modified 降序。
+  ///
+  /// 049 号计划：这是查询引擎唯一的文件枚举入口；返回值里的 [LogFileInfo.path]
+  /// 只留给既有设置页 UI，AI 侧只用 [LogFileInfo.name]。
+  @override
+  Future<List<LogFileInfo>> listFiles() async {
     final dir = _logDir;
     if (dir == null || !await dir.exists()) return const [];
 
@@ -288,6 +346,47 @@ class LogFileService {
     return infos;
   }
 
+  /// 按逻辑文件名读取 `[start, end)` 字节区间。
+  ///
+  /// 安全边界（049 号计划）：
+  /// - 只接受 [isAllowedAppLogFileName] 为 true 的**文件名**；不得把模型参数
+  ///   拼成路径，也不接受 [LogFileInfo.path]；
+  /// - 拼接后再次校验父目录必须正好是 logs 目录，防御 `..`/盘符；
+  /// - 偏移 clamp 到文件长度，单次读取不超过 [_maxReadBytes]。
+  ///
+  /// 读取失败原样抛出（不吞成空内容），由查询引擎按文件逐个 catch 并记 note；
+  /// 本方法不做脱敏，脱敏只在返回给模型前由查询引擎统一执行。
+  @override
+  Future<Uint8List> readRange(String fileId, int start, int end) async {
+    if (!isAllowedAppLogFileName(fileId)) {
+      throw ArgumentError('invalid log file id');
+    }
+    final dir = _logDir;
+    if (dir == null) throw StateError('log service not initialized');
+    final path = '${dir.path}${Platform.pathSeparator}$fileId';
+    final parent = File(path).absolute.parent.path;
+    final expected = Directory(dir.path).absolute.path;
+    if (Platform.isWindows
+        ? parent.toLowerCase() != expected.toLowerCase()
+        : parent != expected) {
+      throw ArgumentError('log path escapes directory');
+    }
+    if (end - start > _maxReadBytes) {
+      throw ArgumentError('read range too large');
+    }
+    final file = File(path);
+    final length = await file.length();
+    final from = start.clamp(0, length).toInt();
+    final to = end.clamp(from, length).toInt();
+    final raf = await file.open();
+    try {
+      await raf.setPosition(from);
+      return await raf.read(to - from);
+    } finally {
+      await raf.close();
+    }
+  }
+
   /// 读取历史文件内容
   Future<String> readHistoryFile(String path) => File(path).readAsString();
 
@@ -297,6 +396,7 @@ class LogFileService {
     if (await file.exists()) await file.delete();
   }
 
+  @override
   Future<void> flush() async {
     if (_dirtyCount == 0) return;
     _dirtyCount = 0;

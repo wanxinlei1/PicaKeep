@@ -27,20 +27,20 @@ Gallery _gallery(String link) {
 }
 
 void main() {
-  test('Content Warning confirmation retries with setNW disabled', () async {
+  test('Content Warning confirmation retries with setNW enabled', () async {
     final calls = <bool>[];
     final result = await requestEhGalleryInfoWithContentWarning(
       link: 'https://e-hentai.org/g/1/token/',
       request: (link, setNW) async {
         calls.add(setNW);
-        return setNW
+        return !setNW
             ? const Res<Gallery>.error('Content Warning')
             : Res<Gallery>(_gallery(link));
       },
       confirmContentWarning: () async => true,
     );
 
-    expect(calls, [true, false]);
+    expect(calls, [false, true]);
     expect(result.success, isTrue);
   });
 
@@ -56,7 +56,7 @@ void main() {
       confirmContentWarning: () async => false,
     );
 
-    expect(calls, [true]);
+    expect(calls, [false]);
     expect(isEhContentWarning(result), isTrue);
   });
 

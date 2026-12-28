@@ -2,6 +2,6 @@
 Type=Application
 Name=picakeep
 Exec=picakeep
-Icon=lingxue.picakeep
+Icon=shiki.picakeep
 Terminal=false
 Categories=Utility;

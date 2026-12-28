@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="zh-CN" data-layout="grid">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="dsh-design" content="app">
+<title>收藏 · 默认分组 · PicaKeep</title>
+<link rel="stylesheet" href="tokens.css">
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div class="screen">
+
+  <!-- 状态栏：时间 + 信号 / Wi-Fi / 电量 -->
+  <div class="status-bar">
+    <span>9:41</span>
+    <span class="status-bar__icons">
+      <svg width="17" height="17"><use href="icons.svg#i-signal"></use></svg>
+      <svg width="17" height="17"><use href="icons.svg#i-wifi"></use></svg>
+      <svg width="24" height="17"><use href="icons.svg#i-battery"></use></svg>
+    </span>
+  </div>
+
+  <!-- 顶栏：不再靠抽屉里那行提示，标题直接给出"在哪一组" -->
+  <header class="topbar">
+    <a class="topbar__back" href="current.html" aria-label="返回">
+      <svg width="22" height="22"><use href="icons.svg#i-back"></use></svg>
+    </a>
+    <div>
+      <h1 class="topbar__title">收藏</h1>
+      <p class="topbar__sub">本地 · 默认分组 · 7 个收藏夹</p>
+    </div>
+    <span class="topbar__spacer"></span>
+    <button class="icon-btn" type="button" aria-label="搜索收藏">
+      <svg width="20" height="20"><use href="icons.svg#i-search"></use></svg>
+    </button>
+  </header>
+
+  <!-- 网络收藏：这一块保持不动，只做深色化 -->
+  <section class="section" aria-labelledby="net-title">
+    <div class="section__head">
+      <h2 class="section__title" id="net-title">网络收藏</h2>
+      <span class="section__count">6 个来源</span>
+    </div>
+    <nav class="net-list">
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Picacg</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">E-Hentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">禁漫</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Nhentai</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Pixiv</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+      <a class="net-row" href="favorites-home.html">
+        <svg class="net-row__icon" width="19" height="19"><use href="icons.svg#i-cloud"></use></svg>
+        <span class="net-row__label">Komiic</span>
+        <svg class="net-row__chevron" width="18" height="18"><use href="icons.svg#i-chevron"></use></svg>
+      </a>
+    </nav>
+  </section>
+
+  <!-- 操作区：新建 / 搜索 / 排序 / 更新信息 / 档位 -->
+  <div class="actions">
+    <a class="action" href="new-dialog.html">
+      <svg width="22" height="22"><use href="icons.svg#i-folder-new"></use></svg>
+      新建
+    </a>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-search"></use></svg>
+      搜索
+    </button>
+    <a class="action" href="sort.html">
+      <svg width="22" height="22"><use href="icons.svg#i-sort"></use></svg>
+      排序
+    </a>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-refresh"></use></svg>
+      更新信息
+    </button>
+    <button class="action" type="button">
+      <svg width="22" height="22"><use href="icons.svg#i-layout"></use></svg>
+      档位
+    </button>
+  </div>
+
+  <!-- 分组胶囊条：横滑；第 5 个"特别长的分组名"要被截在右边，提示还能滑 -->
+  <div class="chipbar">
+    <div class="chipbar__scroll" role="tablist" aria-label="收藏分组">
+      <button class="chip is-active" type="button" role="tab" aria-selected="true">
+        <svg class="chip__star" width="13" height="13"><use href="icons.svg#i-star"></use></svg>
+        默认
+        <span class="chip__count">7</span>
+      </button>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        禁漫
+        <span class="chip__count">6</span>
+      </a>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        E-Hentai
+        <span class="chip__count">3</span>
+      </a>
+      <a class="chip" href="favorites-empty.html" role="tab" aria-selected="false">
+        Pixiv
+        <span class="chip__count is-zero">0</span>
+      </a>
+      <a class="chip" href="favorites-strip.html" role="tab" aria-selected="false">
+        读研时存的那批单行本
+        <span class="chip__count">2</span>
+      </a>
+    </div>
+    <a class="icon-btn" href="group-menu.html" aria-label="分组管理" style="width:44px;height:44px">
+      <svg width="20" height="20"><use href="icons.svg#i-tune"></use></svg>
+    </a>
+  </div>
+
+  <!-- 当前分组的收藏夹：双列 -->
+  <section class="folders" aria-label="默认分组的收藏夹">
+    <h2 class="folders__title">收藏夹</h2>
+    <ul class="folders__grid">
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">全部收藏</span>
+          <span class="folder__count">42</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">单行本</span>
+          <span class="folder__count">18</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">同人志</span>
+          <span class="folder__count">7</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">Cosplay</span>
+          <span class="folder__count">3</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">Pixiv 插画</span>
+          <span class="folder__count">126</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">已下载</span>
+          <span class="folder__count">9</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">Nhentai 收藏 · 单行本与同人志合集（2024 归档）</span>
+          <span class="folder__count">1</span>
+        </a>
+      </li>
+      <li>
+        <a class="folder" href="favorites-home.html">
+          <svg class="folder__icon" width="21" height="21"><use href="icons.svg#i-folder"></use></svg>
+          <span class="folder__name">待整理</span>
+          <span class="folder__count">5</span>
+        </a>
+      </li>
+    </ul>
+  </section>
+
+  <div class="home-indicator"></div>
+</div>
+</body>
+</html>
