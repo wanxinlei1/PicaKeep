@@ -44,6 +44,7 @@ Future<Response?> handleRemoteProxyRequest(
   state.addLog('remote_proxy', '${request.method} $upstreamUri');
 
   final client = HttpClient()..connectionTimeout = const Duration(seconds: 15);
+  var streaming = false;
   try {
     final upstreamRequest = await client
         .openUrl(request.method, upstreamUri)
@@ -95,18 +96,22 @@ Future<Response?> handleRemoteProxyRequest(
       );
     }
 
-    return Response(
+    final response = Response(
       upstreamResponse.statusCode,
       body: upstreamResponse,
       headers: headers,
     );
+    streaming = true;
+    return response;
   } on TimeoutException {
     return jsonResponse({'error': 'remote request timeout'}, statusCode: 502);
   } catch (error) {
     return jsonResponse({'error': 'remote request failed: $error'},
         statusCode: 502);
   } finally {
-    client.close(force: true);
+    // Shelf 返回后才订阅正文。正常关闭保留在途请求，读完或取消后由
+    // HttpClient 回收连接。未交接响应的超时和错误分支仍立即中断。
+    client.close(force: !streaming);
   }
 }
 
