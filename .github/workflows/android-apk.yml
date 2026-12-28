@@ -41,7 +41,11 @@ jobs:
         run: flutter doctor -v
 
       - name: Install Dart/Flutter dependencies
-        run: flutter pub get --enforce-lockfile
+        run: |
+          # pubspec.lock 在本地开发时记录了国内镜像 URL，在海外 Runner 上替换为官方源并严格锁定版本，
+          # 避免丢弃 lockfile 后拉到不兼容的新版本（如 dynamic_color 1.9.0）。
+          sed -i 's|https://pub.flutter-io.cn|https://pub.dev|g' pubspec.lock
+          flutter pub get --enforce-lockfile
 
       - name: Build Android arm64 APK (${{ inputs.build_mode }})
         run: |
