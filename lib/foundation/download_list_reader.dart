@@ -268,17 +268,30 @@ class _DownloadDirectories {
   }
 }
 
-/// Shared with the synchronous manager to keep legacy alias rules identical.
+/// 旧库名称回退。同步和后台读取都先精确匹配原值，再尝试此处的历史别名。
 String sanitizeDownloadDirectoryName(String name) {
-  if (name.isEmpty) return 'unknown';
-  var value = name
-      .replaceAll(RegExp(r'[<>:"/\\|?*\u0000-\u001F]'), '_')
+  final alias = name.trim()
       .replaceAll(RegExp(r'[\u3000-\u303F\uFF00-\uFFEF]'), '_')
       .replaceAll(RegExp(r'[【】《》「」『』〔〕【】〘〙〚〛]'), '_')
       .replaceAll(RegExp(r'[（）]'), '_');
-  if (value.isEmpty) return 'unknown_${DateTime.now().millisecondsSinceEpoch}';
-  while (utf8.encode(value).length > 240) {
-    value = value.substring(0, value.length - 1);
+  return sanitizeNewDownloadDirectoryName(alias);
+}
+
+/// 新目录保持原有的全角标点。只处理单段名称，不能用于已有路径或根目录。
+/// 为去重后缀留出空间，截断时退到 UTF-8 码点边界并重新清理尾部空白。
+String sanitizeNewDownloadDirectoryName(String name) {
+  var value = name
+      .trim()
+      .replaceAll(RegExp(r'[<>:"/\\|?*\u0000-\u001F]'), '_');
+  const maxBytes = 240;
+  final bytes = utf8.encode(value);
+  if (bytes.length > maxBytes) {
+    var end = maxBytes;
+    while ((bytes[end] & 0xc0) == 0x80) {
+      end--;
+    }
+    value = utf8.decode(bytes.sublist(0, end)).trimRight();
   }
+  if (value.isEmpty || value == '.' || value == '..') return 'unknown';
   return value;
 }

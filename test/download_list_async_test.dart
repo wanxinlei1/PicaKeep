@@ -19,6 +19,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 final class _NoUiFiles extends IOOverrides {
   @override
   File createFile(String path) => throw StateError('UI opened file: $path');
@@ -103,6 +105,8 @@ void main() {
   tearDown(manager.dispose);
 
   tearDownAll(() async {
+    // 列表加载可能异步登记封面，先排空任务并关闭账本再删除临时根。
+    await closeCoverLifecycleFixture();
     LocalTrashStore.instance.dispose();
     appdata.settings
       ..clear()
@@ -332,6 +336,21 @@ void main() {
     expect(built, 1, reason: '切根后不再处理上一批剩余条目');
   });
 
+  test('新目录去边界空白和控制字符，保留合法标点和完整码点', () {
+    for (final name in ['', '  \t\r\n', '.', ' .. ']) {
+      expect(sanitizeNewDownloadDirectoryName(name), 'unknown');
+    }
+    expect(sanitizeNewDownloadDirectoryName(' \t书【一】 A\r\nB:C\u0000 '),
+        '书【一】 A__B_C_');
+    expect(sanitizeDownloadDirectoryName(' \t书【一】 A\r\nB:C\u0000 '),
+        '书_一_ A__B_C_');
+    final prefix = 'x' * 237;
+    expect(sanitizeNewDownloadDirectoryName('$prefix🪴'), prefix);
+    expect(sanitizeNewDownloadDirectoryName('$prefix   末'), prefix);
+    expect(sanitizeNewDownloadDirectoryName('$prefix书末'), '$prefix书');
+    expect(sanitizeNewDownloadDirectoryName('🪴' * 61), '🪴' * 60);
+  });
+
   test('同步与后台列表共用目录清理和优先级，保持原值与历史修复规则', () async {
     for (final name in ['Book_Name', ' Book', 'Book']) {
       await Directory(p.join(root.path, name)).create();
@@ -342,6 +361,7 @@ void main() {
     record(' NaN ', 'numeric');
     final expected = manager.getAll();
     final actual = await manager.getAllAsync();
+    expect(actual.firstWhere((item) => item.id == 'jm2').directory, ' Book');
     expect(actual.map((item) => (item.id, item.directory)).toList(),
         expected.map((item) => (item.id, item.directory)).toList());
     expect(sanitizeDownloadDirectoryName('Book:Name'), 'Book_Name');

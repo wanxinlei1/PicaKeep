@@ -20,6 +20,8 @@ import 'package:picakeep/foundation/image_pipeline/image_work_scheduler.dart';
 import 'package:picakeep/foundation/chapter_download_state.dart';
 import 'package:picakeep/foundation/download.dart';
 import 'package:picakeep/foundation/download_model.dart';
+import 'package:picakeep/foundation/download_list_reader.dart'
+    show sanitizeNewDownloadDirectoryName;
 import 'package:picakeep/foundation/cover_local_owners.dart';
 import 'package:picakeep/foundation/cover_identity.dart';
 import 'package:picakeep/foundation/cover_cache.dart';
@@ -4923,14 +4925,7 @@ class OnlineDownloadManager implements PixivLibraryMergeQueueFence {
     return false;
   }
 
-  String _safeName(String value) {
-    var name = value.replaceAll(RegExp(r'[\\/:*?"<>|]'), '_');
-    // 240 字节上限：留出去重后缀余量；与 download.dart _DownloadDb.sanitizeFileName 保持同一上限
-    while (utf8.encode(name).length > 240) {
-      name = name.substring(0, name.length - 1);
-    }
-    return name;
-  }
+  String _safeName(String value) => sanitizeNewDownloadDirectoryName(value);
 
   String _imageExtension(String url) {
     final path = Uri.tryParse(url)?.path.toLowerCase() ?? url.toLowerCase();
