@@ -17,6 +17,8 @@ import 'package:picakeep/network/pixiv_network/pixiv_network.dart';
 import 'package:picakeep/network/res.dart';
 import 'package:sqlite3/open.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
   final String root;
@@ -186,6 +188,7 @@ void main() {
       ..clear()
       ..addAll(savedSettings);
     LogManager.recordingEnabled = savedRecording;
+    await closeCoverLifecycleFixture();
     await workspace.delete(recursive: true);
   });
 
