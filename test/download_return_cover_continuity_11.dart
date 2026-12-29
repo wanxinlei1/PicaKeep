@@ -425,11 +425,14 @@ Future<_Fixture11> _open11(WidgetTester tester,
   final logic = StateController.find<DownloadPageLogic>();
   await _wait11(tester, () => !logic.loading && logic.comics.length >= 10,
       () => '真实本地列表未加载完整');
+  // 布局和封面入场完成后再发手势，避免加载层截获第一指。
+  await tester.pumpAndSettle(_step11);
   if (scrolled) {
     final center = tester.getCenter(_viewport11);
     final gesture = await tester.startGesture(center);
     for (var i = 0; i < 6; i++) {
-      await gesture.moveBy(const Offset(0, -100));
+      // 每行 164，滚动约 636 后两张卡在弹层上方，下一张在拖拽露出区。
+      await gesture.moveBy(const Offset(0, -106));
       await tester.pump(const Duration(milliseconds: 35));
     }
     await tester.pump(const Duration(milliseconds: 150));
@@ -472,6 +475,7 @@ Future<_Fixture11> _open11(WidgetTester tester,
   },
       () => '没有同时建立两张弹层上方目标卡及一张可随拖拽露出的已出帧卡：'
           'offset=$scroll, order=$order, geometry=$geometry');
+  await tester.pumpAndSettle(_step11);
   final pair = aboveSheet.entries.take(2).toList();
   if (!scrolled) expect(pair.map((e) => e.key), ['Alpha', 'Beta']);
   final covers = [
