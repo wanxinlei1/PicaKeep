@@ -13,6 +13,8 @@
 
 ## 2. 组标识与默认组
 
+新建或重命名收藏夹前，先在将要写入的物理库用 SQLite `NOCASE` 校验表名冲突，再写 prepared 记录。既有条目和恢复证据仍按原名精确匹配。不得把已知冲突留给后续恢复，否则同一批次的其他收藏夹也可能被阻塞。
+
 - `groupId` 是**唯一标识**；默认组固定为 `localFavoriteDefaultGroupId`（`LocalFavoriteGroupView.defaultGroupId`，`local_favorite_group_service.dart:114`）。
 - 默认组**稳定不可删**；删非空组时必须先把夹迁回默认组并保留内容。
 - 夹→组的反查 `groupIdOfFolder` 在找不到时**回落 `defaultGroupId`**（`:105-109`），即"未知夹一律视为默认组"，不允许出现无组归属的夹。

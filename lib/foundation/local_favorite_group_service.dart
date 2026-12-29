@@ -1142,6 +1142,9 @@ class LocalFavoriteGroupService {
         throw const LocalFavoriteGroupNameConflictException('收藏夹已存在');
       }
       final rootIndex = _creationRootIndex(manager, target);
+      if (manager.legacyTableNameTakenAt(rootIndex, folderName)) {
+        throw const LocalFavoriteGroupNameConflictException('收藏夹已存在');
+      }
       final rootKey = manager.legacyRoots[rootIndex].storageRootKey;
       await _prepare(
         store,
@@ -1210,6 +1213,10 @@ class LocalFavoriteGroupService {
       final roots = _rootsContaining(manager, oldName);
       if (roots.isEmpty) {
         throw const LocalFavoriteGroupNotFoundException('收藏夹不存在');
+      }
+      if (roots.any((root) =>
+          manager.legacyTableNameTakenAt(root.index, folderName))) {
+        throw const LocalFavoriteGroupNameConflictException('目标收藏夹名已存在');
       }
       final id = _newOpId('rename');
       final rootKeys = [for (final root in roots) root.storageRootKey];

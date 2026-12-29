@@ -9,6 +9,8 @@ import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/cover_lifecycle_store.dart';
 import 'package:picakeep/foundation/cover_owner_bindings.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
+import 'package:picakeep/foundation/local_favorite_group_models.dart'
+    show LocalFavoriteGroupNameConflictException;
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
 import 'package:picakeep/pages/online_comic/local_favorite_actions.dart';
@@ -321,6 +323,22 @@ void main() {
     expect(result?.failedRelations, 2);
     expect(result?.folderCreationFailures.keys, ['a']);
     expect(result?.allCompleted, isFalse);
+    expect(manager.getAllComics('A'), hasLength(2));
+    // 失败的建夹不得留下 prepared，下一次有效写入仍应能完成。
+    await tester.runAsync(() => manager.createFolder('B'));
+    expect(manager.folderNames, containsAll(['A', 'B']));
+    expect(manager.folderNames, isNot(contains('a')));
+  });
+
+  test('重命名在写入恢复记录前拒绝目标表名冲突，保留两个夹和后续写入能力', () async {
+    await manager.createFolder('Alpha');
+    await manager.createFolder('Beta');
+    await expectLater(manager.rename('Beta', 'ALPHA'),
+        throwsA(isA<LocalFavoriteGroupNameConflictException>()));
+    expect(manager.folderNames, containsAll(['Alpha', 'Beta']));
+    await manager.rename('Beta', 'Gamma');
+    expect(manager.folderNames, containsAll(['Alpha', 'Gamma']));
+    expect(manager.folderNames, isNot(contains('Beta')));
   });
 
   testWidgets(

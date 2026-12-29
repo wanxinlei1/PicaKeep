@@ -1304,9 +1304,17 @@ class LocalFavoritesManager {
           record.folderName
       ];
 
-  /// 该根是否存在某夹（大小写按 SQLite 语义精确比较）。
+  /// 查询已有夹和恢复证据时必须匹配原名，不能把不同大小写的名称当成同一条记录。
   bool legacyHasFolderAt(int rootIndex, String folderName) =>
       _folderExistsInDb(folderName, _legacyDbAt(rootIndex));
+
+  /// 建表前按 SQLite 标识符规则检查目标库，避免已知名称冲突留下待恢复操作。
+  bool legacyTableNameTakenAt(int rootIndex, String name) =>
+      _legacyDbAt(rootIndex).select(
+        "SELECT 1 FROM sqlite_master WHERE type IN ('table','view','index') "
+        'AND name = ? COLLATE NOCASE LIMIT 1',
+        [name],
+      ).isNotEmpty;
 
   /// 某夹在该根上的物理行数与摘要（供 prepared 证据）。
   List<LocalFavoriteLegacyRow> legacyRowsAt(int rootIndex, String folderName) {
