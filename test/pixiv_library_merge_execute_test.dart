@@ -13,7 +13,7 @@ import 'package:archive/archive.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
-import 'package:picakeep/base.dart' show appdata;
+import 'package:picakeep/base.dart' show Appdata, appdata;
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/archive/archive_registry.dart';
 import 'package:picakeep/foundation/cover_lifecycle_store.dart';
@@ -34,8 +34,13 @@ import 'package:picakeep/foundation/pixiv_library_merge_gate.dart';
 import 'package:picakeep/foundation/pixiv_library_merge_history_barrier.dart';
 import 'package:picakeep/foundation/pixiv_library_merge_models.dart';
 import 'package:picakeep/foundation/pixiv_library_merge_store.dart';
+import 'package:picakeep/foundation/settings_commit_coordinator.dart';
+import 'package:picakeep/foundation/settings_layout_map.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
+
+import 'support/merge_temp_directory.dart';
 
 class _FakeQueueFence implements PixivLibraryMergeQueueFence {
   final List<PixivLibraryMergeFenceRequest> acquired =
@@ -193,7 +198,10 @@ String _treeDigest(String root) {
   return sha256.convert(utf8.encode(entries.join('\n'))).toString();
 }
 
-PixivLibraryMergeOptions _options({PixivLibraryMergeCoverRegistrar? cover}) {
+PixivLibraryMergeOptions _options({
+  PixivLibraryMergeCoverRegistrar? cover,
+  bool persistSettings = false,
+}) {
   return PixivLibraryMergeOptions(
     historyDataRoots: <String>[App.dataPath],
     appVersion: 'test',
@@ -201,9 +209,11 @@ PixivLibraryMergeOptions _options({PixivLibraryMergeCoverRegistrar? cover}) {
     downloadMigrationLocked: false,
     migrationTaskRunning: false,
     spaceProbe: (_) async => 1 << 40,
-    applySettings: (target) async {
-      appdata.settings[pixivDownloadDirSettingIndex] = target;
-    },
+    applySettings: persistSettings
+        ? null
+        : (target) async {
+            appdata.settings[pixivDownloadDirSettingIndex] = target;
+          },
     coverRegistrar: cover,
   );
 }
@@ -387,7 +397,7 @@ void main() {
             p.join(Directory.current.path, 'windows', 'sqlite3.dll')),
       );
     }
-    _workspace = await Directory.systemTemp.createTemp('pk_merge_d_execute_');
+    _workspace = await createMergeTempDirectory('pk_merge_d_execute_');
     _savedQuota = ImageDiskQuota.overrideForTesting;
     _quota = ImageDiskQuota(
       roots: () => <String>[
@@ -435,6 +445,67 @@ void main() {
       await _workspace.delete(recursive: true);
     } catch (_) {}
     ImageDiskQuota.overrideForTesting = _savedQuota;
+  });
+
+  test('默认切根写入失败时保留源根和写屏障，显式恢复后持久化目标根', () async {
+    final saved = appdata;
+    SharedPreferences.setMockInitialValues({});
+    SettingsCommitCoordinator.debugResetAllPathState();
+    appdata = Appdata();
+    addTearDown(() {
+      appdata = saved;
+      SettingsCommitCoordinator.debugResetAllPathState();
+    });
+    appdata.settings[kSettingsLayoutVersionSlot] = kCurrentSettingsLayoutVersion;
+    final fx = await _buildStandardFixture();
+    final prefs = await SharedPreferences.getInstance();
+    final disk = File(p.join(App.dataPath, 'settings'));
+    expect(p.isWithin(_workspace.path, disk.path), isTrue);
+    await disk.writeAsString(jsonEncode(appdata.settings), flush: true);
+    addTearDown(() async {
+      if (await disk.exists()) await disk.delete();
+    });
+    await appdata.readSettings(prefs);
+    await _installStartup();
+    final options = _options(persistSettings: true);
+    final pre = await preflightPixivLibraryMerge(
+      from: fx.source.root,
+      to: fx.target.root,
+      options: options,
+    );
+    expect(pre.blockers, isEmpty);
+    // 用同名目录阻止原子替换，跨平台生效，也不依赖当前进程权限。
+    final backup = await disk.rename(p.join(_workspace.path, 'saved-settings'));
+    final blocker = await Directory(disk.path).create();
+    try {
+      final result = await startPixivLibraryMerge(
+        from: fx.source.root,
+        to: fx.target.root,
+        expectedFingerprint: pre.fingerprint,
+        options: options,
+      );
+      expect(result.success, isFalse);
+      expect(result.error, contains('切根'));
+      expect(hasPendingPixivLibraryMerge(options: options), isTrue);
+      expect(() => PixivLibraryMergeGate.ensureNoMergeInProgress(),
+          throwsA(isA<PixivLibraryMergeBlocked>()));
+      expect(appdata.settings[pixivDownloadDirSettingIndex], fx.source.root);
+      expect(effectivePixivDownloadRoot(), fx.source.root);
+    } finally {
+      await blocker.delete();
+      await backup.rename(disk.path);
+    }
+    expect(effectivePixivDownloadRoot(), fx.source.root);
+    final resumed = await resumePixivLibraryMerge(options: options);
+    expect(resumed.success, isTrue, reason: resumed.error);
+    expect(hasPendingPixivLibraryMerge(options: options), isFalse);
+    expect(effectivePixivDownloadRoot(), fx.target.root);
+    expect(jsonDecode(await disk.readAsString())[pixivDownloadDirSettingIndex],
+        fx.target.root);
+    final restarted = Appdata();
+    await restarted.readSettings(prefs);
+    expect(restarted.settings[pixivDownloadDirSettingIndex], fx.target.root);
+    expect(residualPixivRootsSnapshot(), contains(fx.source.root));
   });
 
   test('预检只读 + 正向完整合并：目录/zip/单图、新文件夹、重复/冲突保留、切根/报告', () async {
