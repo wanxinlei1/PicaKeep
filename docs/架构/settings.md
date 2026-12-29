@@ -125,6 +125,7 @@
 
 - 包布局判读：legacy（≤185）、legacyWithGuideMarker（186）、transitionIdentity（227 + `'a1'`）、**previousFinalLayout（227 + `'1'`）**、**previousV2Layout（231 + `'2'`）**、**previousV3Layout（232 + `'3'`）**、finalNewLayout（233 + `'4'`）；其余长度/章组合一律阻断（含 232 + 非 `'3'`、231 + 非 `'2'`）。
 - 旧盘/镜像冷读：`prepareSettingsLayout` → 备份（`settings.pre-layout-v2.bak`、`settings.pre-layout-v2.from-a1.bak`、`settings.pre-layout-v2.from-227.bak`、`settings.pre-layout-v3.from-231.bak`、`settings.pre-layout-v4.from-232.bak`）→ 原子单次写 → 重写 prefs 镜像。
+- 普通保存遇到空数组时沿用冷读的缺省语义。磁盘为 `[]` 时先查镜像，镜像也为空时使用带当前布局章的初始设置，避免把空版本章写进 233 项数组。严格读取仍按原有布局检查处理。
 - 各升级分支的搬值规则不同：legacy（≤186）与 `'a1'` 按 90 条真映射**重排**；`'1'` 复制 0..225、`'2'` 复制 0..230、`'3'` 复制 0..231；三条「值已在新索引」的旧盘都只补更靠后的扩展槽默认值并盖 `'4'`。
 - **226 只有迁移模块能写**：`readSettings` / `updateSettings` / `readDataFromJson` / `UserDataTransfer` / 任何 `normalize*` 一律不得写它。
 - 233 新盘被旧二进制读到会按「不支持长度」阻断（不是兼容降级）；回滚 = 用备份恢复旧数组。
@@ -138,6 +139,7 @@
 - 包布局决定覆盖：233 + `'4'` 新包可覆盖白名单高槽（含操作队列通知四槽与 AI 全段）；232 + `'3'`、231 + `'2'`、227 + `'1'` 旧包对**后追加**的扩展槽 `covers=false`（**保本机**），避免旧备份把新设置冲成默认。
 - **旧包 × AI**：旧布局（≤186 / 227+`'a1'` / 227+`'1'` / 231+`'2'` / 232+`'3'`）有旧索引来源的 160..191 按旧索引映射恢复；192/193/194 无旧索引来源——旧布局 / 227 旧最终包 `covers=false`，231/232 旧当前布局与 233 早期包里的「预留空串」在导入侧也按保留本机处理（192/193 空串直接跳过；194 空串返回 null）；始终不会把本机 AI 设置冲成默认。
 - 关键判据只用「原始包长度 + 索引查表」，**绝不用 mapped.length**（mapped 恒为 233，会假阳）。
+- 旧 JSON 恢复入口 `Appdata.readDataFromJson` 沿用上次已保存的基线，由 `writeData` 写入本次差量。提交前不得把导入值登记为冷读基线，否则重启后会丢失这些变化。正式数据导入仍走 `UserDataTransfer`。
 
 ## 取号规则（057 登记表）
 

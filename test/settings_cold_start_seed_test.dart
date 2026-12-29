@@ -91,6 +91,26 @@ void main() {
         reason: '重启后必须读到用户改过的值');
   });
 
+  for (final emptyDisk in [false, true]) {
+    test('空偏好镜像首次写入保留布局版本，磁盘空数组=$emptyDisk', () async {
+      final file = File('${root.path}/data/settings');
+      if (emptyDisk) await file.writeAsString('[]', flush: true);
+      final prefs = await SharedPreferences.getInstance();
+      await prefs.setStringList('settings', <String>[]);
+      final first = Appdata();
+      await first.readSettings(prefs);
+      first.settings[readerMaxDisplayWidthSettingIndex] = '1360';
+      await first.updateSettings(false);
+      final disk = jsonDecode(await file.readAsString()) as List;
+      expect(disk[kSettingsLayoutVersionSlot], kCurrentSettingsLayoutVersion);
+      expect(prefs.getStringList('settings'), disk);
+      SettingsCommitCoordinator.debugResetAllPathState();
+      final restarted = Appdata();
+      await restarted.readSettings(prefs);
+      expect(restarted.settings[readerMaxDisplayWidthSettingIndex], '1360');
+    });
+  }
+
   test('全新安装：连续改两项、重启后两项都在（不是只写第一次差异）', () async {
     final first = Appdata();
     await first.readSettings(await SharedPreferences.getInstance());

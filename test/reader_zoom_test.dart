@@ -136,6 +136,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late Uint8List bytes;
   late List<String> originalSettings;
+  late String originalPixivMode;
   late ComicReadingPage page;
   late ComicReadingPageLogic logic;
   late Directory taskRoot;
@@ -146,11 +147,7 @@ void main() {
   late ImageDiskQuota quota;
 
   setUpAll(() async {
-    final base = Platform.isWindows
-        ? Directory(r'E:\picakeep-image-pipeline-022-runtime')
-        : Directory.systemTemp;
-    await base.create(recursive: true);
-    taskRoot = await base.createTemp('reader-zoom-');
+    taskRoot = await Directory.systemTemp.createTemp('reader-zoom-');
     App.dataPath = taskRoot.path;
     App.cachePath = '${taskRoot.path}/cache';
     await Directory(App.cachePath).create(recursive: true);
@@ -173,7 +170,8 @@ void main() {
             .writeAsBytes(bytes);
     logicDisposed = false;
     originalSettings = List.of(appdata.settings);
-    appdata.settings[9] = '1';
+    originalPixivMode = appdata.pixivReaderPageMode;
+    appdata.pixivReaderPageMode = '1';
     appdata.settings[28] = '0';
     appdata.settings[readerImagePipelineSettingIndex] =
         const ReaderImagePipelineSettings(
@@ -203,6 +201,7 @@ void main() {
   tearDown(() {
     disposeLogic();
     appdata.settings = originalSettings;
+    appdata.pixivReaderPageMode = originalPixivMode;
     TapController.reset();
   });
 
@@ -533,7 +532,8 @@ void main() {
     testWidgets(
         'continuous pinch ${cancel ? 'cancel' : 'release'} clears scroll lock without chapter jump',
         (tester) async {
-      appdata.settings[9] = '4';
+      appdata.pixivReaderPageMode = '4';
+      expect(logic.isContinuousPageMode, isTrue);
       (page.readingData as _MemoryReadingData).hasChapters = true;
       logic.scrollManager = ScrollManager(logic);
       await pumpReader(tester);
@@ -558,7 +558,8 @@ void main() {
   for (final mode in ['5', '6']) {
     testWidgets('two page mode $mode still accepts pinch without tap',
         (tester) async {
-      appdata.settings[9] = mode;
+      appdata.pixivReaderPageMode = mode;
+      expect(logic.readingMethod.isTwoPage, isTrue);
       await pumpReader(tester);
       final controller = logic.photoViewControllers[1]!;
       final initial = controller.scale!;

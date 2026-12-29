@@ -1529,7 +1529,9 @@ class SettingsCommitCoordinator {
         }
       }
     }
-    if (values == null) {
+    // 普通保存遵循布局迁移的空数组语义。直接补齐 [] 会把默认空版本章
+    // 写进当前长度的数组，导致下一次冷读被布局保护拦截。
+    if (values == null || (!strict && values.isEmpty)) {
       try {
         final prefs = await SharedPreferences.getInstance();
         final mirror = prefs.getStringList('settings');
@@ -1538,7 +1540,7 @@ class SettingsCommitCoordinator {
         // prefs 不可用时继续回退 live；磁盘仍是权威，镜像缺失不影响正确性。
       }
     }
-    if (values == null) {
+    if (values == null || (!strict && values.isEmpty)) {
       if (strict) {
         values = List<String>.of(_readLive());
       } else {

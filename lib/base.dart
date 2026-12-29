@@ -1322,9 +1322,8 @@ class Appdata {
       settings[operationQueueBottomOffsetSettingIndex] =
           normalizeOperationQueueBottomOffset(newSettings
               .elementAtOrNull(operationQueueBottomOffsetSettingIndex));
-      // 导入/恢复后，live 已经是“合并结果”的候选基线；先登记再落盘，避免
-      // `writeData` 的 delta 把整份数组当成“本次改动”（那会回滚别人成功写的槽）。
-      settingsCommit.registerColdReadBaseline(settings);
+      // 导入值还未提交。沿用上次冷读的基线，让 writeData 捕获本次变化；
+      // 在这里把导入值登记为已保存会清空差量，重启后恢复内容随之丢失。
       // 不 await：`readDataFromJson` 是同步契约（既有调用方/测试按 bool 判断）。
       // 落盘失败会通过 [SettingsCommitCoordinator] 的阻断态与日志暴露，不会把
       // 半提交状态当成功——但这条旧 JSON 恢复路径本身不是 06 的导入入口，
