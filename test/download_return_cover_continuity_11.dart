@@ -431,13 +431,20 @@ Future<_Fixture11> _open11(WidgetTester tester,
     final center = tester.getCenter(_viewport11);
     final gesture = await tester.startGesture(center);
     for (var i = 0; i < 6; i++) {
-      // 每行 164，滚动约 636 后两张卡在弹层上方，下一张在拖拽露出区。
-      await gesture.moveBy(const Offset(0, -106));
+      await gesture.moveBy(const Offset(0, -100));
       await tester.pump(const Duration(milliseconds: 35));
     }
     await tester.pump(const Duration(milliseconds: 150));
     await gesture.up();
     await tester.pumpAndSettle(); // 只用于动作前建立静止基线。
+    expect(_offset11(), greaterThan(328));
+    // 手势位移不等于列表滚动量，且顶栏会改变卡片的屏幕坐标。
+    // 只在采样前对齐首张目标卡，留出下一张，第三张由弹层遮挡。
+    final anchor = logic.comics.firstWhere((item) => item.name == 'Scroll03');
+    final centerY = tester.getCenter(_card11(anchor.id)).dy;
+    final offset = tester.renderObject<RenderViewport>(_viewport11).offset;
+    offset.jumpTo(offset.pixels + centerY - 150);
+    await tester.pumpAndSettle(_step11);
     expect(_offset11(), greaterThan(328));
   } else {
     expect(_offset11(), 0);
