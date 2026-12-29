@@ -111,7 +111,7 @@ const double _kBreathRestPhase = 0.5;
 ///
 /// `TabBar` 会把子 widget 包进它自己的 `Tab` 并**消化点击**——它只切自己的
 /// `TabController`，外部的选目标回调**收不到**。而选目标态的核心交互恰恰是
-/// "点页签 → 把组 id 交给上层"，所以它必须走横向 `ListView` + `GestureDetector`。
+/// "点页签 → 把组 id 交给上层"，所以采用横向 `ListView` 和独立的 `InkWell`。
 ///
 /// ## 常规态同样不用 `TabBar` 的原因
 ///
@@ -660,24 +660,21 @@ class _GroupTabBarState extends State<GroupTabBar>
   /// 祖先：本组件可能被嵌进没有 Material 的对话框 / 面板，`InkWell` 找不到
   /// Material 会直接断言失败，所以自带一个透明 `Material`，不依赖宿主。
   ///
-  /// 选目标态用 `GestureDetector`（不能是 `TabBar`，原因见类注释）且
-  /// `HitTestBehavior.opaque`：页签的空白处（文字与框之外）也要能点。那一态不要
-  /// 涟漪——点击反馈就是"框立刻停止呼吸、指示条立刻出现"。
+  /// 两种模式都保留键盘焦点和整块点击区域。选目标时由呼吸框和指示条
+  /// 反馈选择，关闭按压涟漪，仍保留键盘焦点高亮。
   Widget _pressable({
     required bool browsing,
     required GroupTabBarItem item,
     required Widget child,
   }) {
-    if (!browsing) {
-      return GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () => _handleTap(item),
-        child: child,
-      );
-    }
     return Material(
       type: MaterialType.transparency,
-      child: InkWell(onTap: () => _handleTap(item), child: child),
+      child: InkWell(
+        onTap: () => _handleTap(item),
+        splashFactory: browsing ? null : NoSplash.splashFactory,
+        highlightColor: browsing ? null : Colors.transparent,
+        child: child,
+      ),
     );
   }
 

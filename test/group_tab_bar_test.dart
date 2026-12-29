@@ -1,6 +1,7 @@
 import 'dart:ui' show SemanticsAction, Tristate;
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart' show LogicalKeyboardKey;
 import 'package:flutter/semantics.dart' show SemanticsHandle, SemanticsNode;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:picakeep/components/group_tab_bar.dart';
@@ -135,6 +136,29 @@ double _frameAlpha(WidgetTester tester, String id) {
 }
 
 void main() {
+  testWidgets('选目标时 Tab 可移动焦点，Enter 和空格回传对应组 ID', (tester) async {
+    final selected = <String>[];
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: GroupTabBar(
+          groups: _groups,
+          selectedId: null,
+          mode: GroupTabBarMode.pick,
+          onSelected: selected.add,
+        ),
+      ),
+    ));
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.space);
+    await tester.pump();
+    expect(selected, [_groups[0].id, _groups[1].id]);
+  });
+
   /// 固定画布 390×844，避免默认 800×600 与真实手机差异过大。
   void useMobileSurface(WidgetTester tester) {
     tester.view.physicalSize = _surface;

@@ -298,7 +298,7 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
   void initState() {
     super.initState();
     _sectionOrder = [for (final s in widget.sections) s.groupId];
-    _controller = PageController(initialPage: _indexOf(widget.selectedGroupId));
+    _controller = _newController();
     widget.selectionController?._attach(_exitSelectionHandler);
   }
 
@@ -310,15 +310,14 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     if (orderChanged) {
       _sectionOrder = order;
       // 顺序变了：旧 controller 的页码没有意义，重建并把新选中组的页放进去。
-      final next =
-          PageController(initialPage: _indexOf(widget.selectedGroupId));
       final previous = _controller;
-      _controller = next;
+      _controller = _newController();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         previous?.dispose();
       });
       // 选中的组可能已经不在了（被删），把多选连同选择一起收回。
-      if (!order.contains(widget.selectedGroupId)) {
+      if (oldWidget.selectedGroupId != widget.selectedGroupId ||
+          !order.contains(widget.selectedGroupId)) {
         _clearSelection();
       }
       return;
@@ -349,6 +348,12 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
         widget.sections.indexWhere((section) => section.groupId == groupId);
     return index < 0 ? 0 : index;
   }
+
+  // 页码只在这一版分组顺序中有效。恢复时以选中的 groupId 为准。
+  PageController _newController() => PageController(
+        initialPage: _indexOf(widget.selectedGroupId),
+        keepPage: false,
+      );
 
   FavoriteGroupSection? get _currentSection {
     final sections = widget.sections;
@@ -892,6 +897,8 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
         if (current != null) _buildAnimatedSelectionBar(current),
         Expanded(
           child: PageView.builder(
+            // 仅切换 controller 会沿用旧 ScrollPosition，导致新组页签下仍是旧组。
+            key: ObjectKey(controller),
             controller: controller,
             // 滑动即切组：与点击页签走同一个 onGroupSelected。
             onPageChanged: _handlePageChanged,

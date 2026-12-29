@@ -91,6 +91,8 @@ prepared → legacyApplied → metadataCommitted → committed
 
 ## 13. U 组件（stable groupId / pager 保存 / 文件位置，门槛 44 / 2x）
 
+分组顺序改变时，`FavoriteGroupPager` 按选中组 ID 确定初始页。新控制器配合新的 PageView 身份，且不从 PageStorage 恢复旧页码。顺序不变时仍复用控制器。`GroupTabBar` 在浏览和选目标两态均支持键盘激活。
+
 - 组件层以 **stable `groupId`** 为键，不依赖列表下标；pager 保存的是 groupId 而非 index。
 - 文件位置沿用上文的组库/legacy 库路径，不另建第三份真源。
 - 验收门槛为既有 **44 / 2x** 口径。
