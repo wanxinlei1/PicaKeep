@@ -43,6 +43,15 @@
 ///    通知」四槽与源仓库地址槽：只有长度确实包含该下标的包才会覆盖这些扩展槽；
 ///    旧 227 最终包与更旧包都保持本机值（`settingsPackageCoversNewSlot` 的旧分支
 ///    对 227..232 返回 false）。
+///    **AI 设置（2026-12-30）**：新布局 160..194 的普通槽（能力开关、Provider
+///    配置/API Key、OCR 接口、最大工具轮次、消息索引、思考/折叠、JS 自定源等）
+///    按「白名单 + covers 判据」恢复并逐槽归一化（坏值保留本机）；180/182/183
+///    三个受保护的提示词标签槽不进入普通 patch，改由
+///    `settingsCommit.commitPromptTagPatch` 单独提交（181 长期开关随标签族一起）。
+///    192/193/194 是 2026-12-14/12-27 才转正的槽，231/232 旧包（2026-12-11 布局）
+///    里它们只是预留空串——旧包不得把它们冲成默认值（见 `_coversAiSlot`）。
+///    数据包里含 API Key（175）与 OCR apiKey（179 JSON 内），导入/导出 details
+///    都明确提示「敏感信息，妥善保管数据包」。
 ///    原项目包里的 `settings` 位于 appdata **对象**内
 ///    （`{settings, firstUse, blockingKeywords, favoriteTags}`）；对象格式的
 ///    设置**不导入**（槽位含义不完全对应），只导入同一对象里的屏蔽词/收藏标签。
@@ -81,6 +90,9 @@ import 'package:sqlite3/open.dart' as sqlite_open;
 import 'package:sqlite3/sqlite3.dart';
 
 import 'package:picakeep/base.dart';
+import 'package:picakeep/foundation/ai/ai_js_sources.dart' show isAiJsSourceKey;
+import 'package:picakeep/foundation/ai/ai_prompt_tags.dart'
+    show decodeAiPromptTags;
 import 'package:picakeep/foundation/ai/ai_settings.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/comic_source_settings.dart';
@@ -137,11 +149,17 @@ const String kFavoriteDatabaseFileName = 'local_favorite.db';
 /// 高号设置里**允许被导入**的槽位（**新布局索引**）。
 ///
 /// 这些是"同版本显式字段"：包里真有这一项才覆盖，旧包没有就保留本机值。
-/// 不在表里的高号槽（含 180/182/183 三个 AI 标签槽，以及 167/168、143/172/
-/// 140/131 等）一律**只保留本机值**：
+/// 不在表里的高号槽（如 143/140/131/200/128/129/130 等）一律**只保留本机值**：
 ///
-/// - 180/182/183（旧 132/137/180）是标签专用受保护 patch，导入不得取得写权限
-///   （§5.2.5）；这也自然满足"不能只恢复 183 却不恢复 180" —— 三个槽一起保本机。
+/// - **AI 设置（2026-12-30）**：160..194 中除受保护三槽 180/182/183 之外全部列入
+///   （160..179 普通设置、181 长期开关、184..194）。它们进入普通 patch 前逐槽
+///   归一化（[normalizeAiImportedSettingValue]；194 走
+///   [normalizeAiImportedJsSourceKeysJson]），坏值保留本机不做写入。
+/// - **180/182/183（旧 132/137/180）仍在受保护标签族**：它们不进普通 patch
+///   （`SettingsCommitCoordinator` 的 `settingsProtectedTagSlots` 会拒绝），
+///   而是由 `_importSettings` 用 `commitPromptTagPatch` 单独提交。181（旧 136）
+///   同为标签族（长期开关），也在本表里但随标签族一起提交、不走普通 patch。
+///   包内 180 模板 JSON 非法时整族保留本机（不能只恢复 182/183 而模板没恢复）。
 /// - 231（源仓库地址）与 232（自定源显示顺序）**刻意不在白名单**：两者都是
 ///   换设备不一定适用的本机来源偏好（仓库地址是网络来源；源顺序取决于本机装了
 ///   哪些源），旧备份里也可能没有；保持本机值即可（与 222 更新下载渠道同一取舍）。
@@ -150,12 +168,127 @@ const String kFavoriteDatabaseFileName = 'local_favorite.db';
 const Map<int, String> kUserDataImportableHighSettings = <int, String>{
   jmDownloadImageEncodingSettingIndex: 'JM 下载图片编码',
   favoriteQueryDisplayOrderSettingIndex: '收藏查询显示字段顺序',
+  showAiTabSettingIndex: '显示 AI 标签页',
+  aiCapabilitySearchOnlineSettingIndex: 'AI 能力-在线搜索',
+  aiCapabilityDownloadComicSettingIndex: 'AI 能力-下载漫画',
+  aiCapabilitySearchLocalSettingIndex: 'AI 能力-本地搜索',
+  aiCapabilityQueryLocalLibrarySettingIndex: 'AI 能力-查询本地库（本地库问答）',
+  aiCapabilityResolveLocalItemsSettingIndex: 'AI 能力-解析本地条目',
+  aiCapabilityGetDownloadStatusSettingIndex: 'AI 能力-查询下载状态',
+  aiCapabilityQueryRemoteLibrarySettingIndex: 'AI 能力-查询远程库',
+  aiCapabilityDisplayResultListSettingIndex: 'AI 能力-展示结果列表',
+  aiCapabilityManageFavoritesSettingIndex: 'AI 能力-管理收藏',
+  aiCapabilityGetComicDetailSettingIndex: 'AI 能力-获取漫画详情',
+  aiCapabilitySearchByImageSettingIndex: 'AI 能力-以图搜源',
+  aiCapabilityReadAppLogsSettingIndex: 'AI 能力-读取应用日志',
+  aiProviderTemplateSettingIndex: 'AI Provider 模板',
+  aiBaseUrlSettingIndex: 'AI Base URL',
+  aiApiKeySettingIndex: 'AI API Key（敏感）',
+  aiModelIdSettingIndex: 'AI Model ID',
+  aiModelParamsSettingIndex: 'AI 模型参数 JSON',
+  aiModelSupportsVisionSettingIndex: 'AI 模型支持视觉',
+  aiOcrConfigSettingIndex: 'AI OCR 接口配置（可能含 apiKey，敏感）',
+  aiPromptTagsLongTermSettingIndex: 'AI 提示词标签-长期生效开关（随标签族提交）',
+  aiMaxToolRoundsSettingIndex: 'AI 最大工具调用轮次',
+  aiIndexUserOnlySettingIndex: 'AI 消息索引仅显示用户对话',
+  aiIndexBarMaxTicksSettingIndex: 'AI 消息索引条刻度上限',
+  aiThinkingEnabledSettingIndex: 'AI 开启思考',
+  aiShowReasoningSettingIndex: 'AI 显示思考过程',
+  aiPersistentCardDismissedSettingIndex: 'AI 长期状态卡片已了解',
+  aiAutoDownloadEnabledSettingIndex: 'AI 自动下载',
   aiChineseReasoningSettingIndex: '请求中文 AI 思考',
+  aiToolRunFoldSettingIndex: 'AI 工具与思考折叠显示',
+  aiCapabilityJsSourceSettingIndex: 'AI 使用 JS 自定源',
+  aiJsSourceKeysSettingIndex: 'AI 已选 JS 源列表 JSON',
   operationQueueShowCountsSettingIndex: '操作队列通知-计数行显示',
   operationQueueShowSingleTextSettingIndex: '操作队列通知-单条文案显示',
   operationQueueCompletedRetentionSettingIndex: '操作队列通知-完成停留时长',
   operationQueueBottomOffsetSettingIndex: '操作队列通知-位置偏移',
 };
+
+/// 白名单里走**普通设置 patch** 的 AI 槽（按索引升序）。
+///
+/// 160..179 的全部 20 槽 + 184..194 的 11 槽；
+/// 180/182/183 是受保护标签槽，181 随标签族一起提交——这四槽都不在此列，
+/// 见 `_importSettings` 的标签族分支。194 的归一化走
+/// [normalizeAiImportedJsSourceKeysJson]，其余走 [normalizeAiImportedSettingValue]。
+const List<int> kUserDataImportableAiOrdinarySlots = <int>[
+  showAiTabSettingIndex,
+  aiCapabilitySearchOnlineSettingIndex,
+  aiCapabilityDownloadComicSettingIndex,
+  aiCapabilitySearchLocalSettingIndex,
+  aiCapabilityQueryLocalLibrarySettingIndex,
+  aiCapabilityResolveLocalItemsSettingIndex,
+  aiCapabilityGetDownloadStatusSettingIndex,
+  aiCapabilityQueryRemoteLibrarySettingIndex,
+  aiCapabilityDisplayResultListSettingIndex,
+  aiCapabilityManageFavoritesSettingIndex,
+  aiCapabilityGetComicDetailSettingIndex,
+  aiCapabilitySearchByImageSettingIndex,
+  aiCapabilityReadAppLogsSettingIndex,
+  aiProviderTemplateSettingIndex,
+  aiBaseUrlSettingIndex,
+  aiApiKeySettingIndex,
+  aiModelIdSettingIndex,
+  aiModelParamsSettingIndex,
+  aiModelSupportsVisionSettingIndex,
+  aiOcrConfigSettingIndex,
+  aiMaxToolRoundsSettingIndex,
+  aiIndexUserOnlySettingIndex,
+  aiIndexBarMaxTicksSettingIndex,
+  aiThinkingEnabledSettingIndex,
+  aiShowReasoningSettingIndex,
+  aiPersistentCardDismissedSettingIndex,
+  aiAutoDownloadEnabledSettingIndex,
+  aiChineseReasoningSettingIndex,
+  aiToolRunFoldSettingIndex,
+  aiCapabilityJsSourceSettingIndex,
+  aiJsSourceKeysSettingIndex,
+];
+
+/// 194（AI 已选 JS 源 JSON 数组）的导入归一化。
+///
+/// 返回 null 表示**整个槽保留本机**（JSON 非法 / 顶层不是数组 / 空串）：
+/// 这些情况读端按「未选择」处理，但不该让坏包把本机有效选择清空。
+/// 合法数组按 `ai_js_sources.dart` 读端同口径过滤（trim、非空、
+/// `custom_js_<key>` 形态、去重）后**排序**再编码——与
+/// `saveAiSelectedJsSourceKeys` 写出的规范形态一致。
+String? normalizeAiImportedJsSourceKeysJson(String? value) {
+  final raw = value?.trim() ?? '';
+  if (raw.isEmpty) return null;
+  final Object? decoded;
+  try {
+    decoded = jsonDecode(raw);
+  } on FormatException {
+    return null;
+  }
+  if (decoded is! List) return null;
+  final seen = <String>{};
+  final result = <String>[];
+  for (final item in decoded) {
+    if (item is! String) continue;
+    final key = item.trim();
+    if (key.isEmpty || !isAiJsSourceKey(key)) continue;
+    if (!seen.add(key)) continue;
+    result.add(key);
+  }
+  result.sort();
+  return jsonEncode(result);
+}
+
+/// 180（AI 提示词模板 JSON）是否可安全导入。
+///
+/// 唯一校验口径是 `decodeAiPromptTags`（读端同一个解码器）：合法 JSON 数组、
+/// 旧 `{tags:[...]}` 包装、旧 `{标签名: 提示词}` 映射与空串（读端语义 = 空列表）
+/// 均可；坏 JSON / 元素缺 name+prompt / 重名等返回 false → 整族保留本机。
+bool isImportableAiPromptTemplatesJson(String value) {
+  try {
+    decodeAiPromptTags(value);
+    return true;
+  } on FormatException {
+    return false;
+  }
+}
 
 /// 「本应用下载目录」设置槽（settings[22]）。
 ///
@@ -175,8 +308,14 @@ const int requireAuthOnResumeSettingIndex = 13;
 
 /// 永久保留在本机、导入时**绝不写**的设置槽。
 ///
-/// 键均为**新布局索引**：AI 提示词模板 180、初始化标记 182、默认标签迁移版本
-/// 183（旧 132/137/180）；22/13/90/91 属冻结前缀、索引不变。
+/// 键均为**新布局索引**；目前只剩冻结前缀里的 22/13/90/91。
+///
+/// **AI 提示词标签三槽（180/182/183）已不在此表（2026-12-30）**：它们不再
+/// 「保留本机」——导入数据包时应随包恢复；但仍受 `settingsProtectedTagSlots`
+/// 保护、**不能进入普通 patch**，只能经 `commitPromptTagPatch` 单独提交（见
+/// `_importSettings` 的标签族分支）。把它们混进本表会让「保留本机」与
+/// 「受保护但可导入」两种语义互相矛盾，故拆开：本表 = 绝不导入；
+/// `settingsProtectedTagSlots` = 只能走标签族提交。
 ///
 /// 与 [kUserDataImportableHighSettings] 互补：这里列的是"明确禁止"，注释说明原因，
 /// 便于以后有人想顺手加回来时先看到理由。
@@ -186,9 +325,6 @@ const int requireAuthOnResumeSettingIndex = 13;
 /// 改变 details 的受保护槽计数（行为空操作）。它的保障来自"前缀上限 + 白名单"这两个
 /// 结构本身，测试「导入后冷启动重读」也锁了"它不在任一集合里"。
 const Map<int, String> kUserDataImportProtectedSettings = <int, String>{
-  aiPromptTemplatesSettingIndex: 'AI 提示词标签（受保护 patch，导入不取得写权限）',
-  aiPromptTemplatesInitializedSettingIndex: 'AI 标签一次性初始化标记（同上）',
-  settingsPromptDefaultsMigrationSlot: 'AI 默认标签迁移版本（同上）',
   downloadDirectorySettingIndex:
       '下载目录：换机导入会把备份机路径写进本机，导致下载失败（对齐原项目保留本机）',
   requireAuthOnResumeSettingIndex: '回到前台强制登录开关：对齐原项目保留本机',
@@ -486,7 +622,14 @@ class UserDataTransfer {
           final bytes = await file.readAsBytes();
           final entryName = relative == 'settings' ? 'appdata' : relative;
           files[entryName] = bytes;
-          details.add('$entryName（${_kb(bytes.length)}）');
+          if (relative == 'settings') {
+            // 设置文件全量打包，包含 AI 设置（Provider/API Key、OCR 接口凭据、
+            // 提示词标签等）。数据包是明文 zip，必须提醒用户妥善保管。
+            details.add('$entryName（${_kb(bytes.length)}；含 AI 设置、API Key 与 '
+                'OCR 凭据等敏感信息，请妥善保管数据包）');
+          } else {
+            details.add('$entryName（${_kb(bytes.length)}）');
+          }
         }
 
         // 各源账号数据 + 各源独立 cookie 库，保持 comic_source/ 下的相对结构。
@@ -1132,10 +1275,10 @@ class UserDataTransfer {
       patch[i] = mapped[i];
     }
 
-    // 高号白名单三槽：**包内真有旧/新索引对应项**才取包值 + 归一化。
+    // 高号白名单：**包内真有旧/新索引对应项**才取包值 + 归一化。
     // 221（漫画源派生 JSON，旧 171）不进 patch：它必须基于合并后的完整来源
-    // 配置重新编码，见下方 `_normalizeImportedHighSlots`；108/137/191 才显式取
-    // 包内 raw 值（旧 172/173/174；新包则是新索引）再归一化。
+    // 配置重新编码，见下方 `_normalizeImportedHighSlots`；108/137 才显式取
+    // 包内 raw 值（旧 172/173；新包则是新索引）再归一化。
     if (covers(jmDownloadImageEncodingSettingIndex)) {
       patch[jmDownloadImageEncodingSettingIndex] =
           normalizeJmDownloadImageEncoding(
@@ -1147,11 +1290,66 @@ class UserDataTransfer {
                   mapped[favoriteQueryDisplayOrderSettingIndex])
               .value;
     }
-    if (covers(aiChineseReasoningSettingIndex)) {
-      patch[aiChineseReasoningSettingIndex] =
-          normalizeAiChineseReasoningEnabled(
-              mapped[aiChineseReasoningSettingIndex]);
+
+    // ── AI 设置（2026-12-30）：普通槽逐槽归一化后写入 ──────────────────────
+    //
+    // 覆盖判据仍只认「原始包长度 + 索引查表」。归一化返回 null 表示「包内是坏
+    // 值 → 保留本机」——不把坏包写进设置数组（读取端虽有容错，但会静默丢配置，
+    // 或让设置页下拉拿到不在 items 里的值）。
+    //
+    // 192/193/194（折叠 / JS 自定源）是 2026-12-14 / 12-27 才转正的槽，此前
+    // 盘上一直是预留空串。老盘导出的 233+'4' 包与 231+'2'/232+'3' 旧包都可能
+    // 带着空串；空串不是「用户关掉」，**保留本机**（不能把本机已开启的折叠 /
+    // JS 源冲成默认）。194 的空串在 normalizeAiImportedJsSourceKeysJson 里已经
+    // 返回 null；192/193 在这里单独拦。
+    for (final index in kUserDataImportableAiOrdinarySlots) {
+      if (!covers(index)) continue;
+      final raw = mapped[index];
+      if ((index == aiToolRunFoldSettingIndex ||
+              index == aiCapabilityJsSourceSettingIndex) &&
+          raw.isEmpty) {
+        continue;
+      }
+      final String? normalized = index == aiJsSourceKeysSettingIndex
+          ? normalizeAiImportedJsSourceKeysJson(raw)
+          : normalizeAiImportedSettingValue(index, raw);
+      if (normalized == null) {
+        warnings.add('AI 设置槽 $index 的包内值无法安全解析，保留本机值');
+        continue;
+      }
+      patch[index] = normalized;
     }
+
+    // ── AI 提示词标签族（180/181/182/183）：受保护提交 ─────────────────────
+    //
+    // 180 模板 / 182 初始化 / 183 迁移版本是 `settingsProtectedTagSlots`，普通
+    // patch 会被协调器直接拒绝；181 长期开关虽可走普通 patch，但它与模板是同一
+    // 状态机，随族一起提交（`commitPromptTagPatch` 的族内四槽白名单明确接受它）。
+    //
+    // 整族只在「180 模板合法」时才恢复：坏模板 + 只写 182/183 会让本机初始化
+    // 标记变成已完成而模板仍是旧值 → 标签列表被清空后不再补装。
+    // 老包可能只覆盖 180/181/182 而不覆盖 183（旧 180 不存在）：此时只写覆盖到
+    // 的槽，未覆盖的标记保持本机，初始化/补装逻辑按本机标记继续生效。
+    final promptTagPatch = <int, String>{};
+    if (covers(aiPromptTemplatesSettingIndex)) {
+      final rawTemplate = mapped[aiPromptTemplatesSettingIndex];
+      if (isImportableAiPromptTemplatesJson(rawTemplate)) {
+        promptTagPatch[aiPromptTemplatesSettingIndex] = rawTemplate;
+        for (final slot in <int>[
+          aiPromptTagsLongTermSettingIndex,
+          aiPromptTemplatesInitializedSettingIndex,
+          settingsPromptDefaultsMigrationSlot,
+        ]) {
+          if (!covers(slot)) continue;
+          promptTagPatch[slot] =
+              normalizeAiImportedSettingValue(slot, mapped[slot])!;
+        }
+      } else {
+        warnings.add('AI 提示词标签的包内模板 JSON 无法解析，标签族（模板 / 长期'
+            '开关 / 初始化标记 / 迁移版本）保留本机值');
+      }
+    }
+
     // 57 / 101：操作队列通知 4 槽（227..230）与源仓库地址槽（231）中，只有
     // **长度包含该下标的包**的 covers 为 true（227 旧最终包 / ≤186 / 'a1' 包恒
     // false，旧分支的扩展槽没有旧索引来源），因此旧备份不会把这几个槽冲成默认
@@ -1179,11 +1377,18 @@ class UserDataTransfer {
               mapped[operationQueueBottomOffsetSettingIndex]);
     }
 
-    // 180/182/183（旧 132/137/180）与其余高号槽一律不出现于 patch —— 见常量注释。
-    for (final index in kUserDataImportProtectedSettings.keys) {
+    // 受保护标签槽（180/182/183）与 181 都不出现于普通 patch —— 见常量注释。
+    // 这里用协调器的 `settingsProtectedTagSlots`（受保护写权限的唯一真相），
+    // 而不是已经只剩「保留本机」四槽的 kUserDataImportProtectedSettings。
+    for (final index in settingsProtectedTagSlots) {
       if (patch.containsKey(index)) {
-        throw StateError('内部错误：受保护设置槽 $index 不应进入导入 patch');
+        throw StateError(
+            '内部错误：受保护提示词标签槽 $index 不应进入普通导入 patch');
       }
+    }
+    if (patch.containsKey(aiPromptTagsLongTermSettingIndex)) {
+      throw StateError(
+          '内部错误：AI 长期开关 181 必须随标签族提交，不应进入普通导入 patch');
     }
 
     await _commitSettingsPatch(
@@ -1198,14 +1403,24 @@ class UserDataTransfer {
           : null,
     );
 
+    // 标签族提交放在普通设置提交之后：同一协调器队列串行，二者互不覆盖
+    // （commitPromptTagPatch 以最新权威为基线只改族内四槽）。
+    if (promptTagPatch.isNotEmpty) {
+      await appdata.settingsCommit.commitPromptTagPatch(
+        promptTagPatch,
+        reason: 'userDataImport',
+      );
+    }
+
     // 覆盖项数按**原始包长度**计算（不能用 `mapped.length`）：22/13/90/91 都在
     // 前 95 项内，实际覆盖项数要先减去被保护跳过的前缀槽；高号项数则是 patch
-    // 里除前缀外的部分。details 必须报"真正写下去"的项数，不能按补齐后的长度说。
+    // 里除前缀外的部分 + 标签族实际提交的槽数。details 必须报"真正写下去"的
+    // 项数，不能按补齐后的长度说。
     final protectedInPrefix = kUserDataImportProtectedSettings.keys
         .where((index) => index < take)
         .length;
     final coveredPrefix = take - protectedInPrefix;
-    final coveredHigh = patch.length - coveredPrefix;
+    final coveredHigh = patch.length - coveredPrefix + promptTagPatch.length;
     final protectedKept = kUserDataImportProtectedSettings.keys.length;
     details.add('设置（覆盖前 $coveredPrefix 项与 $coveredHigh 个同版本高号项，'
         '保留本机 $protectedKept 个受保护槽及其余新增项；'
@@ -1213,6 +1428,20 @@ class UserDataTransfer {
         '包内 settings 原始长度 $importedRawLen，覆盖判据按原始长度 + 索引查表；'
         '4 个操作队列通知槽仅在长度包含它们的包覆盖，'
         '源仓库地址与自定源显示顺序保留本机）');
+    final aiRestored = patch.keys
+            .where((index) =>
+                index >= showAiTabSettingIndex &&
+                index <= aiJsSourceKeysSettingIndex)
+            .length +
+        promptTagPatch.length;
+    if (aiRestored > 0) {
+      details.add('AI 设置：从包恢复 $aiRestored 项（Provider 配置/API Key、'
+          'OCR 接口、能力开关、工具轮次/索引/思考/折叠、JS 自定源与提示词标签）；'
+          'API Key 与 OCR apiKey 随数据包明文保存，请妥善保管数据包');
+    } else {
+      details.add('AI 设置：包内没有可导入的 AI 设置，保留本机值'
+          '（含 API Key、OCR 接口与提示词标签）');
+    }
   }
 
   /// 原项目对象格式 `appdata` 里的屏蔽词与收藏标签并入 `QueryCollections`。

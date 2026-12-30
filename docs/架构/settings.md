@@ -98,9 +98,11 @@
 容错 JSON 数组（空串/坏 JSON/非数组/非字符串元素/非法形态一律回落空表，不抛错）。
 「最终给 AI 用的 JS 源」= 193 开 ∧ 194 已选 ∩ 已安装且启用（按源显示名/key 排序），
 见 `lib/foundation/ai/ai_js_sources.dart`。**关闭 193 不清空 194**；源临时停用/卸载
-也保留勾选记录、重新启用后恢复。两槽没有旧索引来源，也不在导入白名单
-`{108, 137, 191, 227..230}` 里——`covers` 随转正变 true，但 `.picadata` 导入不会覆盖
-本机这两槽（与 192 同型）。
+也保留勾选记录、重新启用后恢复。两槽没有旧索引来源：旧布局 / 227 旧最终包对它们
+`covers=false`；231/232 旧当前布局包里它们还是预留空串，233 早期包也可能是空串。
+`.picadata` 导入自 2026-12-30 起在白名单里恢复 193/194（`kUserDataImportableHighSettings`），
+但对「空串」保留本机（不把本机已开启的 JS 自定源冲成默认），见
+`user_data_transfer.dart` 的 `kUserDataImportableAiOrdinarySlots`；192（折叠）同型。
 
 **为什么 222–225 要一起转正而不是只动 224**：段表要求「在用槽从段首连续排满、
 预留紧跟其后贴段尾」。224 夹在 222/223 之后，只把 224 标成在用会把段切成
@@ -115,9 +117,9 @@
 **已知行为变化**：`isSettingsLayoutReservedSlot(222)` 随登记表变成 `false`，于是
 `oldIndexOfNewSettingSlot(222)` 从 `null` 变为 `167`、`settingsPackageCoversNewSlot(222, 231)`
 从 `false` 变为 `true`。**实际导入行为不变**——导入白名单是
-`{108, 137, 191, 227, 228, 229, 230}`，222 不在其中，`.picadata` 仍不会改动用户的
-下载渠道。这两点已在 `test/settings_layout_import_test.dart` 与本文件写明；将来若要把
-222 加进白名单，必须先同步这里的说明。
+`kUserDataImportableHighSettings`（108/137 + AI 160..194 + 227..230），222 不在其中，
+`.picadata` 仍不会改动用户的下载渠道。这两点已在 `test/settings_layout_import_test.dart`
+与本文件写明；将来若要把 222 加进白名单，必须先同步这里的说明。
 
 ## 迁移（`settings_layout_migration.dart`）
 
@@ -129,9 +131,12 @@
 
 ## 导入导出（`user_data_transfer.dart`）
 
-- 导出：`.picadata` 内 `appdata` 打包**完整 233 项**（含版本章 `'4'`）。
-- 导入覆盖域：前缀 0..94（跳过保护表）+ 高号白名单 `{108, 137, 191, 227, 228, 229, 230}`；受保护表 `{180, 182, 183, 22, 13, 90, 91}` 永不导入；**231 源仓库地址与 232 自定源顺序也不进白名单**（换设备不一定适用的网络/显示偏好）。
-- 包布局决定覆盖：233 + `'4'` 新包可覆盖白名单高槽（含操作队列通知四槽）；232 + `'3'`、231 + `'2'`、227 + `'1'` 旧包对**后追加**的扩展槽 `covers=false`（**保本机**），避免旧备份把新设置冲成默认。
+- 导出：`.picadata` 内 `appdata` 打包**完整 233 项**（含版本章 `'4'`，含全部 AI 设置 / API Key / OCR 凭据 / 提示词标签）；details 的 appdata 行明确提醒「含 AI 设置、API Key 与 OCR 凭据等敏感信息，请妥善保管数据包」。
+- 导入覆盖域：前缀 0..94（跳过保护表 `{22, 13, 90, 91}`）+ 高号白名单 `kUserDataImportableHighSettings`：`108, 137`、AI 普通槽 `160..179 / 184..194`、`181`（随标签族提交）、`227..230`；**231 源仓库地址、232 自定源顺序、222 更新下载渠道不进白名单**（换设备不一定适用的网络 / 显示偏好）。
+- **AI 设置（2026-12-30）**：普通 AI 槽走 `normalizeAiImportedSettingValue`（`ai_settings.dart`；开关只认 `'1'`、192 只认 `'0'` 关、173 只收下拉 5 档或空串、177/179 必须是 JSON 对象、184/186 非法档位归默认 `'5'`/`'6'`、174/175/176 原样）；194 走 `normalizeAiImportedJsSourceKeysJson`（过滤 `custom_js_<key>` 形态 / 去重 / 排序）。不能安全采用的值（null）→ 保留本机并 warning。
+- **提示词标签族 180/181/182/183**：180/182/183 是协调器 `settingsProtectedTagSlots`，不进普通 patch；模板合法时用 `appdata.settingsCommit.commitPromptTagPatch`（`reason: 'userDataImport'`）与 181 一并提交，放在普通 `_commitSettingsPatch` 之后（同队列串行）；模板 JSON 非法（`decodeAiPromptTags` 抛 FormatException）时整族保留本机并 warning，绝不只写 182/183 把初始化标记成已完成。受保护表 `kUserDataImportProtectedSettings` 自此只剩 `{22, 13, 90, 91}`（「绝不导入」），不再是标签三槽。
+- 包布局决定覆盖：233 + `'4'` 新包可覆盖白名单高槽（含操作队列通知四槽与 AI 全段）；232 + `'3'`、231 + `'2'`、227 + `'1'` 旧包对**后追加**的扩展槽 `covers=false`（**保本机**），避免旧备份把新设置冲成默认。
+- **旧包 × AI**：旧布局（≤186 / 227+`'a1'` / 227+`'1'` / 231+`'2'` / 232+`'3'`）有旧索引来源的 160..191 按旧索引映射恢复；192/193/194 无旧索引来源——旧布局 / 227 旧最终包 `covers=false`，231/232 旧当前布局与 233 早期包里的「预留空串」在导入侧也按保留本机处理（192/193 空串直接跳过；194 空串返回 null）；始终不会把本机 AI 设置冲成默认。
 - 关键判据只用「原始包长度 + 索引查表」，**绝不用 mapped.length**（mapped 恒为 233，会假阳）。
 
 ## 取号规则（057 登记表）

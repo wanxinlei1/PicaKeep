@@ -1,5 +1,9 @@
+import 'dart:convert';
+
 import '../../base.dart';
 import '../comic_source_preferences.dart';
+import '../settings_commit_coordinator.dart'
+    show settingsPromptDefaultsMigrationSlot;
 import 'ai_tool_plugin_store.dart';
 
 // 18 计划 §6.3 步骤 2.3：本文件所有槽位常量都是**新布局索引**（原旧索引
@@ -188,4 +192,120 @@ bool isAiCapabilityEnabled(String toolName) {
   final idx = aiCapabilitySettingIndex(toolName);
   if (idx == null) return false;
   return appdata.settings[idx] == '1';
+}
+
+// ── 用户数据包导入：AI 设置槽的归一化（2026-12-30）─────────────────────────
+//
+// 导入包（appdata）是不受本机写入校验约束的裸 JSON 数组，AI 段 160..194 里
+// 既有 '0'/'1' 开关、枚举、数字档位，也有 JSON 字符串（177 模型参数、179 OCR
+// 配置、194 已选 JS 源）。读端大多已经防御式读取，但设置页下拉/文本控件对
+// 非法值不一定容错；且「坏值写进去」会让本机原本有效的配置被默认值悄悄顶掉。
+// 因此导入侧统一走本函数：能证明安全的归一化后写入，不能证明的返回 null
+// 让调用方**保留本机值**。
+
+/// provider 模板下拉的合法取值（与 `pages/settings/ai_settings_page.dart` 的
+/// `_templateBaseUrls` 键一致）；空串表示「未选择」。
+const Set<String> _aiProviderTemplateValues = <String>{
+  'openai_compat',
+  'ollama',
+  'deepseek',
+  'openai',
+  'custom',
+};
+
+/// 最大工具调用轮次下拉的合法档位（与 `ai_settings_page.dart` 的
+/// `_buildMaxToolRoundsTile` 选项一致；`'0'` = 不限制）。
+const Set<String> _aiMaxToolRoundsValues = <String>{'5', '8', '12', '20', '0'};
+
+/// 迷你索引条刻度上限下拉的合法档位（与 `ai_settings_page.dart` 的
+/// `_buildIndexBarMaxTicksTile` 选项一致；`'0'` = 不限制）。
+const Set<String> _aiIndexBarMaxTicksValues = <String>{
+  '4',
+  '6',
+  '8',
+  '12',
+  '24',
+  '0',
+};
+
+bool _isJsonObjectText(String value) {
+  final trimmed = value.trim();
+  if (trimmed.isEmpty) return false;
+  try {
+    return jsonDecode(trimmed) is Map;
+  } on FormatException {
+    return false;
+  }
+}
+
+/// 导入包内某个 AI 设置槽（新布局索引）的 raw 值 → 可安全落盘的值。
+///
+/// 返回 **null 表示「保留本机值」**：调用方不得用坏包覆盖本机有效配置。
+///
+/// 覆盖范围与口径（读端为唯一依据，改读端时需同步这里）：
+/// * 开关类 160..172、178、181、182、183、185、187..191、193：只有精确 `'1'`
+///   算开，其余一律归一化为 `'0'`（与 `isAiCapabilityEnabled`、`llm_client.dart`
+///   等读端的 `== '1'` 判定一致）。192 例外：只有精确 `'0'` 算关（空串/脏值
+///   视同开，见 [normalizeAiToolRunFold]）。
+/// * 173 provider 模板：只接受下拉列出的 5 个值或空串；其它非空值返回 null
+///   （`DropdownButtonFormField` 对不在 items 里的非空 value 会断言失败）。
+/// * 174/175/176（Base URL / API Key / Model ID）：读取端是 trim 后自由文本，
+///   空串是合法「未配置」，原样保留。
+/// * 177 模型参数 / 179 OCR 配置：读取端按 JSON 对象解析（非法时忽略/回退空
+///   配置）。只有顶层是 JSON 对象才采用；坏 JSON / 非对象返回 null 保留本机。
+/// * 184 最大工具轮次 / 186 迷你索引条刻度上限：设置页只列固定档位，读端用
+///   `int.tryParse`；不在档位里的值归一化到默认 `'5'` / `'6'`（避免「设置页
+///   显示默认、对话/索引条却按脏值跑」的分裂）。
+/// * 180 提示词模板（受保护槽）不在此函数：由导入侧用 `decodeAiPromptTags`
+///   校验后整族走 `commitPromptTagPatch`；194（JSON 数组）由导入侧用
+///   `isAiJsSourceKey` 同口径归一化。
+/// * 非 AI 槽 / 未列出的槽返回 null（调用方不应拿本函数处理它们）。
+String? normalizeAiImportedSettingValue(int index, String value) {
+  switch (index) {
+    case showAiTabSettingIndex:
+    case aiCapabilitySearchOnlineSettingIndex:
+    case aiCapabilityDownloadComicSettingIndex:
+    case aiCapabilitySearchLocalSettingIndex:
+    case aiCapabilityQueryLocalLibrarySettingIndex:
+    case aiCapabilityResolveLocalItemsSettingIndex:
+    case aiCapabilityGetDownloadStatusSettingIndex:
+    case aiCapabilityQueryRemoteLibrarySettingIndex:
+    case aiCapabilityDisplayResultListSettingIndex:
+    case aiCapabilityManageFavoritesSettingIndex:
+    case aiCapabilityGetComicDetailSettingIndex:
+    case aiCapabilitySearchByImageSettingIndex:
+    case aiCapabilityReadAppLogsSettingIndex:
+      return value == '1' ? '1' : '0';
+    case aiProviderTemplateSettingIndex:
+      return value.isEmpty || _aiProviderTemplateValues.contains(value)
+          ? value
+          : null;
+    case aiBaseUrlSettingIndex:
+    case aiApiKeySettingIndex:
+    case aiModelIdSettingIndex:
+      return value;
+    case aiModelParamsSettingIndex:
+    case aiOcrConfigSettingIndex:
+      return _isJsonObjectText(value) ? value : null;
+    case aiModelSupportsVisionSettingIndex:
+    case aiPromptTagsLongTermSettingIndex:
+    case aiPromptTemplatesInitializedSettingIndex:
+    case settingsPromptDefaultsMigrationSlot:
+    case aiIndexUserOnlySettingIndex:
+    case aiThinkingEnabledSettingIndex:
+    case aiShowReasoningSettingIndex:
+    case aiPersistentCardDismissedSettingIndex:
+    case aiAutoDownloadEnabledSettingIndex:
+    case aiChineseReasoningSettingIndex:
+    case aiCapabilityJsSourceSettingIndex:
+      return value == '1' ? '1' : '0';
+    case aiToolRunFoldSettingIndex:
+      return normalizeAiToolRunFold(value);
+    case aiMaxToolRoundsSettingIndex:
+      return _aiMaxToolRoundsValues.contains(value) ? value : '5';
+    case aiIndexBarMaxTicksSettingIndex:
+      return _aiIndexBarMaxTicksValues.contains(value) ? value : '6';
+    default:
+      return null;
+  }
 }
