@@ -39,6 +39,7 @@ prepared → legacyApplied → metadataCommitted → committed
 ```
 
 - **prepare 前零 legacy 修改**；prepare 后**不再接受取消**，只做「完成」或「恢复」。
+- **旧版遗留的名称冲突 prepared（≤ v1.16.0 的 bug）**：若创建/重命名在 `prepared` 阶段遗留，且目标名已被别的对象（SQLite `NOCASE` 规则）占用、且没有任何物理改名发生，恢复时放弃该 op（保留既有表/条目/绑定，不建表、不 bind 新名），只把 journal 推到 `committed` 并走正常终态清理以解除 `restricted`（`_abandonConflictingStructureOp`）。有部分物理改名的多库重命名仍按原冲突暴露。测试见 `test/local_favorite_group_recovery_test.dart` 的「旧版遗留」。
 - 取消令牌**只在 durable prepare 之前**有效（`local_favorite_group_service.dart:183`）。
 - 组库在**一个事务**里写 bindings/映射，并在**同一 tx 内**把阶段推进到 `committed`（`:1175-1178`）；每个物理库各用**一个事务**提交，**全部**成功后才推进到 `legacyApplied`。
 - ⚠️ **`LocalFavoriteCommitWindow`（`:174-181`：`preparePersisted/physicalCommitted/legacyApplied/metadataCommitted/ownerSynced/terminalCleaned`）只是观测 hook 的枚举，由 `_hitCommitWindow` 打点，不是持久 phase**，不得与 `LocalFavoriteGroupJournalPhase` 混为一谈；`metadataCommitted` 与 `committed` 同 tx 的窗口里，导入的 committed 不得被当成 hook 枚举成员解释。
