@@ -1215,3 +1215,11 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
 验收：保留系统短名 TEMP 和 TMP，预检 52、执行 10、恢复 19、界面 34 项全部通过。首次启动测试时本地回环连接中断，未加载用例。仅为测试进程设置回环直连后跑完以上 115 项，见本地 `fix05-env.txt` 和 `fix05.log`。此结果不代表应用支持任意短名路径。
 
 补充验证：内容校验 30 项、历史记录 27 项通过（fix06）。连同写入门禁 33 项和旧入口回归 18 项（fix01），本次切根修改后 8 个合并测试文件共 223 项通过。重复执行按文件取最后一次完整结果，临时只读实验单列。
+
+## 21. 切根发布与旧 pending 冲突（2026-12-30，审查边界修复）
+
+问题：同进程里先有一次「改 Pixiv 下载目录」保存失败，`pendingSnapshotDelta[146]` 留着旧值（界面回滚 live 到源根后仍不消失）。之后做合并切根，`_commitOrdinaryLocked` 落盘成功但 `_publishMerged` 因 `hasDifferentPendingValue` / `changedLocallyDuringCommit` 跳过 live[146]；`_runCutover` 的 configured 校验读到旧值报 `cutoverVerifyFailed`，同进程恢复又会因「磁盘已是 target、live 仍是旧值」卡住，需要重启。
+
+方案：`SettingsCommitCoordinator.commitPatch` 新增可选 `forcePublishSlots`（只能含本次 changes 的槽）：普通补丁默认行为不变；合并切根以 `{pixivDownloadDirSettingIndex}` 调用，写盘成功后把该槽以 target 强制发布到 live、清掉对应 pending 并更新 baseline。`_publishMerged` 对其余槽的本地保护不变。
+
+验收：`test/pixiv_library_merge_execute_test.dart` 新增「下载目录有一次保存失败留下的 pending 时，同进程合并切根仍成功并丢弃旧 pending」：用带 `beforeDiskReplace` 抛错的协调器制造保存失败，回滚 live 后跑合并；修复前 `success=false`（切根后配置仍源根，可恢复重试），修复后成功、live/磁盘/生效根均 target、旧 pending 不再被后续 updateSettings 写回。合并执行 + 协调器 + 工作流 3 文件 68 项通过。

@@ -508,6 +508,80 @@ void main() {
     expect(residualPixivRootsSnapshot(), contains(fx.source.root));
   });
 
+  test('下载目录有一次保存失败留下的 pending 时，同进程合并切根仍成功并丢弃旧 pending',
+      () async {
+    final saved = appdata;
+    SharedPreferences.setMockInitialValues({});
+    SettingsCommitCoordinator.debugResetAllPathState();
+    appdata = Appdata();
+    addTearDown(() {
+      appdata = saved;
+      SettingsCommitCoordinator.debugResetAllPathState();
+    });
+    appdata.settings[kSettingsLayoutVersionSlot] = kCurrentSettingsLayoutVersion;
+    final fx = await _buildStandardFixture();
+    final prefs = await SharedPreferences.getInstance();
+    final disk = File(p.join(App.dataPath, 'settings'));
+    await disk.writeAsString(jsonEncode(appdata.settings), flush: true);
+    await appdata.readSettings(prefs);
+    await _installStartup();
+    final options = _options(persistSettings: true);
+
+    // 模拟：用户在设置页把 Pixiv 下载目录改成一个新值，但保存失败（写盘前抛错）。
+    // 回滚成功，live 与 pendingSnapshotDelta 保留用户这次改动，磁盘仍是源根。
+    final stale = p.join(_workspace.path, 'stale-pixiv-edit');
+    var failNext = true;
+    final faulty = SettingsCommitCoordinator(
+      settingsPath: () => '${App.dataPath}/settings',
+      readLiveSettings: () => appdata.settings,
+      defaultsProvider: () => Appdata.defaultSettingsValues,
+      onStage: (stage) {
+        if (failNext && stage == SettingsCommitStage.beforeDiskReplace) {
+          failNext = false;
+          throw StateError('fixture: 设置保存失败（写盘前）');
+        }
+      },
+    );
+    appdata.settings[pixivDownloadDirSettingIndex] = stale;
+    final delta = faulty.captureSnapshotDelta();
+    expect(delta[pixivDownloadDirSettingIndex], stale);
+    await expectLater(
+      faulty.commitCapturedSnapshot(delta),
+      throwsA(isA<SettingsCommitException>()),
+    );
+    expect(appdata.settings[pixivDownloadDirSettingIndex], stale);
+    expect(jsonDecode(await disk.readAsString())[pixivDownloadDirSettingIndex],
+        fx.source.root);
+    // 保存失败后界面把显示值回滚回原值（live 回到源根），但 pending 里仍留着
+    // 用户那次未落盘的编辑——这正是进入合并前的状态。
+    appdata.settings[pixivDownloadDirSettingIndex] = fx.source.root;
+
+    final pre = await preflightPixivLibraryMerge(
+      from: fx.source.root,
+      to: fx.target.root,
+      options: options,
+    );
+    expect(pre.blockers, isEmpty);
+    final result = await startPixivLibraryMerge(
+      from: fx.source.root,
+      to: fx.target.root,
+      expectedFingerprint: pre.fingerprint,
+      options: options,
+    );
+    expect(result.success, isTrue, reason: result.error);
+    expect(appdata.settings[pixivDownloadDirSettingIndex], fx.target.root);
+    expect(effectivePixivDownloadRoot(), fx.target.root);
+    expect(jsonDecode(await disk.readAsString())[pixivDownloadDirSettingIndex],
+        fx.target.root);
+    expect(hasPendingPixivLibraryMerge(options: options), isFalse);
+
+    // 旧 pending 值已被丢弃：后续一次普通设置保存不能把源根前的旧编辑写回磁盘。
+    await appdata.updateSettings();
+    expect(jsonDecode(await disk.readAsString())[pixivDownloadDirSettingIndex],
+        fx.target.root);
+    expect(appdata.settings[pixivDownloadDirSettingIndex], fx.target.root);
+  });
+
   test('预检只读 + 正向完整合并：目录/zip/单图、新文件夹、重复/冲突保留、切根/报告', () async {
     final fx = await _buildStandardFixture();
     await _installStartup();

@@ -81,6 +81,7 @@
 - 设置槽当前 Pixiv 根是 **146**（`pixivDownloadDirSettingIndex`），不是 152；不要新增/重排 settings 槽或依赖。
 - **合并页进度刷新（2026-12-27 真机反馈修复）**：合并运行期间，`_onTaskChanged` 对合并 kind 的**每一条**任务通知都必须 `setState` 重建，不能只在首次观察、`_running == false` 或终态才刷新（否则页面冻结在 begin 快照，系统通知却正常到 7/7）。保留首次 observed 的 `_reloadStorage()`、结束切终态；`dispose` 只 `removeListener`，不得 stop/取消后台任务。已加 G10 真实 `MigrationTaskController` + 生产 `PixivLibraryMergeControllerObservation` 用例（不用 fake observation），覆盖 preparing → items 1/7 → 3/7 → history 7/7 与重进 2/7 → 3/7 → 7/7、无 setState-after-dispose。
 - **切根失败时**：位置登记可以先于设置提交。默认路径用 `settingsCommit.commitPatch` 只提交下载根槽，落盘及镜像写入成功后才发布。若替换设置文件失败，当前根仍指向源，保留 journal 与写屏障，必须显式恢复。Windows 临时库验证见 126 §19。
+- **切根强制发布（2026-12-30 审查边界修复）**：本进程若留着上次「改下载目录但保存失败」的 `pendingSnapshotDelta[146]`（或提交期间 live 又被本地改过），默认路径 `commitPatch` 要传 `forcePublishSlots: {146}`：落盘成功后以本次 target 强制发布 live 并丢弃旧的 146 pending，避免 `_publishMerged` 跳过发布导致切根校验失败（同进程恢复会卡在「磁盘已是 target、live 仍是旧值」）。该参数只能包含本次 patch 的槽；其他槽的本地保护不变。见 126 §21。
 - **未验边界（不能当成已通过）**：真机/平台（Android scoped storage、SAF 选择器、写探针、私有根残留查看/导出、后台中断；Windows 大小写、保留名、路径选择、强杀恢复）、真实用户迁移、真实 OS 强杀（仅 crash hook 模拟）、真实 `df` 空间探测均未验证；2026-12-27 Android 真机反馈的默认源根 `/data/user/0` 误拦已修复并通过核心 G4 复审，但需重新构建安装后在真机复测默认根预检计数与合并，真机仍未闭环；2026-12-27 第二轮真机反馈的合并页进度不刷新也已修（F `_onTaskChanged` 每条通知 setState），仍需重新构建安装后真机复测实时阶段/计数/字节/进度条与重进观察。G4 非阻塞 should-fix 仍留：history 清空/批量删除被拒缺 widget 级提示测试、Android 私有根残留缺专项夹具、报告目标侧按钮文案、server `ImageFavoriteManager` add/delete 未映射 `HistoryWriteBlocked`、新 regression 缺 M2/M1 成功路径直接用例、probe pending 半写 marker 前缀保守停；见 `交接待办.md` 167、169、171。
 
 ## 测试布局
