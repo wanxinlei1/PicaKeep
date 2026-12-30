@@ -39,6 +39,8 @@ import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/batch_download_session.dart';
 import 'package:picakeep/foundation/comic_tile_display_config.dart';
 import 'package:picakeep/foundation/comic_source_settings.dart';
+import 'package:picakeep/foundation/download.dart';
+import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
@@ -557,6 +559,90 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('独立夹多选后重排：选择跟随原条目，删除只删该条目', (tester) async {
+    addTearDown(DownloadManager().dispose);
+    await tester.runAsync(() async {
+      await manager.addComic('t', _item('bbbb'));
+      await DownloadManager().init();
+    });
+    final original = manager.getAllComics('t').map((e) => e.target).toList();
+    final selectedTarget = original.first;
+    final otherTarget = original.last;
+    SharedPreferences.setMockInitialValues(<String, Object>{
+      localFavoritesSortPrefKey: LocalFavoritesSort.downloadedFirst.name,
+    });
+    await tester.pumpWidget(const MaterialApp(
+      home: LocalFavoritesFolder(folderName: 't'),
+    ));
+    List<LocalFavoriteTile> tiles() => tester
+        .widgetList<LocalFavoriteTile>(find.byType(LocalFavoriteTile))
+        .toList();
+    List<ComicSelectionFrame> frames() => tester
+        .widgetList<ComicSelectionFrame>(find.byType(ComicSelectionFrame))
+        .toList();
+
+    await _until(tester, () => tiles().length == 2, '加载两本本地收藏');
+    await _flush(tester, 20); // 排序偏好在 initState 中异步读取。
+    expect(tiles().map((e) => e.comic.target), original);
+
+    await tester.longPress(find.text('收藏条目 $selectedTarget'));
+    await _flush(tester, 20);
+    expect(frames().map((e) => e.selected), <bool>[true, false]);
+
+    // 只改下载库记录（不触发 App.localDataVersion，因此不会走 _loadComics
+    // 清空选择）。「已下载优先」下另一本会排到第一位，原选择必须仍跟着
+    // selectedTarget——旧实现按展示下标保存选择，此时选中会落到 otherTarget 上。
+    await tester.runAsync(() async {
+      DownloadManager().upsertDbRecordOnly(
+        CustomDownloadedItem(
+          downloadedEps: const <int>[1],
+          id: otherTarget,
+          name: '已下载作品 $otherTarget',
+          subTitle: '作者',
+          tags: const <String>[],
+          sourceKey: 'jm',
+          sourceName: 'JM',
+          cover: '',
+          comicId: otherTarget,
+        ),
+        'fixture-downloads',
+      );
+    });
+    await tester.pumpWidget(const MaterialApp(
+      home: LocalFavoritesFolder(folderName: 't'),
+    ));
+    await _flush(tester, 5);
+
+    expect(
+      tiles().map((e) => e.comic.target),
+      <String>[otherTarget, selectedTarget],
+      reason: '下载状态变化后，已下载的条目应排到展示顺序第一位',
+    );
+    expect(
+      frames().map((e) => e.selected),
+      <bool>[false, true],
+      reason: '重排后选中框必须仍落在原选中的条目上，而不是停在原下标',
+    );
+
+    await tester.tap(find.byIcon(Icons.delete_outline));
+    await _flush(tester, 5);
+    final dialog = find.byType(AlertDialog);
+    expect(dialog, findsOneWidget);
+    await tester
+        .tap(find.descendant(of: dialog, matching: find.byType(TextButton)).last);
+    await _until(
+      tester,
+      () => manager.getAllComics('t').length == 1,
+      '确认删除后应只剩一条收藏',
+    );
+    expect(
+      manager.getAllComics('t').map((e) => e.target),
+      <String>[otherTarget],
+      reason: '删除的必须是原选中的条目，不能是重排后占了原位置的那条',
+    );
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('第二处：ReorderableBuilder 的 item Key 移到组件根上', (tester) async {
     await tester.pumpWidget(const MaterialApp(
