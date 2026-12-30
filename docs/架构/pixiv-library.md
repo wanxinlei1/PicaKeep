@@ -64,7 +64,7 @@
 
 ## 改这里要连带看
 
-- 计划与待办：`docs/计划/round-01/126-计划-Pixiv下载根合并.md`（语义、验收；§17 本次回写）、`交接待办.md` §六十五（167–171 未闭环）、[00-总览](00-总览.md)（索引/槽位）。
+- 计划与待办：`docs/计划/round-01/126-计划-Pixiv下载根合并.md`（语义、验收；§17 本次回写）、`交接待办.md` §六十五（167–169、171 未闭环；170 已闭环，见 126 §22）、[00-总览](00-总览.md)（索引/槽位）。
 - 写入口：`foundation/download.dart`、`pixiv_library.dart`、`pixiv_library_locations.dart`、`pixiv_download_root.dart`、`pixiv_download_migration.dart`、`online_download_manager.dart`（fence）、`history.dart`、`local_library*.dart`、`cover_cache.dart`、`local_library_cover_owners.dart`、`image_pipeline/derived_image_store.dart`、`trash_delete.dart`、`trash_restore.dart`、`download_export/download_export_core.dart`、4 个 Venera 写入文件、`server/server_app*.dart`、`main.dart`/`base.dart`/`migration_checkpoints.dart`。改 gate/guard 语义要全局核对，不能只补一个入口。
 - 页面：`pages/settings/download_settings.dart`（入口与返回后刷新）、`onboarding/onboarding_page.dart`（RecoveryHost）、`pages/history_page.dart`、`pages/reader/comic_reading_page.dart`、`pages/image_favorites.dart`（`HistoryWriteBlocked` 提示）。
 
@@ -80,7 +80,7 @@
 - 不要把残留设回扫描源，不要导出到源/目标根内或跟随链接，不要用报告旧字段代替实时 lstat。
 - 设置槽当前 Pixiv 根是 **146**（`pixivDownloadDirSettingIndex`），不是 152；不要新增/重排 settings 槽或依赖。
 - **合并页进度刷新（2026-12-27 真机反馈修复）**：合并运行期间，`_onTaskChanged` 对合并 kind 的**每一条**任务通知都必须 `setState` 重建，不能只在首次观察、`_running == false` 或终态才刷新（否则页面冻结在 begin 快照，系统通知却正常到 7/7）。保留首次 observed 的 `_reloadStorage()`、结束切终态；`dispose` 只 `removeListener`，不得 stop/取消后台任务。已加 G10 真实 `MigrationTaskController` + 生产 `PixivLibraryMergeControllerObservation` 用例（不用 fake observation），覆盖 preparing → items 1/7 → 3/7 → history 7/7 与重进 2/7 → 3/7 → 7/7、无 setState-after-dispose。
-- **切根失败时**：位置登记可以先于设置提交。默认路径用 `settingsCommit.commitPatch` 只提交下载根槽，落盘及镜像写入成功后才发布。若替换设置文件失败，当前根仍指向源，保留 journal 与写屏障，必须显式恢复。Windows 临时库验证见 126 §19。
+- **切根失败时**：位置登记可以先于设置提交。默认路径用 `settingsCommit.commitPatch` 只提交下载根槽，落盘及镜像写入成功后才发布。若替换设置文件失败，当前根仍指向源，保留 journal 与写屏障，必须显式恢复。Windows 临时库验证见 126 §19；Windows 测试收尾关闭封面账本见 126 §22。
 - **切根强制发布（2026-12-30 审查边界修复）**：本进程若留着上次「改下载目录但保存失败」的 `pendingSnapshotDelta[146]`（或提交期间 live 又被本地改过），默认路径 `commitPatch` 要传 `forcePublishSlots: {146}`：落盘成功后以本次 target 强制发布 live 并丢弃旧的 146 pending，避免 `_publishMerged` 跳过发布导致切根校验失败（同进程恢复会卡在「磁盘已是 target、live 仍是旧值」）。该参数只能包含本次 patch 的槽；其他槽的本地保护不变。见 126 §21。
 - **未验边界（不能当成已通过）**：真机/平台（Android scoped storage、SAF 选择器、写探针、私有根残留查看/导出、后台中断；Windows 大小写、保留名、路径选择、强杀恢复）、真实用户迁移、真实 OS 强杀（仅 crash hook 模拟）、真实 `df` 空间探测均未验证；2026-12-27 Android 真机反馈的默认源根 `/data/user/0` 误拦已修复并通过核心 G4 复审，但需重新构建安装后在真机复测默认根预检计数与合并，真机仍未闭环；2026-12-27 第二轮真机反馈的合并页进度不刷新也已修（F `_onTaskChanged` 每条通知 setState），仍需重新构建安装后真机复测实时阶段/计数/字节/进度条与重进观察。G4 非阻塞 should-fix 仍留：history 清空/批量删除被拒缺 widget 级提示测试、Android 私有根残留缺专项夹具、报告目标侧按钮文案、server `ImageFavoriteManager` add/delete 未映射 `HistoryWriteBlocked`、新 regression 缺 M2/M1 成功路径直接用例、probe pending 半写 marker 前缀保守停；见 `交接待办.md` 167、169、171。
 
@@ -102,4 +102,4 @@
 - 全部夹具用系统临时目录/临时 DB/假数据，不触碰真实 `App.dataPath`；崩溃由 `debugPixivLibraryMergeStageHook` 模拟。
 - G10（UI 32→34）用真实 `MigrationTaskController` + 默认生产 observation 驱动页面（不用 fake observation）：覆盖每条 report 重建与重进运行中观察。
 - `test/flutter_test_config.dart` 集中安装 `PixivLibraryMergeGate.installTestAllowGuard()`（只让既有单测根写照旧，merge/journal 判断仍生效）；`test/pixiv_library_maintenance_test.dart`、`test/pixiv_root_recovery_test.dart` 的 null 写入路径显式安装/恢复 allow guard。
-- 修复前最终 M5 旧回归：11 个必跑中 9 个 exit 0（共 172 通过），2 个 exit 1 为上述 Windows teardown 环境失败；可选 `onboarding_page_test` 26、`pixiv_folders_page_test` 7 通过。修复前静态逐文件 64 个 0 issue。证据：`D:\temp\pixiv_merge_verify\m5-final-summary.md`（及同前缀 TSV/日志）。2026-12-27 alias 修复后另复跑 preflight 52、execute 9、recovery 19、gate 33、history 27 全 exit 0，修复 lib 与 preflight/execute/recovery 逐文件 analyze 0 issue（`android-link-*.log`）；UI 进度修复后复跑 UI 34 + execute 9 全 exit 0，page 与 UI 测试两文件 analyze 0 issue（`ui-progress-*.log`）；全量 M5 未重跑。后续补测项见 `交接待办.md` §六十五。
+- 修复前最终 M5 旧回归：11 个必跑中 9 个 exit 0（共 172 通过），2 个 exit 1 为上述 Windows teardown 环境失败；可选 `onboarding_page_test` 26、`pixiv_folders_page_test` 7 通过。修复前静态逐文件 64 个 0 issue。证据：`D:\temp\pixiv_merge_verify\m5-final-summary.md`（及同前缀 TSV/日志）。2026-12-27 alias 修复后另复跑 preflight 52、execute 9、recovery 19、gate 33、history 27 全 exit 0，修复 lib 与 preflight/execute/recovery 逐文件 analyze 0 issue（`android-link-*.log`）；UI 进度修复后复跑 UI 34 + execute 9 全 exit 0，page 与 UI 测试两文件 analyze 0 issue（`ui-progress-*.log`）；全量 M5 未重跑。2026-12-30：原 2 个 Windows teardown 清理失败已修（三个测试收尾先 `await closeCoverLifecycleFixture()`），复测 `download_directory_visibility_test` 51（另 13 跳过）、`download_migration_write_lock_test` 8、`pixiv_download_target_queue_test` 1 通过且 exit 0，见 126 §22；合并专题 8 文件 223 项与其余旧回归本轮未重跑。后续补测项见 `交接待办.md` §六十五。
