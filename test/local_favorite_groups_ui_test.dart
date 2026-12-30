@@ -535,6 +535,176 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('选目标态横滑换组：底栏保留、来源组固定、确认按来源执行', (tester) async {
+      _size(tester, const Size(400, 720));
+      final moved = <(List<String>, String, String?)>[];
+      final copied = <(List<String>, String, String?)>[];
+      String selected = 'g-default';
+      await tester.pumpWidget(_host(
+        StatefulBuilder(
+          builder: (context, setState) => FavoriteGroupPager(
+            sections: sections(),
+            selectedGroupId: selected,
+            onGroupSelected: (id) => setState(() => selected = id),
+            onOpenFolder: (_) {},
+            // 长按菜单直接选「移动到分组」→ 进入选中该夹的选目标态。
+            onFolderMenu: (_, __) async => FolderMenuAction.move,
+            onMoveFolders: (_) {},
+            onCopyFolders: (_) {},
+            onMoveFoldersTo: (names, target, origin) =>
+                moved.add((names, target, origin)),
+            onCopyFoldersTo: (names, target, origin) =>
+                copied.add((names, target, origin)),
+            onDeleteFolders: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+      expect(find.text('已选择 1 个收藏夹'), findsNothing);
+
+      // 选目标态下横滑到「禁漫」：只是看别的组，不能把选目标清掉。
+      // 呼吸动画是永续的，不能 pumpAndSettle；按时间推进让 PageView 落位。
+      await tester.drag(find.byType(PageView), const Offset(-400, 0));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(selected, 'g-jm', reason: '横滑应切到下一个分组');
+      expect(find.text('这个分组还没有收藏夹'), findsOneWidget);
+      expect(find.text('点上方分组选择目标'), findsOneWidget,
+          reason: '选目标态横滑换组后紫色底栏必须保留、不能卡住');
+      expect(find.text('已选择 1 个收藏夹'), findsNothing,
+          reason: '不能因为滑动退回普通多选栏');
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNull,
+          reason: '横滑只是浏览，不算选了目标');
+
+      // 来源组（进入选目标时所在的默认组）不可当目标：确认仍禁用。
+      await tester.tap(find.text('默认分组'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNull,
+          reason: '来源组不可当目标');
+
+      // 选 Pixiv 为目标；确认时 origin 仍是进入时的默认组，不是横滑后浏览的禁漫。
+      await tester.tap(find.text('Pixiv'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNotNull);
+      await tester.tap(find.widgetWithText(FilledButton, '移动'));
+      await tester.pump();
+      expect(moved, hasLength(1));
+      expect(moved.single.$1, ['默认夹 1']);
+      expect(moved.single.$2, 'g-pixiv');
+      expect(moved.single.$3, 'g-default',
+          reason: 'origin 必须是进入选目标时的组，不是横滑后浏览的组');
+      expect(copied, isEmpty);
+      expect(find.text('点上方分组选择目标'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('返回先取消选目标回多选，再返回才清多选', (tester) async {
+      _size(tester, const Size(400, 720));
+      final selection = PagerSelectionController();
+      final selectionChanges = <bool>[];
+      final moved = <(List<String>, String, String?)>[];
+      await tester.pumpWidget(_host(
+        FavoriteGroupPager(
+          sections: sections(),
+          selectedGroupId: 'g-default',
+          selectionController: selection,
+          onGroupSelected: (_) {},
+          onOpenFolder: (_) {},
+          onEnterSelectionChanged: selectionChanges.add,
+          onFolderMenu: (_, __) async => FolderMenuAction.move,
+          onMoveFolders: (_) {},
+          onCopyFolders: (_) {},
+          onMoveFoldersTo: (names, target, origin) =>
+              moved.add((names, target, origin)),
+          onDeleteFolders: (_) {},
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+      expect(selectionChanges, [true]);
+
+      // 第一下返回：取消本次移动/复制，回到普通多选并保留选中。
+      selection.requestExit();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsNothing);
+      expect(find.text('已选择 1 个收藏夹'), findsOneWidget,
+          reason: '第一次返回只取消选目标，回到普通多选并保留选中');
+      expect(selectionChanges, [true], reason: '仍处于多选，不应通知上层已退出');
+      expect(moved, isEmpty);
+
+      // 第二下返回：才退出多选。
+      selection.requestExit();
+      await tester.pump();
+      expect(find.text('已选择 1 个收藏夹'), findsNothing);
+      expect(selectionChanges, [true, false]);
+      expect(moved, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TickerMode 关闭（切走主 tab）时取消选目标、回到普通多选', (tester) async {
+      _size(tester, const Size(400, 720));
+      var tickerEnabled = true;
+      late StateSetter setOuter;
+      final selection = PagerSelectionController();
+      await tester.pumpWidget(_host(
+        StatefulBuilder(builder: (context, setState) {
+          setOuter = setState;
+          return TickerMode(
+            enabled: tickerEnabled,
+            child: FavoriteGroupPager(
+              sections: sections(),
+              selectedGroupId: 'g-default',
+              selectionController: selection,
+              onGroupSelected: (_) {},
+              onOpenFolder: (_) {},
+              onFolderMenu: (_, __) async => FolderMenuAction.move,
+              onMoveFolders: (_) {},
+              onCopyFolders: (_) {},
+              onDeleteFolders: (_) {},
+            ),
+          );
+        }),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+
+      // 主 tab 保活宿主用 TickerMode(enabled: false) 隐藏旧页；切走后应取消选目标。
+      setOuter(() => tickerEnabled = false);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsNothing,
+          reason: '切走后选目标态必须被取消，回来不能停在 pick 模式');
+      expect(find.text('已选择 1 个收藏夹'), findsOneWidget,
+          reason: '取消选目标只回到普通多选，不丢已选夹');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('320 dp + 2.0 大字号：页签与卡片都不溢出，按钮仍 ≥ 44 dp', (tester) async {
       _size(tester, const Size(320, 640));
       await tester.pumpWidget(_host(

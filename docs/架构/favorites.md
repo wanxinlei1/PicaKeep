@@ -99,6 +99,7 @@ prepared → legacyApplied → metadataCommitted → committed
 - 组件层以 **stable `groupId`** 为键，不依赖列表下标；pager 保存的是 groupId 而非 index。
 - 文件位置沿用上文的组库/legacy 库路径，不另建第三份真源。
 - 验收门槛为既有 **44 / 2x** 口径。
+- **选目标态（就地选目标：移动到/复制到分组）**：进入时把来源组固定在 `_pickOriginGroupId`；横滑/切组只是改变当前浏览组（`selectedGroupId`），不清选中、不清选目标态，底栏与呼吸照常保留；确认时的 origin 与「来源组不可作目标」都以固定来源组为准。系统返回先取消选目标回普通多选（保留选中），再返回才清多选；`TickerMode` 禁用（主 tab 保活切走/页面被盖住）时也取消选目标。见 08 §33。
 
 **2026-11-14 落地后补充（收藏页结构契约）**：
 
