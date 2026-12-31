@@ -7,6 +7,7 @@
 /// 收藏夹线索 / 换根隔离 / 根目录被删不删行（rootMissing）。
 library;
 
+import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
 import 'dart:io';
@@ -36,6 +37,21 @@ class _FailingWriter extends VeneraMatchWriter {
       '模拟写回失败',
       retryable: true,
     );
+  }
+}
+
+/// 模拟目录可访问，但列举中途失败。已经读到的一部分不能用于删除决策。
+class _IncompleteDirectory extends Fake implements Directory {
+  @override
+  Future<bool> exists() async => true;
+
+  @override
+  Stream<FileSystemEntity> list({
+    bool recursive = false,
+    bool followLinks = true,
+  }) async* {
+    yield File('partial');
+    throw const FileSystemException('目录读取中断');
   }
 }
 
@@ -528,6 +544,68 @@ void main() {
       expect(await store.totalCount(rootPath: root), 2);
       final row = (await store.entry(rootPath: root, entryId: idA))!;
       expect(row.state, VeneraMatchState.matched);
+    });
+  });
+
+  group('读取不完整时保护匹配记录', () {
+    const marks = <String, VeneraMark>{
+      'a': VeneraMark(covered: false, title: '甲'),
+      'b': VeneraMark(covered: false, title: '乙'),
+    };
+
+    setUp(() async {
+      await syncer.syncFromStaging(
+        rootPath: root,
+        marks: marks,
+        liveEntryIds: marks.keys.toSet(),
+      );
+      await store.markIgnored(rootPath: root, entryId: 'b');
+    });
+
+    Future<void> checkUnchanged(VeneraMatchSyncResult result) async {
+      expect(result.status, VeneraMatchSyncStatus.skippedUnreadable);
+      expect(result.existingCount, 2);
+      expect(result.removed, 0);
+      expect(result.replayed, 0);
+      expect(await store.totalCount(rootPath: root), 2);
+      final b = await store.entry(rootPath: root, entryId: 'b');
+      expect(b?.state, VeneraMatchState.ignored);
+    }
+
+    test('数据库缺失时不创建空库，保留本次快照以外的记录', () async {
+      await checkUnchanged(await syncer.syncFromStaging(
+        rootPath: root,
+        marks: {'a': marks['a']!},
+      ));
+      expect(File(p.join(root, 'download.db')).existsSync(), isFalse);
+    });
+
+    test('数据库损坏时即使目录仍可列举也不清理', () async {
+      await File(p.join(root, 'download.db')).writeAsString('invalid database');
+      await checkUnchanged(await syncer.syncFromStaging(
+        rootPath: root,
+        marks: marks,
+      ));
+    });
+
+    test('目录列举中断时不清理，完整读到空快照后仍能正常清理', () async {
+      final db = sqlite3.open(p.join(root, 'download.db'));
+      try {
+        db.execute('CREATE TABLE download(id TEXT, title TEXT, directory TEXT)');
+      } finally {
+        db.dispose();
+      }
+      final parent = Zone.current;
+      final interrupted = await IOOverrides.runZoned(
+        () => syncer.syncFromStaging(rootPath: root, marks: marks),
+        createDirectory: (path) => path == root
+            ? _IncompleteDirectory()
+            : parent.run(() => Directory(path)),
+      );
+      await checkUnchanged(interrupted);
+      final complete = await syncer.syncFromStaging(rootPath: root, marks: marks);
+      expect(complete.status, VeneraMatchSyncStatus.synced);
+      expect(complete.removed, 2);
     });
   });
 
