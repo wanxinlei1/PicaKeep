@@ -1691,6 +1691,167 @@ void main() {
   });
 
   group('导出', () {
+    group('备份凭据保护', () {
+      const extension = 'settings_without_credentials.v2.json';
+
+      for (final fault in ['缺标记', '标记不符', '版本不符', '前缀不符', '损坏', '缺扩展']) {
+        test('扩展设置$fault 时只导入公共前缀', () async {
+          final local = currentLayoutDefaults()
+            ..[3] = '0'
+            ..[aiApiKeySettingIndex] = 'local-synthetic-key'
+            ..[aiBaseUrlSettingIndex] = 'https://local.invalid'
+            ..[aiOcrConfigSettingIndex] = '{"apiKey":"local-ocr"}'
+            ..[aiMaxToolRoundsSettingIndex] = '5';
+          await writeFile('settings', local);
+          await appdata.readSettings(await SharedPreferences.getInstance());
+          final outgoing = currentLayoutDefaults()
+            ..[3] = '1'
+            ..[aiBaseUrlSettingIndex] = 'https://other.invalid'
+            ..[aiMaxToolRoundsSettingIndex] = '20';
+          final prefix = outgoing.take(95).toList();
+          if (fault == '前缀不符') outgoing[3] = '0';
+          if (fault == '版本不符') outgoing[226] = 'unknown';
+          final file = p.join(workspace.path, 'partial.picadata');
+          await File(file).writeAsBytes(buildPackage(
+            settings: prefix,
+            extraFiles: {
+              if (fault != '缺标记')
+                'ai_credentials_omitted.v1': utf8.encode(fault == '标记不符' ? '0' : '1'),
+              if (fault != '缺扩展')
+                extension: utf8.encode(fault == '损坏'
+                    ? 'private-broken-value'
+                    : jsonEncode(outgoing)),
+            },
+          ));
+          final result = await UserDataTransfer.import(file);
+          expect(result.ok, isTrue, reason: result.message);
+          expect(result.warnings.join(), isNot(contains('private-broken-value')));
+          if (fault != '缺扩展') {
+            expect(result.warnings.join(), contains('仅恢复基础设置'));
+          }
+          for (final values in [readSettings(), appdata.settings]) {
+            expect(values[3], '1');
+            expect(values[aiBaseUrlSettingIndex], 'https://local.invalid');
+            expect(values[aiApiKeySettingIndex], 'local-synthetic-key');
+            expect(values[aiOcrConfigSettingIndex], '{"apiKey":"local-ocr"}');
+            expect(values[aiMaxToolRoundsSettingIndex], '5');
+          }
+        });
+      }
+
+      test('导入去密钥备份时保留本机密钥及其对应地址', () async {
+        final source = currentLayoutDefaults()
+          ..[aiBaseUrlSettingIndex] = 'https://new.example'
+          ..[aiApiKeySettingIndex] = 'private-source'
+          ..[aiOcrConfigSettingIndex] =
+              '{"baseUrl":"https://new.example/ocr","apiKey":"private-ocr"}'
+          ..[aiMaxToolRoundsSettingIndex] = '20';
+        await writeFile('settings', source);
+        final out = p.join(workspace.path, 'transfer.picadata');
+        final exported = await UserDataTransfer.export(outFile: out);
+        expect(exported.ok, isTrue, reason: exported.message);
+
+        final local = currentLayoutDefaults()
+          ..[aiBaseUrlSettingIndex] = 'https://local.example'
+          ..[aiApiKeySettingIndex] = 'local-key'
+          ..[aiOcrConfigSettingIndex] =
+              '{"baseUrl":"https://local.example/ocr","apiKey":"local-ocr"}'
+          ..[aiMaxToolRoundsSettingIndex] = '5';
+        await writeFile('settings', local);
+        await appdata.readSettings(await SharedPreferences.getInstance());
+        final result = await UserDataTransfer.import(out);
+        expect(result.ok, isTrue, reason: result.message);
+        for (final saved in [readSettings(), appdata.settings]) {
+          expect(saved[aiBaseUrlSettingIndex], 'https://local.example');
+          expect(saved[aiApiKeySettingIndex], 'local-key');
+          expect(saved[aiOcrConfigSettingIndex], local[aiOcrConfigSettingIndex]);
+          expect(saved[aiMaxToolRoundsSettingIndex], '20');
+        }
+      });
+
+      for (final spec in [
+        (185, '', 129, 144),
+        (186, '', 129, 144),
+        (227, 'a1', 129, 144),
+        (227, '1', 175, 179),
+        (231, '2', 175, 179),
+        (232, '3', 175, 179),
+        (233, '4', 175, 179),
+      ]) {
+        final (length, version, key, ocr) = spec;
+        test('布局 $length/$version 只清除副本中的凭据', () async {
+          final settings = List<String>.filled(length, '');
+          if (version.isNotEmpty) settings[226] = version;
+          settings[key] = 'private-ai-value';
+          settings[key + 1] = '保留模型';
+          settings[ocr] = jsonEncode({
+            'apiKey': 'private-ocr-value',
+            'authHeader': 'private-header',
+            'extraBody': {'token': 'private-nested-token'},
+            'enabled': true,
+            'modelId': '保留识别模型',
+            'baseUrl': 'https://example.org/ocr',
+          });
+          await writeFile('settings', settings);
+          final original = File(p.join(dataPath, 'settings'));
+          final before = await original.readAsBytes();
+          final out = p.join(workspace.path, 'safe-$length-$version.picadata');
+          final result = await UserDataTransfer.export(outFile: out);
+          expect(result.ok, isTrue, reason: result.message);
+          expect(await original.readAsBytes(), before);
+          final entries = await _decode(out);
+          expect(entries.containsKey('settings'), isFalse);
+          expect(entries.containsKey('ai_credentials_omitted.v1'), isTrue);
+          final legacy = utf8.decode(entries['appdata']!);
+          expect(jsonDecode(legacy), settings.take(95).toList());
+          expect(legacy, isNot(contains('private-')));
+          final raw = utf8.decode(entries[extension]!);
+          expect(raw, isNot(contains('private-')));
+          final saved = jsonDecode(raw) as List;
+          expect(saved, hasLength(length));
+          if (version.isNotEmpty) expect(saved[226], version);
+          expect(saved[key], isEmpty);
+          expect(saved[key + 1], '保留模型');
+          expect(jsonDecode(saved[ocr] as String), {
+            'enabled': true,
+            'modelId': '保留识别模型',
+            'baseUrl': 'https://example.org/ocr',
+          });
+        });
+      }
+
+      test('带凭据的地址不进入备份', () async {
+        final settings = currentLayoutDefaults()
+          ..[174] = 'https://user:private-value@example.org'
+          ..[179] = '{"baseUrl":"https://example.org/?key=private-query"}';
+        await writeFile('settings', settings);
+        final out = p.join(workspace.path, 'url.picadata');
+        final result = await UserDataTransfer.export(outFile: out);
+        expect(result.ok, isTrue, reason: result.message);
+        final entries = await _decode(out);
+        expect(utf8.decode(entries['appdata']!), isNot(contains('private-')));
+        expect(utf8.decode(entries[extension]!), isNot(contains('private-')));
+      });
+
+      test('损坏的设置和未知版本不泄露原文，不覆盖现有备份', () async {
+        final out = p.join(workspace.path, 'existing.picadata');
+        await File(out).writeAsString('原备份');
+        for (final value in <Object>[
+          'private-broken-json',
+          currentLayoutDefaults()..[226] = 'private-unknown-version',
+          currentLayoutDefaults()..[179] = '{"apiKey":"private-truncated',
+          currentLayoutDefaults()..[179] = '["private-array"]',
+        ]) {
+          await writeFile('settings', value);
+          final result = await UserDataTransfer.export(outFile: out);
+          expect(result.ok, isFalse);
+          expect([result.message, ...result.details, ...result.warnings].join(),
+              isNot(contains('private-')));
+          expect(await File(out).readAsString(), '原备份');
+        }
+      });
+    });
+
     test('settings 改名成 appdata（原项目才认）', () async {
       await writeFile('settings', ['1', 'dd', 'x']);
       final out = p.join(workspace.path, 'out.picadata');
@@ -1701,6 +1862,9 @@ void main() {
       final names = zipNames(await File(out).readAsBytes());
       expect(names, contains('appdata'));
       expect(names, isNot(contains('settings')));
+      expect(names, isNot(contains('settings_without_credentials.v2.json')));
+      final entries = await _decode(out);
+      expect(jsonDecode(utf8.decode(entries['appdata']!)), ['1', 'dd', 'x']);
     });
 
     test('带上各源数据与独立 cookie 库，且不含下载与日志', () async {
@@ -3523,7 +3687,7 @@ void main() {
         reason: '导入详情必须提醒 API Key/OCR 凭据敏感',
       );
 
-      // 导出侧：settings 全量打包，details 同样提醒含 AI 设置与凭据。
+      // 导出侧：仅写入去凭据的设置副本，并提醒保护其他敏感信息。
       final exportPath = p.join(workspace.path, 'ai_export.picadata');
       final exported = await UserDataTransfer.export(outFile: exportPath);
       expect(exported.ok, isTrue, reason: exported.message);
@@ -3534,13 +3698,15 @@ void main() {
             line.contains('API Key') &&
             line.contains('妥善保管数据包')),
         isTrue,
-        reason: '导出详情必须提示数据包含 AI 设置/API Key 等敏感信息：${exported.details}',
+        reason: '导出详情必须说明 AI 设置已排除 API Key：${exported.details}',
       );
-      // 导出的 appdata 原样包含 AI 槽与标签族（导出侧无需转换）。
+      // 保留提示词标签，AI 与 OCR 凭据不进包。
       final entries = await _decode(exportPath);
-      final exportedSettings =
-          (jsonDecode(utf8.decode(entries['appdata']!)) as List).cast<String>();
-      expect(exportedSettings[aiApiKeySettingIndex], 'pkg-api-key');
+      expect(jsonDecode(utf8.decode(entries['appdata']!)), hasLength(95));
+      final extra = entries['settings_without_credentials.v2.json']!;
+      final exportedSettings = (jsonDecode(utf8.decode(extra)) as List).cast<String>();
+      expect(exportedSettings[aiApiKeySettingIndex], isEmpty);
+      expect(exportedSettings[aiOcrConfigSettingIndex], isNot(contains('pkg-ocr-key')));
       expect(exportedSettings[aiPromptTemplatesSettingIndex],
           '[{"name":"包内标签","prompt":"包内提示词"}]');
     });

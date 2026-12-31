@@ -8,7 +8,9 @@
 /// `.picadata` 就是一个 zip，内含（不含下载时）：
 ///
 /// ```text
-/// appdata                      设置的 JSON —— 磁盘上叫 `settings`，打包时改名（与原项目一致）
+/// appdata                      旧接收端可读的公共设置前缀（最多 95 项）
+/// settings_without_credentials.v2.json  去凭据设置副本（存在高号槽时）
+/// ai_credentials_omitted.v1    标识凭据由导出端主动省略
 /// history.db                   阅读历史
 /// local_favorite.db            本地收藏（含自定义收藏夹，每个收藏夹是一张表）
 /// local_favorite_groups.json   收藏分组元数据（本应用扩展；旧包/原项目包没有这一项）
@@ -50,8 +52,7 @@
 ///    `settingsCommit.commitPromptTagPatch` 单独提交（181 长期开关随标签族一起）。
 ///    192/193/194 是 2026-12-14/12-27 才转正的槽，231/232 旧包（2026-12-11 布局）
 ///    里它们只是预留空串——旧包不得把它们冲成默认值（见 `_coversAiSlot`）。
-///    数据包里含 API Key（175）与 OCR apiKey（179 JSON 内），导入/导出 details
-///    都明确提示「敏感信息，妥善保管数据包」。
+///    新包不含 AI 和 OCR 的密钥。旧包可能含明文凭据，导入时仍提示保管。
 ///    原项目包里的 `settings` 位于 appdata **对象**内
 ///    （`{settings, firstUse, blockingKeywords, favoriteTags}`）；对象格式的
 ///    设置**不导入**（槽位含义不完全对应），只导入同一对象里的屏蔽词/收藏标签。
@@ -59,8 +60,8 @@
 ///    91（本地漫画路径列表）始终保留本机值，见
 ///    `kUserDataImportProtectedSettings`；146（Pixiv 专属下载目录，旧 152）在
 ///    前缀之外且不在导入白名单里，结构上不会被写。
-///    导出侧不做转换：直接把磁盘 `settings` 原样改名打包，因此产物永远是当前
-///    布局的 233 项（含版本章 226）；226 在导入侧永远不写。
+///    完整副本保留原布局、长度和版本章。旧接收端只能看到公共前缀，
+///    不会把主动省略的密钥当作空值覆盖本机连接。
 ///
 /// 4. **不含下载**
 ///    按需求不打包 `download.db` 与漫画文件。导入时若包里意外带了下载数据，
@@ -121,6 +122,7 @@ import 'package:picakeep/foundation/settings_layout_map.dart'
         kSettingsLayoutVersionV3,
         kSettingsSlotCount,
         kCurrentSettingsLayoutVersion,
+        oldIndexOfNewSettingSlot,
         settingsPackageCoversNewSlot;
 import 'package:picakeep/foundation/settings_layout_migration.dart';
 import 'package:picakeep/foundation/user_data_transfer_sqlite.dart';
@@ -538,6 +540,109 @@ class UserDataTransfer {
 
   // ── 导出 ─────────────────────────────────────────────────────────────────
 
+  // 独立标记区分新版主动省略的凭据与旧包中用户明确保存的空值。
+  static const _omittedCredentials = 'ai_credentials_omitted.v1';
+  static const _extendedSettings = 'settings_without_credentials.v2.json';
+
+  /// 只修改待打包的副本。遇到未知布局时不能猜密钥位置，更不能退回原始字节。
+  static List<String> _portableSettings(Uint8List bytes) {
+    const invalid = FormatException('设置格式无法安全识别，已停止导出，未写入备份');
+    final Object? decoded;
+    try {
+      decoded = jsonDecode(utf8.decode(bytes));
+    } on FormatException {
+      // JSON 解析异常会附带原文，不能把它写进日志或错误提示。
+      throw invalid;
+    }
+    if (decoded is! List || decoded.any((v) => v is! String)) throw invalid;
+    final values = decoded.cast<String>();
+    final layout = inspectSettingsPackageLayout(values);
+    if (layout == null) throw invalid;
+    final legacy = layout == SettingsPackageLayout.legacy ||
+        layout == SettingsPackageLayout.legacyWithGuideMarker ||
+        layout == SettingsPackageLayout.transitionIdentity;
+
+    int indexOf(int index) => legacy ? oldIndexOfNewSettingSlot(index)! : index;
+
+    // 将查询参数、用户信息或片段写在地址里也可能携带凭据。
+    String safeUrl(String raw) {
+      final uri = Uri.tryParse(raw.trim());
+      if (uri == null ||
+          uri.userInfo.isNotEmpty ||
+          uri.hasQuery ||
+          uri.hasFragment) {
+        return '';
+      }
+      return raw;
+    }
+
+    final url = indexOf(aiBaseUrlSettingIndex);
+    final key = indexOf(aiApiKeySettingIndex);
+    final ocr = indexOf(aiOcrConfigSettingIndex);
+    if (url < values.length) values[url] = safeUrl(values[url]);
+    if (key < values.length) values[key] = '';
+    if (ocr < values.length && values[ocr].isNotEmpty) {
+      final Object? config;
+      try {
+        config = jsonDecode(values[ocr]);
+      } on FormatException {
+        throw invalid;
+      }
+      if (config is! Map<String, dynamic>) throw invalid;
+      // OCR 可包含自定义请求体及认证头。仅复制已知的非凭据字段。
+      final safe = <String, Object?>{};
+      for (final field in const [
+        'enabled',
+        'type',
+        'template',
+        'modelId',
+        'imageField',
+        'imageEncoding',
+        'resultPath',
+      ]) {
+        final value = config[field];
+        if (value is String || value is bool) safe[field] = value;
+      }
+      final baseUrl = config['baseUrl'];
+      if (baseUrl is String) safe['baseUrl'] = safeUrl(baseUrl);
+      values[ocr] = jsonEncode(safe);
+    }
+    return values;
+  }
+
+  /// 旧包沿用原入口。新包必须有标记且两个设置副本的公共部分一致，
+  /// 否则只恢复基础设置，避免混用来自不同备份的连接信息。
+  static Object? _settingsForImport(
+    Uint8List raw,
+    Map<String, Uint8List> entries,
+    List<String> warnings,
+  ) {
+    final base = jsonDecode(utf8.decode(raw));
+    final extra = entries[_extendedSettings];
+    if (extra == null) return base;
+    if (base is! List ||
+        base.length != kPicacomicSettingsPrefixLength ||
+        base.any((value) => value is! String)) {
+      throw const FormatException('无效的备份设置前缀');
+    }
+
+    final marker = entries[_omittedCredentials];
+    if (marker != null && marker.length == 1 && marker.first == 0x31) {
+      try {
+        // 输入不可信，导入时也执行一次脱敏和布局判读。
+        final values = _portableSettings(extra);
+        if (values.length > base.length &&
+            base.asMap().entries.every((e) => values[e.key] == e.value)) {
+          return values;
+        }
+      } on FormatException {
+        // 不转发可能附带设置原文的解析异常。
+      }
+    }
+    warnings.add('扩展设置损坏、标记缺失或内容不一致，仅恢复基础设置，保留本机高级设置');
+    return base;
+  }
+
   /// 打包用户数据到 [outFile]。
   ///
   /// [includeDownloads] 目前恒为 false 的效果（按需求不含下载）；保留参数是为了
@@ -610,8 +715,7 @@ class UserDataTransfer {
               '${groupsSnapshot.folders.length} 个夹的归属与顺序');
         }
 
-        // settings 打包时**改名为 appdata**，与原项目导出一致 ——
-        // 这样产出的文件能被原项目直接导入，反之亦然。
+        // 旧程序只按 appdata 的实际长度决定覆盖范围，不能在末尾补空串。
         for (final relative in _sharedFiles) {
           if (relative == kFavoriteDatabaseFileName) continue;
           final file = File(p.join(_dataPath, relative));
@@ -620,15 +724,21 @@ class UserDataTransfer {
             continue;
           }
           final bytes = await file.readAsBytes();
-          final entryName = relative == 'settings' ? 'appdata' : relative;
-          files[entryName] = bytes;
           if (relative == 'settings') {
-            // 设置文件全量打包，包含 AI 设置（Provider/API Key、OCR 接口凭据、
-            // 提示词标签等）。数据包是明文 zip，必须提醒用户妥善保管。
-            details.add('$entryName（${_kb(bytes.length)}；含 AI 设置、API Key 与 '
-                'OCR 凭据等敏感信息，请妥善保管数据包）');
+            final settings = _portableSettings(bytes);
+            final prefix = settings.take(kPicacomicSettingsPrefixLength).toList();
+            files['appdata'] = utf8.encode(jsonEncode(prefix));
+            if (settings.length > prefix.length) {
+              files[_extendedSettings] = utf8.encode(jsonEncode(settings));
+            }
+            files[_omittedCredentials] = utf8.encode('1');
+            final size = files['appdata']!.length +
+                (files[_extendedSettings]?.length ?? 0);
+            details.add('appdata（${_kb(size)}；旧版仅恢复基础设置。AI 设置已排除 API Key、'
+                'OCR 密钥、认证头和自定义请求体。备份仍可能含账号和 Cookie，请妥善保管数据包）');
           } else {
-            details.add('$entryName（${_kb(bytes.length)}）');
+            files[relative] = bytes;
+            details.add('$relative（${_kb(bytes.length)}）');
           }
         }
 
@@ -1187,10 +1297,10 @@ class UserDataTransfer {
 
     final Object? decoded;
     try {
-      decoded = jsonDecode(utf8.decode(raw));
-    } catch (error) {
+      decoded = _settingsForImport(raw, entries, warnings);
+    } on FormatException {
       // 损坏设置包只跳过设置，不拖垮收藏/历史/cookie 等其它数据。
-      warnings.add('跳过 设置（appdata/settings 不是合法 JSON：$error；'
+      warnings.add('跳过 设置（appdata/settings 不是合法 JSON 或兼容前缀不正确；'
           '保留本机设置，其它数据照常导入）');
       return;
     }
@@ -1302,8 +1412,25 @@ class UserDataTransfer {
     // 带着空串；空串不是「用户关掉」，**保留本机**（不能把本机已开启的折叠 /
     // JS 源冲成默认）。194 的空串在 normalizeAiImportedJsSourceKeysJson 里已经
     // 返回 null；192/193 在这里单独拦。
+    // 新备份没有凭据。若本机已有连接，须成组保留它及其认证目标，
+    // 不能把本机的密钥同备份里的其他地址拼接。旧包仍按原始覆盖规则导入。
+    final omittedCredentials = entries.containsKey(_omittedCredentials);
+    final keepAiConnection = omittedCredentials &&
+        appdata.settings[aiApiKeySettingIndex].trim().isNotEmpty;
+    final localOcr = appdata.settings[aiOcrConfigSettingIndex].trim();
+    final keepOcr = omittedCredentials && localOcr.isNotEmpty && localOcr != '{}';
+    const connectionSlots = {
+      aiProviderTemplateSettingIndex,
+      aiBaseUrlSettingIndex,
+      aiApiKeySettingIndex,
+      aiModelIdSettingIndex,
+      aiModelParamsSettingIndex,
+      aiModelSupportsVisionSettingIndex,
+    };
     for (final index in kUserDataImportableAiOrdinarySlots) {
       if (!covers(index)) continue;
+      if (keepAiConnection && connectionSlots.contains(index)) continue;
+      if (keepOcr && index == aiOcrConfigSettingIndex) continue;
       final raw = mapped[index];
       if ((index == aiToolRunFoldSettingIndex ||
               index == aiCapabilityJsSourceSettingIndex) &&
@@ -1434,7 +1561,10 @@ class UserDataTransfer {
                 index <= aiJsSourceKeysSettingIndex)
             .length +
         promptTagPatch.length;
-    if (aiRestored > 0) {
+    if (omittedCredentials) {
+      details.add('AI 设置：恢复 $aiRestored 项。备份已排除 AI 和 OCR 密钥，'
+          '已有的本机凭据与连接配置保留，新设备需重新填写密钥。请妥善保管数据包');
+    } else if (aiRestored > 0) {
       details.add('AI 设置：从包恢复 $aiRestored 项（Provider 配置/API Key、'
           'OCR 接口、能力开关、工具轮次/索引/思考/折叠、JS 自定源与提示词标签）；'
           'API Key 与 OCR apiKey 随数据包明文保存，请妥善保管数据包');

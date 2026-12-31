@@ -132,7 +132,7 @@
 
 ## 导入导出（`user_data_transfer.dart`）
 
-- 导出：`.picadata` 内 `appdata` 打包**完整 233 项**（含版本章 `'4'`，含全部 AI 设置 / API Key / OCR 凭据 / 提示词标签）；details 的 appdata 行明确提醒「含 AI 设置、API Key 与 OCR 凭据等敏感信息，请妥善保管数据包」。
+- 导出：`.picadata` 中的 `appdata` 最多保留前 95 项公共设置。长数组另存为 `settings_without_credentials.v2.json`，完整去凭据副本保留原始长度、布局与版本章。旧接收端只覆盖公共前缀内允许恢复的项。新接收端核对省略标记、扩展布局与前缀，不一致时仅恢复有效的基础设置。仅处理内存副本，AI API Key 置空，OCR 只保留非凭据配置，含用户信息、查询参数或片段的接口地址清空。另写 `ai_credentials_omitted.v1` 以区分旧包的空值。未知布局或损坏的设置停止导出。备份仍可能含账号、Cookie、用户输入等隐私信息，并非加密包。新包导入时，已有 AI 密钥的设备保留对应的本机连接配置，已有的非空 OCR 配置也保留。没有标记的旧包沿用原覆盖规则，可能含明文凭据。
 - 导入覆盖域：前缀 0..94（跳过保护表 `{22, 13, 90, 91}`）+ 高号白名单 `kUserDataImportableHighSettings`：`108, 137`、AI 普通槽 `160..179 / 184..194`、`181`（随标签族提交）、`227..230`；**231 源仓库地址、232 自定源顺序、222 更新下载渠道不进白名单**（换设备不一定适用的网络 / 显示偏好）。
 - **AI 设置（2026-12-30）**：普通 AI 槽走 `normalizeAiImportedSettingValue`（`ai_settings.dart`；开关只认 `'1'`、192 只认 `'0'` 关、173 只收下拉 5 档或空串、177/179 必须是 JSON 对象、184/186 非法档位归默认 `'5'`/`'6'`、174/175/176 原样）；194 走 `normalizeAiImportedJsSourceKeysJson`（过滤 `custom_js_<key>` 形态 / 去重 / 排序）。不能安全采用的值（null）→ 保留本机并 warning。
 - **提示词标签族 180/181/182/183**：180/182/183 是协调器 `settingsProtectedTagSlots`，不进普通 patch；模板合法时用 `appdata.settingsCommit.commitPromptTagPatch`（`reason: 'userDataImport'`）与 181 一并提交，放在普通 `_commitSettingsPatch` 之后（同队列串行）；模板 JSON 非法（`decodeAiPromptTags` 抛 FormatException）时整族保留本机并 warning，绝不只写 182/183 把初始化标记成已完成。受保护表 `kUserDataImportProtectedSettings` 自此只剩 `{22, 13, 90, 91}`（「绝不导入」），不再是标签三槽。
