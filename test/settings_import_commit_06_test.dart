@@ -399,7 +399,7 @@ List<String> localLayoutFixture(String fill) {
   }
 
   group('导入设置走真实协调器', () {
-    test('前缀按包覆盖，受保护 180/182/183 与其它高号槽保本机', () async {
+    test('前缀按包覆盖，标签族与 AI 槽按旧索引恢复、非 AI 高号槽保本机', () async {
       // 本机：当前布局 227 项（18 计划后本机盘/基座都必须是 227；旧长度会先被迁移）。
       final local = localLayoutFixture('local');
       local[aiPromptTemplatesSettingIndex] =
@@ -422,11 +422,12 @@ List<String> localLayoutFixture(String fill) {
       // 真映射生成新布局取值视图。132/137/180 等是旧布局时代的语义槽，
       // 保留旧索引正是为了测"旧包 → 新布局"的兼容导入（规则 ①②③）。
       final imported = List<String>.filled(181, 'pkg');
-      imported[132] = '[{"name":"包内标签"}]'; // 旧 132 → 新 180（受保护）
-      imported[137] = '0'; // 旧 137 → 新 182（受保护）
-      imported[180] = '0'; // 旧 180 → 新 183（受保护）
+      imported[132] = '[{"name":"包内标签","prompt":"包内提示词"}]'; // 旧 132 → 新 180（标签族）
+      imported[136] = '1'; // 旧 136 → 新 181（长期开关，随标签族）
+      imported[137] = '0'; // 旧 137 → 新 182
+      imported[180] = '1'; // 旧 180 → 新 183
       imported[175] = '1'; // 旧 175 → 新 143（非白名单，保本机）
-      imported[176] = '0'; // 旧 176 → 新 172（保本机）
+      imported[176] = '0'; // 旧 176 → 新 172（AI 槽：按包恢复）
       imported[178] = '0'; // 旧 178 → 新 140（保本机）
       imported[179] =
           JmRecombineMemoryLimit.mib256.value; // 旧 179 → 新 131（保本机）
@@ -438,18 +439,19 @@ List<String> localLayoutFixture(String fill) {
       expect(result.ok, isTrue, reason: result.message);
 
       final settings = diskSettings();
-      // 受保护三槽：导入没有取得写权限。
+      // 标签族：合法模板 → 经 commitPromptTagPatch 按包恢复。
       expect(settings[aiPromptTemplatesSettingIndex],
-          '[{"name":"本机标签","prompt":"本机提示词"}]');
-      expect(settings[aiPromptTemplatesInitializedSettingIndex], '1');
-      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1',
-          reason: '标签族三槽是一个整体，不能只恢复其一');
-      // 其余高号槽保本机。
+          '[{"name":"包内标签","prompt":"包内提示词"}]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '1');
+      expect(settings[aiPromptTemplatesInitializedSettingIndex], '0');
+      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1');
+      // 其余非 AI 高号槽保本机。
       expect(settings[exploreCachePolicySettingIndex], '2');
-      expect(settings[aiCapabilityReadAppLogsSettingIndex], '1');
       expect(settings[historyOpenModeSettingIndex], '1');
-      // 新 131 不在可导入白名单（`kUserDataImportableHighSettings` 只有新
-      // 108/137/191），所以包内旧 179 的 256 必须被忽略、本机 192 原样保留。
+      // AI 槽 172 按旧 176 的包内值恢复（本机 '1' → 包内 '0'）。
+      expect(settings[aiCapabilityReadAppLogsSettingIndex], '0');
+      // 新 131 不在可导入白名单（非 AI 私有状态），所以包内旧 179 的 256
+      // 必须被忽略、本机 192 原样保留。
       expect(settings[jmRecombineMemorySettingIndex],
           JmRecombineMemoryLimit.mib192.value,
           reason: '新 131 不在导入白名单：包内档位必须被忽略，本机合法档位保持不变');

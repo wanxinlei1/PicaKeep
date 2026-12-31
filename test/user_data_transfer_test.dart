@@ -1902,31 +1902,58 @@ void main() {
       expect(settings[95], 'old', reason: '第 96 项起应保持本应用原值');
     });
 
-    test('受保护 180/182/183 与其它高号槽一律保本机，白名单 191 按包恢复', () async {
-      // 本机：当前布局 227 项；受保护三槽与新私有高号槽写本机值。
-      final current = localLayoutFixture('local');
-      current[aiPromptTemplatesSettingIndex] =
-          '[{"name":"本机标签","prompt":"本机提示词"}]';
-      current[aiPromptTemplatesInitializedSettingIndex] = '1';
-      current[aiPromptTagDefaultsMigrationSettingIndex] = '1';
-      current[exploreCachePolicySettingIndex] = '2';
-      current[aiCapabilityReadAppLogsSettingIndex] = '1';
-      current[historyOpenModeSettingIndex] = '1';
-      current[jmRecombineMemorySettingIndex] =
-          JmRecombineMemoryLimit.mib192.value;
-      current[aiChineseReasoningSettingIndex] = '0';
+    test('旧 181 包：标签族经受保护提交恢复、AI 槽按旧索引归一化、非 AI 高号槽保本机',
+        () async {
+      // 本机：当前布局 233+'4'；标签族与 AI 普通槽写非默认合法值，非 AI 高号写哨兵。
+      final current = currentLayoutDefaults()
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"本机标签","prompt":"本机提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '0'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '1'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1'
+        ..[exploreCachePolicySettingIndex] = '2'
+        ..[aiCapabilityReadAppLogsSettingIndex] = '1'
+        ..[historyOpenModeSettingIndex] = '1'
+        ..[jmRecombineMemorySettingIndex] =
+            JmRecombineMemoryLimit.mib192.value
+        ..[aiChineseReasoningSettingIndex] = '0'
+        ..[aiProviderTemplateSettingIndex] = 'openai_compat'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.9}'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"apiKey":"local-ocr-key"}'
+        ..[aiMaxToolRoundsSettingIndex] = '20'
+        ..[aiIndexBarMaxTicksSettingIndex] = '24'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '1'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_local"]'
+        ..[aiAutoDownloadEnabledSettingIndex] = '1';
       await writeFile('settings', current);
 
       // 旧布局 181 项包：值写在旧索引位置，导入侧按真映射生成新布局视图。
       final imported = List<String>.filled(181, 'pkg');
-      imported[132] = '[{"name":"包内标签"}]'; // 旧 132 → 新 180（受保护）
-      imported[137] = '0'; // 旧 137 → 新 182（受保护）
-      imported[180] = '0'; // 旧 180 → 新 183（受保护）
-      imported[175] = '1'; // 旧 175 → 新 143（保本机）
-      imported[176] = '0'; // 旧 176 → 新 172（保本机）
-      imported[178] = '0'; // 旧 178 → 新 140（保本机）
+      imported[121] = '1'; // 旧 121 → 新 161（能力：在线搜索）
+      imported[122] = '1'; // 旧 122 → 新 162（能力：下载漫画）
+      imported[127] = 'deepseek'; // 旧 127 → 新 173
+      imported[128] = 'https://pkg.example/v1'; // 旧 128 → 新 174
+      imported[129] = 'pkg-api-key'; // 旧 129 → 新 175
+      imported[130] = 'pkg-model'; // 旧 130 → 新 176
+      imported[131] = '{"temperature":0.3}'; // 旧 131 → 新 177
+      imported[132] = '[{"name":"包内标签","prompt":"包内提示词"}]'; // 旧 132 → 新 180
+      imported[136] = '1'; // 旧 136 → 新 181（长期生效）
+      imported[137] = '0'; // 旧 137 → 新 182
+      imported[138] = '12'; // 旧 138 → 新 184
+      imported[142] = '8'; // 旧 142 → 新 186
+      imported[143] = '1'; // 旧 143 → 新 178（视觉）
+      imported[144] = '{"enabled":true,"type":"vision","baseUrl":"https://pkg-ocr",'
+          '"apiKey":"pkg-ocr-key","modelId":"ocr-model"}'; // 旧 144 → 新 179
+      imported[174] = '1'; // 旧 174 → 新 191
+      imported[175] = '1'; // 旧 175 → 新 143（非白名单：保本机）
+      imported[176] = '0'; // 旧 176 → 新 172（AI 槽：按包恢复）
+      imported[178] = '0'; // 旧 178 → 新 140（非白名单：保本机）
       imported[179] = JmRecombineMemoryLimit.mib256.value; // 旧 179 → 新 131
-      imported[174] = '1'; // 旧 174 → 新 191（白名单，按包恢复）
+      imported[180] = '1'; // 旧 180 → 新 183（迁移版本）
       final pkg = p.join(workspace.path, 'protected.picadata');
       await File(pkg).writeAsBytes(buildPackage(settings: imported));
 
@@ -1934,22 +1961,46 @@ void main() {
       expect(result.ok, isTrue, reason: result.message);
       final settings = readSettings();
 
-      // 受保护三槽：导入不得取得写权限。
+      // 标签族：合法模板 → 四槽经 commitPromptTagPatch 按包恢复。
       expect(settings[aiPromptTemplatesSettingIndex],
-          '[{"name":"本机标签","prompt":"本机提示词"}]');
-      expect(settings[aiPromptTemplatesInitializedSettingIndex], '1');
-      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1',
-          reason: '标签族三槽是一个整体，不能只恢复其一');
-      // 其余高号槽保持本机。
+          '[{"name":"包内标签","prompt":"包内提示词"}]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '1');
+      expect(settings[aiPromptTemplatesInitializedSettingIndex], '0');
+      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1');
+      // AI 普通槽：可解析的按包归一化；非法值保留本机的规则见后续专项用例。
+      expect(settings[aiProviderTemplateSettingIndex], 'deepseek');
+      expect(settings[aiBaseUrlSettingIndex], 'https://pkg.example/v1');
+      expect(settings[aiApiKeySettingIndex], 'pkg-api-key');
+      expect(settings[aiModelIdSettingIndex], 'pkg-model');
+      expect(settings[aiModelParamsSettingIndex], '{"temperature":0.3}');
+      expect(settings[aiOcrConfigSettingIndex], contains('"apiKey":"pkg-ocr-key"'));
+      expect(settings[aiMaxToolRoundsSettingIndex], '12');
+      expect(settings[aiIndexBarMaxTicksSettingIndex], '8');
+      expect(settings[aiCapabilitySearchOnlineSettingIndex], '1');
+      expect(settings[aiCapabilityDownloadComicSettingIndex], '1');
+      expect(settings[aiCapabilityReadAppLogsSettingIndex], '0',
+          reason: '旧 176 → 新 172：包内旧值按包恢复');
+      expect(settings[aiChineseReasoningSettingIndex], '1',
+          reason: '旧 174 → 新 191：包内旧值按包恢复');
+      // 旧包没有旧索引来源：192/193/194 必须保本机（不得冲成默认）。
+      expect(settings[aiToolRunFoldSettingIndex], '0');
+      expect(settings[aiCapabilityJsSourceSettingIndex], '1');
+      expect(settings[aiJsSourceKeysSettingIndex], '["custom_js_local"]');
+      // 非 AI 高号槽保持本机。
       expect(settings[exploreCachePolicySettingIndex], '2');
-      expect(settings[aiCapabilityReadAppLogsSettingIndex], '1');
       expect(settings[historyOpenModeSettingIndex], '1');
       expect(settings[jmRecombineMemorySettingIndex],
           JmRecombineMemoryLimit.mib192.value);
-      // 白名单新 191（旧 174）按包恢复。
-      expect(settings[aiChineseReasoningSettingIndex], '1');
       // 前缀仍按包覆盖。
       expect(settings[0], 'pkg');
+      // details：AI 已恢复 + API Key 敏感提醒。
+      expect(result.details.any((line) => line.contains('AI 设置：从包恢复 32 项')),
+          isTrue,
+          reason: 'AI 恢复项数 = 28 个普通 AI 槽 + 4 个标签族槽：${result.details}');
+      expect(
+          result.details.any((line) =>
+              line.contains('API Key') && line.contains('妥善保管数据包')),
+          isTrue);
     });
 
     test('旧包没有白名单 191（旧 174）时保留本机值', () async {
@@ -1975,53 +2026,70 @@ void main() {
           normalizeAiChineseReasoningEnabled('not-a-bool'));
     });
 
-    test('导入设置走真实 appdata.settingsCommit：前缀覆盖，受保护三槽不动', () async {
-      final local = localLayoutFixture('local')
-        ..[kSettingsLayoutVersionSlot] = kCurrentSettingsLayoutVersion;
-      local[aiPromptTemplatesSettingIndex] =
-          '[{"name":"本机标签","prompt":"本机提示词"}]';
-      local[aiPromptTemplatesInitializedSettingIndex] = '1';
-      local[aiPromptTagDefaultsMigrationSettingIndex] = '1';
-      local[exploreCachePolicySettingIndex] = '2';
-      local[aiCapabilityReadAppLogsSettingIndex] = '1';
-      local[aiChineseReasoningSettingIndex] = '0';
+    test('导入设置走真实 appdata.settingsCommit + commitPromptTagPatch：前缀覆盖、'
+        '标签族与 AI 槽恢复、非 AI 高号槽保本机', () async {
+      final local = currentLayoutDefaults()
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"本机标签","prompt":"本机提示词"}]'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '1'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1'
+        ..[exploreCachePolicySettingIndex] = '2'
+        ..[aiCapabilityReadAppLogsSettingIndex] = '1'
+        ..[aiChineseReasoningSettingIndex] = '0'
+        ..[aiProviderTemplateSettingIndex] = 'openai_compat'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model';
       await writeFile('settings', local);
       // 真实协调器：冷读基线要与盘面一致，否则它会按"本次改动"重写整份数组。
-      // （本机盘已是 227 + '1'，冷读不会再迁移。）
       await appdata.readSettings(await SharedPreferences.getInstance());
+      expect(appdata.settings[aiPromptTemplatesSettingIndex],
+          local[aiPromptTemplatesSettingIndex],
+          reason: '前置：live 已是本机标签模板');
 
-      // 旧布局 181 项包：旧 132/137/180/175/176/174 由真映射落到新布局。
+      // 旧布局 181 项包：旧 127..132/136..144/174..180 由真映射落到新布局。
       final imported = List<String>.filled(181, 'pkg');
-      imported[132] = '[{"name":"包内标签"}]';
+      imported[127] = 'deepseek';
+      imported[128] = 'https://pkg.example/v1';
+      imported[129] = 'pkg-api-key';
+      imported[130] = 'pkg-model';
+      imported[132] = '[{"name":"包内标签","prompt":"包内提示词"}]';
+      imported[136] = '1';
       imported[137] = '0';
-      imported[180] = '0';
-      imported[175] = '1';
-      imported[176] = '0';
       imported[174] = '1';
+      imported[176] = '0';
+      imported[175] = '1';
+      imported[178] = '0';
+      imported[179] = JmRecombineMemoryLimit.mib256.value;
+      imported[180] = '1';
       final pkg = p.join(workspace.path, 'protected.picadata');
       await File(pkg).writeAsBytes(buildPackage(settings: imported));
 
       final result = await UserDataTransfer.import(pkg);
       expect(result.ok, isTrue, reason: result.message);
 
-      final settings = readSettings();
-      // 受保护三槽：导入没有取得写权限。
-      expect(settings[aiPromptTemplatesSettingIndex],
-          '[{"name":"本机标签","prompt":"本机提示词"}]');
-      expect(settings[aiPromptTemplatesInitializedSettingIndex], '1');
-      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1',
-          reason: '标签族三槽是一个整体，不能只恢复其一');
-      // 其余高号槽保本机。
-      expect(settings[exploreCachePolicySettingIndex], '2');
-      expect(settings[aiCapabilityReadAppLogsSettingIndex], '1');
-      // 白名单新 191（旧 174）按包恢复。
-      expect(settings[aiChineseReasoningSettingIndex], '1');
-      // 前缀按包覆盖。
-      expect(settings[0], 'pkg');
-      // 新 221（旧 171）不是 raw 导入：它必须是合法的派生 JSON。
-      expect(settings[comicSourceSettingsIndex], isNotEmpty);
-      expect(() => jsonDecode(settings[comicSourceSettingsIndex]),
-          returnsNormally);
+      // 盘面权威与 live 都必须是新值：普通 patch + 受保护标签族提交都发布成功。
+      for (final source in <List<String>>[readSettings(), appdata.settings]) {
+        expect(source[aiPromptTemplatesSettingIndex],
+            '[{"name":"包内标签","prompt":"包内提示词"}]');
+        expect(source[aiPromptTagsLongTermSettingIndex], '1');
+        expect(source[aiPromptTemplatesInitializedSettingIndex], '0');
+        expect(source[aiPromptTagDefaultsMigrationSettingIndex], '1');
+        expect(source[aiProviderTemplateSettingIndex], 'deepseek');
+        expect(source[aiBaseUrlSettingIndex], 'https://pkg.example/v1');
+        expect(source[aiApiKeySettingIndex], 'pkg-api-key');
+        expect(source[aiModelIdSettingIndex], 'pkg-model');
+        expect(source[aiChineseReasoningSettingIndex], '1');
+        expect(source[aiCapabilityReadAppLogsSettingIndex], '0');
+        // 非 AI 高号槽保本机。
+        expect(source[exploreCachePolicySettingIndex], '2');
+        // 前缀按包覆盖。
+        expect(source[0], 'pkg');
+        // 新 221（旧 171）不是 raw 导入：它必须是合法的派生 JSON。
+        expect(source[comicSourceSettingsIndex], isNotEmpty);
+        expect(() => jsonDecode(source[comicSourceSettingsIndex]),
+            returnsNormally);
+      }
     });
 
     test('旧短包（2 项）对 63/67/68/77/82/95 全无权威，全部保本机', () async {
@@ -3329,6 +3397,437 @@ void main() {
       } finally {
         db.dispose();
       }
+    });
+  });
+
+  // ── 导入 AI 设置（2026-12-30）────────────────────────────────────────────
+  //
+  // 背景：导出侧一直把 settings 全量原样打成 appdata，AI 槽其实一直在包里；
+  // 缺的是导入侧——此前高号白名单不含 AI，导入后 AI 设置不恢复。本组锁定：
+  // 1. 当前 233+'4' 包：AI 普通槽（160..179、184..194）逐槽归一化恢复；
+  // 2. 标签族 180/181/182/183 经受保护的 commitPromptTagPatch 恢复（不进普通 patch）；
+  // 3. 旧包：有旧索引来源的 AI 槽按旧索引映射恢复；192/193/194 无旧索引来源
+  //    （231/232 旧当前布局里还是预留空串）→ 一律保本机，不得冲成默认；
+  // 4. 坏值：坏 JSON/非法模板保留本机；脏开关/非法档位归一到安全值。
+  group('导入 AI 设置（userData.picadata）', () {
+    test('当前 233 包：AI 普通槽与标签族全量恢复，盘与 live 一致，details/导出有敏感提醒',
+        () async {
+      final local = currentLayoutDefaults()
+        ..[showAiTabSettingIndex] = '0'
+        ..[aiProviderTemplateSettingIndex] = 'openai_compat'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.9}'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"apiKey":"local-ocr-key"}'
+        ..[aiMaxToolRoundsSettingIndex] = '20'
+        ..[aiIndexBarMaxTicksSettingIndex] = '24'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '0'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_local"]'
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"本机标签","prompt":"本机提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '0';
+      await writeFile('settings', local);
+      await appdata.readSettings(await SharedPreferences.getInstance());
+
+      final pkgSettings = currentLayoutDefaults()
+        ..[showAiTabSettingIndex] = '1'
+        ..[aiCapabilitySearchOnlineSettingIndex] = '1'
+        ..[aiCapabilityDownloadComicSettingIndex] = '1'
+        ..[aiCapabilityQueryLocalLibrarySettingIndex] = '1'
+        ..[aiCapabilityGetComicDetailSettingIndex] = '1'
+        ..[aiCapabilitySearchByImageSettingIndex] = '1'
+        ..[aiCapabilityReadAppLogsSettingIndex] = '1'
+        ..[aiProviderTemplateSettingIndex] = 'deepseek'
+        ..[aiBaseUrlSettingIndex] = 'https://api.example/v1'
+        ..[aiApiKeySettingIndex] = 'pkg-api-key'
+        ..[aiModelIdSettingIndex] = 'deepseek-v4-flash'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.3,"top_p":0.9}'
+        ..[aiModelSupportsVisionSettingIndex] = '1'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"type":"vision",'
+            '"baseUrl":"https://ocr.example","apiKey":"pkg-ocr-key","modelId":"ocr-model"}'
+        ..[aiMaxToolRoundsSettingIndex] = '12'
+        ..[aiIndexUserOnlySettingIndex] = '0'
+        ..[aiIndexBarMaxTicksSettingIndex] = '8'
+        ..[aiThinkingEnabledSettingIndex] = '0'
+        ..[aiShowReasoningSettingIndex] = '0'
+        ..[aiPersistentCardDismissedSettingIndex] = '1'
+        ..[aiAutoDownloadEnabledSettingIndex] = '1'
+        ..[aiChineseReasoningSettingIndex] = '1'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '1'
+        // 故意倒序 + 重复 + 非法元素：导入归一化后按 sort 规范编码。
+        ..[aiJsSourceKeysSettingIndex] =
+            '["custom_js_b","custom_js_a","custom_js_a","jm",""]'
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"包内标签","prompt":"包内提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '1'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '1'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1';
+      final pkg = p.join(workspace.path, 'ai_current.picadata');
+      await File(pkg).writeAsBytes(buildPackage(settings: pkgSettings));
+
+      final result = await UserDataTransfer.import(pkg);
+      expect(result.ok, isTrue, reason: '${result.message} / ${result.warnings}');
+      expect(result.warnings.where((w) => w.contains('AI ')), isEmpty,
+          reason: '当前包 AI 值全部合法 → 不应有 AI 警告：${result.warnings}');
+
+      for (final source in <List<String>>[readSettings(), appdata.settings]) {
+        expect(source[showAiTabSettingIndex], '1');
+        expect(source[aiCapabilitySearchOnlineSettingIndex], '1');
+        expect(source[aiCapabilityDownloadComicSettingIndex], '1');
+        expect(source[aiCapabilityQueryLocalLibrarySettingIndex], '1');
+        expect(source[aiCapabilityGetComicDetailSettingIndex], '1');
+        expect(source[aiCapabilitySearchByImageSettingIndex], '1');
+        expect(source[aiCapabilityReadAppLogsSettingIndex], '1');
+        expect(source[aiProviderTemplateSettingIndex], 'deepseek');
+        expect(source[aiBaseUrlSettingIndex], 'https://api.example/v1');
+        expect(source[aiApiKeySettingIndex], 'pkg-api-key');
+        expect(source[aiModelIdSettingIndex], 'deepseek-v4-flash');
+        expect(source[aiModelParamsSettingIndex], '{"temperature":0.3,"top_p":0.9}');
+        expect(source[aiModelSupportsVisionSettingIndex], '1');
+        expect(source[aiOcrConfigSettingIndex], contains('pkg-ocr-key'));
+        expect(source[aiMaxToolRoundsSettingIndex], '12');
+        expect(source[aiIndexUserOnlySettingIndex], '0');
+        expect(source[aiIndexBarMaxTicksSettingIndex], '8');
+        expect(source[aiThinkingEnabledSettingIndex], '0');
+        expect(source[aiShowReasoningSettingIndex], '0');
+        expect(source[aiPersistentCardDismissedSettingIndex], '1');
+        expect(source[aiAutoDownloadEnabledSettingIndex], '1');
+        expect(source[aiChineseReasoningSettingIndex], '1');
+        expect(source[aiToolRunFoldSettingIndex], '0');
+        expect(source[aiCapabilityJsSourceSettingIndex], '1');
+        expect(source[aiJsSourceKeysSettingIndex], '["custom_js_a","custom_js_b"]',
+            reason: '194 规范化：过滤非 JS 源形态、去重、排序后编码');
+        expect(source[aiPromptTemplatesSettingIndex],
+            '[{"name":"包内标签","prompt":"包内提示词"}]');
+        expect(source[aiPromptTagsLongTermSettingIndex], '1');
+        expect(source[aiPromptTemplatesInitializedSettingIndex], '1');
+        expect(source[aiPromptTagDefaultsMigrationSettingIndex], '1');
+      }
+      expect(
+        result.details.any((line) => line.contains('覆盖前 91 项与 41 个同版本高号项')),
+        isTrue,
+        reason: '当前包覆盖 37 个普通高号项 + 4 个标签族槽：${result.details}',
+      );
+      expect(
+        result.details.any((line) => line.contains('AI 设置：从包恢复 35 项')),
+        isTrue,
+        reason: 'AI 恢复 = 31 个普通 AI 槽 + 4 个标签族槽：${result.details}',
+      );
+      expect(
+        result.details.any((line) =>
+            line.contains('API Key') && line.contains('妥善保管数据包')),
+        isTrue,
+        reason: '导入详情必须提醒 API Key/OCR 凭据敏感',
+      );
+
+      // 导出侧：settings 全量打包，details 同样提醒含 AI 设置与凭据。
+      final exportPath = p.join(workspace.path, 'ai_export.picadata');
+      final exported = await UserDataTransfer.export(outFile: exportPath);
+      expect(exported.ok, isTrue, reason: exported.message);
+      expect(
+        exported.details.any((line) =>
+            line.contains('appdata') &&
+            line.contains('AI 设置') &&
+            line.contains('API Key') &&
+            line.contains('妥善保管数据包')),
+        isTrue,
+        reason: '导出详情必须提示数据包含 AI 设置/API Key 等敏感信息：${exported.details}',
+      );
+      // 导出的 appdata 原样包含 AI 槽与标签族（导出侧无需转换）。
+      final entries = await _decode(exportPath);
+      final exportedSettings =
+          (jsonDecode(utf8.decode(entries['appdata']!)) as List).cast<String>();
+      expect(exportedSettings[aiApiKeySettingIndex], 'pkg-api-key');
+      expect(exportedSettings[aiPromptTemplatesSettingIndex],
+          '[{"name":"包内标签","prompt":"包内提示词"}]');
+    });
+
+    test('227+1 旧最终包：AI 普通槽按包恢复、192/193/194 保留本机（不得冲成默认）',
+        () async {
+      final local = currentLayoutDefaults()
+        ..[showAiTabSettingIndex] = '1'
+        ..[aiCapabilitySearchOnlineSettingIndex] = '1'
+        ..[aiProviderTemplateSettingIndex] = 'deepseek'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.9}'
+        ..[aiModelSupportsVisionSettingIndex] = '1'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"apiKey":"local-ocr"}'
+        ..[aiMaxToolRoundsSettingIndex] = '20'
+        ..[aiIndexUserOnlySettingIndex] = '0'
+        ..[aiIndexBarMaxTicksSettingIndex] = '24'
+        ..[aiThinkingEnabledSettingIndex] = '1'
+        ..[aiShowReasoningSettingIndex] = '1'
+        ..[aiPersistentCardDismissedSettingIndex] = '1'
+        ..[aiAutoDownloadEnabledSettingIndex] = '1'
+        ..[aiChineseReasoningSettingIndex] = '0'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '1'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_local"]'
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"本机标签","prompt":"本机提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '0'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '1'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1';
+      await writeFile('settings', local);
+      await appdata.readSettings(await SharedPreferences.getInstance());
+
+      final pkgSettings = List<String>.of(
+          currentLayoutDefaults().take(kSettingsLayoutPreviousSlotCount))
+        ..[kSettingsLayoutVersionSlot] = kSettingsLayoutVersionV1
+        ..[showAiTabSettingIndex] = '0'
+        ..[aiCapabilitySearchOnlineSettingIndex] = '1'
+        ..[aiProviderTemplateSettingIndex] = 'openai'
+        ..[aiBaseUrlSettingIndex] = 'https://pkg.example/v1'
+        ..[aiApiKeySettingIndex] = 'pkg-api-key'
+        ..[aiModelIdSettingIndex] = 'pkg-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.3}'
+        ..[aiModelSupportsVisionSettingIndex] = '0'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"apiKey":"pkg-ocr"}'
+        ..[aiMaxToolRoundsSettingIndex] = '8'
+        ..[aiIndexUserOnlySettingIndex] = '1'
+        ..[aiIndexBarMaxTicksSettingIndex] = '4'
+        ..[aiThinkingEnabledSettingIndex] = '0'
+        ..[aiShowReasoningSettingIndex] = '0'
+        ..[aiPersistentCardDismissedSettingIndex] = '0'
+        ..[aiAutoDownloadEnabledSettingIndex] = '0'
+        ..[aiChineseReasoningSettingIndex] = '1'
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"旧包标签","prompt":"旧包提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '1'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '0'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1';
+      // 192/193/194 在旧最终包里没有旧索引来源（covers=false），值为 base 默认。
+      final pkg = p.join(workspace.path, 'ai_old227.picadata');
+      await File(pkg).writeAsBytes(buildPackage(settings: pkgSettings));
+
+      final result = await UserDataTransfer.import(pkg);
+      expect(result.ok, isTrue, reason: result.message);
+      final settings = readSettings();
+      expect(settings[showAiTabSettingIndex], '0');
+      expect(settings[aiProviderTemplateSettingIndex], 'openai');
+      expect(settings[aiBaseUrlSettingIndex], 'https://pkg.example/v1');
+      expect(settings[aiApiKeySettingIndex], 'pkg-api-key');
+      expect(settings[aiModelIdSettingIndex], 'pkg-model');
+      expect(settings[aiModelParamsSettingIndex], '{"temperature":0.3}');
+      expect(settings[aiOcrConfigSettingIndex], contains('pkg-ocr'));
+      expect(settings[aiMaxToolRoundsSettingIndex], '8');
+      expect(settings[aiIndexUserOnlySettingIndex], '1');
+      expect(settings[aiIndexBarMaxTicksSettingIndex], '4');
+      expect(settings[aiChineseReasoningSettingIndex], '1');
+      expect(settings[aiPromptTemplatesSettingIndex],
+          '[{"name":"旧包标签","prompt":"旧包提示词"}]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '1');
+      expect(settings[aiPromptTemplatesInitializedSettingIndex], '0');
+      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1');
+      // 192/193/194：旧最终包无旧索引来源 → 保本机（不是 base 默认）。
+      expect(settings[aiToolRunFoldSettingIndex],
+          local[aiToolRunFoldSettingIndex]);
+      expect(settings[aiCapabilityJsSourceSettingIndex],
+          local[aiCapabilityJsSourceSettingIndex]);
+      expect(settings[aiJsSourceKeysSettingIndex],
+          local[aiJsSourceKeysSettingIndex]);
+    });
+
+    test('232+3 旧当前布局包：192/193/194 的预留空串保留本机，160..191 按包恢复',
+        () async {
+      final local = currentLayoutDefaults()
+        ..[showAiTabSettingIndex] = '1'
+        ..[aiProviderTemplateSettingIndex] = 'deepseek'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model'
+        ..[aiMaxToolRoundsSettingIndex] = '20'
+        ..[aiIndexBarMaxTicksSettingIndex] = '24'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '1'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_local"]';
+      await writeFile('settings', local);
+      await appdata.readSettings(await SharedPreferences.getInstance());
+
+      final pkgSettings = currentLayoutDefaults()
+          .take(kSettingsLayoutV3SlotCount)
+          .toList()
+        ..[kSettingsLayoutVersionSlot] = kSettingsLayoutVersionV3
+        ..[showAiTabSettingIndex] = '0'
+        ..[aiProviderTemplateSettingIndex] = 'openai'
+        ..[aiBaseUrlSettingIndex] = 'https://pkg.example/v1'
+        ..[aiApiKeySettingIndex] = 'pkg-api-key'
+        ..[aiModelIdSettingIndex] = 'pkg-model'
+        ..[aiMaxToolRoundsSettingIndex] = '8'
+        ..[aiIndexBarMaxTicksSettingIndex] = '4'
+        // 232 布局时这三槽还没转正：盘上是预留空串（不是用户设置）。
+        ..[aiToolRunFoldSettingIndex] = ''
+        ..[aiCapabilityJsSourceSettingIndex] = ''
+        ..[aiJsSourceKeysSettingIndex] = '';
+      final pkg = p.join(workspace.path, 'ai_old232.picadata');
+      await File(pkg).writeAsBytes(buildPackage(settings: pkgSettings));
+
+      final result = await UserDataTransfer.import(pkg);
+      expect(result.ok, isTrue, reason: result.message);
+      final settings = readSettings();
+      expect(settings[showAiTabSettingIndex], '0');
+      expect(settings[aiProviderTemplateSettingIndex], 'openai');
+      expect(settings[aiBaseUrlSettingIndex], 'https://pkg.example/v1');
+      expect(settings[aiMaxToolRoundsSettingIndex], '8');
+      expect(settings[aiIndexBarMaxTicksSettingIndex], '4');
+      // 预留空串不是「用户关掉/清空」：192/193/194 保留本机。
+      expect(settings[aiToolRunFoldSettingIndex], '0',
+          reason: '232 旧包 192 是空串 → 保留本机折叠开关（不得归一成默认开）');
+      expect(settings[aiCapabilityJsSourceSettingIndex], '1',
+          reason: '232 旧包 193 是空串 → 保留本机 JS 自定源开关');
+      expect(settings[aiJsSourceKeysSettingIndex], '["custom_js_local"]',
+          reason: '232 旧包 194 是空串 → 保留本机已选 JS 源');
+    });
+
+    test('坏值防御：坏 JSON/非法模板保留本机，脏开关与非法档位归一到安全值', () async {
+      final local = currentLayoutDefaults()
+        ..[aiProviderTemplateSettingIndex] = 'deepseek'
+        ..[aiBaseUrlSettingIndex] = 'https://local.example/v1'
+        ..[aiApiKeySettingIndex] = 'local-api-key'
+        ..[aiModelIdSettingIndex] = 'local-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.9}'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":true,"apiKey":"local-ocr"}'
+        ..[aiToolRunFoldSettingIndex] = '0'
+        ..[aiCapabilityJsSourceSettingIndex] = '1'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_local"]'
+        ..[aiPromptTemplatesSettingIndex] =
+            '[{"name":"本机标签","prompt":"本机提示词"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '1'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '1'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '1';
+      await writeFile('settings', local);
+      await appdata.readSettings(await SharedPreferences.getInstance());
+
+      final pkgSettings = currentLayoutDefaults()
+        ..[aiProviderTemplateSettingIndex] = 'unknown_template'
+        ..[aiBaseUrlSettingIndex] = 'https://pkg.example/v1'
+        ..[aiApiKeySettingIndex] = ''
+        ..[aiModelIdSettingIndex] = 'pkg-model'
+        ..[aiModelParamsSettingIndex] = '{broken'
+        ..[aiOcrConfigSettingIndex] = '[1,2,3]'
+        ..[aiMaxToolRoundsSettingIndex] = '999'
+        ..[aiIndexBarMaxTicksSettingIndex] = '-3'
+        ..[aiCapabilitySearchOnlineSettingIndex] = 'yes'
+        ..[aiAutoDownloadEnabledSettingIndex] = '1'
+        ..[aiToolRunFoldSettingIndex] = ''
+        ..[aiCapabilityJsSourceSettingIndex] = ''
+        ..[aiJsSourceKeysSettingIndex] = 'not-json'
+        ..[aiPromptTemplatesSettingIndex] = 'not-json'
+        ..[aiPromptTagsLongTermSettingIndex] = '0'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '0'
+        ..[aiPromptTagDefaultsMigrationSettingIndex] = '0';
+      final pkg = p.join(workspace.path, 'ai_bad.picadata');
+      await File(pkg).writeAsBytes(buildPackage(settings: pkgSettings));
+
+      final result = await UserDataTransfer.import(pkg);
+      expect(result.ok, isTrue, reason: '${result.message} / ${result.warnings}');
+      final settings = readSettings();
+      // 坏 JSON / 非法枚举 → 保留本机（不把有效配置清空、不让下拉拿到非法值）。
+      expect(settings[aiProviderTemplateSettingIndex], 'deepseek');
+      expect(settings[aiModelParamsSettingIndex], '{"temperature":0.9}');
+      expect(settings[aiOcrConfigSettingIndex],
+          '{"enabled":true,"apiKey":"local-ocr"}');
+      expect(settings[aiToolRunFoldSettingIndex], '0');
+      expect(settings[aiCapabilityJsSourceSettingIndex], '1');
+      expect(settings[aiJsSourceKeysSettingIndex], '["custom_js_local"]');
+      // 模板非法 → 标签族四槽都保留本机（不能只写 182/183 把初始化标记成已完成）。
+      expect(settings[aiPromptTemplatesSettingIndex],
+          '[{"name":"本机标签","prompt":"本机提示词"}]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '1');
+      expect(settings[aiPromptTemplatesInitializedSettingIndex], '1');
+      expect(settings[aiPromptTagDefaultsMigrationSettingIndex], '1');
+      // 字符串槽：空串是合法「未配置」→ 按包覆盖。
+      expect(settings[aiBaseUrlSettingIndex], 'https://pkg.example/v1');
+      expect(settings[aiApiKeySettingIndex], '');
+      expect(settings[aiModelIdSettingIndex], 'pkg-model');
+      // 开关脏值 → '0'；非法档位 → 默认 5/6；合法开关值原样。
+      expect(settings[aiCapabilitySearchOnlineSettingIndex], '0');
+      expect(settings[aiAutoDownloadEnabledSettingIndex], '1');
+      expect(settings[aiMaxToolRoundsSettingIndex], '5');
+      expect(settings[aiIndexBarMaxTicksSettingIndex], '6');
+      // 警告必须逐项可见。
+      for (final fragment in <String>[
+        'AI 设置槽 173',
+        'AI 设置槽 177',
+        'AI 设置槽 179',
+        'AI 设置槽 194',
+        'AI 提示词标签的包内模板 JSON 无法解析',
+      ]) {
+        expect(result.warnings.any((line) => line.contains(fragment)), isTrue,
+            reason: '缺少 warning「$fragment」：${result.warnings}');
+      }
+    });
+
+    test('AI 归一化纯函数：开关/档位/模板与 194 规范化边界', () {
+      expect(normalizeAiImportedSettingValue(showAiTabSettingIndex, 'yes'), '0');
+      expect(normalizeAiImportedSettingValue(showAiTabSettingIndex, '1'), '1');
+      expect(
+          normalizeAiImportedSettingValue(
+              aiCapabilityReadAppLogsSettingIndex, 'x'),
+          '0');
+      expect(normalizeAiImportedSettingValue(aiToolRunFoldSettingIndex, ''), '1');
+      expect(normalizeAiImportedSettingValue(aiToolRunFoldSettingIndex, '0'), '0');
+      expect(
+          normalizeAiImportedSettingValue(
+              aiProviderTemplateSettingIndex, 'deepseek'),
+          'deepseek');
+      expect(normalizeAiImportedSettingValue(aiProviderTemplateSettingIndex, ''), '');
+      expect(normalizeAiImportedSettingValue(aiProviderTemplateSettingIndex, 'nope'),
+          isNull);
+      expect(normalizeAiImportedSettingValue(aiModelParamsSettingIndex, '{"a":1}'),
+          '{"a":1}');
+      expect(normalizeAiImportedSettingValue(aiModelParamsSettingIndex, '[]'), isNull);
+      expect(normalizeAiImportedSettingValue(aiModelParamsSettingIndex, ''), isNull);
+      expect(normalizeAiImportedSettingValue(aiOcrConfigSettingIndex, '{broken'),
+          isNull);
+      expect(normalizeAiImportedSettingValue(aiMaxToolRoundsSettingIndex, '0'), '0');
+      expect(normalizeAiImportedSettingValue(aiMaxToolRoundsSettingIndex, '20'), '20');
+      expect(normalizeAiImportedSettingValue(aiMaxToolRoundsSettingIndex, '3'), '5');
+      expect(normalizeAiImportedSettingValue(aiIndexBarMaxTicksSettingIndex, '0'),
+          '0');
+      expect(normalizeAiImportedSettingValue(aiIndexBarMaxTicksSettingIndex, '24'),
+          '24');
+      expect(normalizeAiImportedSettingValue(aiIndexBarMaxTicksSettingIndex, '7'),
+          '6');
+      expect(normalizeAiImportedSettingValue(aiJsSourceKeysSettingIndex, '[]'), isNull,
+          reason: '194 由 normalizeAiImportedJsSourceKeysJson 处理，不在槽归一化里');
+      expect(normalizeAiImportedSettingValue(1234, '1'), isNull);
+      expect(
+          normalizeAiImportedSettingValue(aiPromptTemplatesSettingIndex, '[]'),
+          isNull,
+          reason: '180 模板由 transfer 用 decodeAiPromptTags 校验并整族提交');
+
+      expect(
+        normalizeAiImportedJsSourceKeysJson(
+            '["custom_js_b","custom_js_a","custom_js_a","jm","custom_jm","",'
+            '" custom_js_c "]'),
+        '["custom_js_a","custom_js_b","custom_js_c"]',
+      );
+      expect(normalizeAiImportedJsSourceKeysJson('[]'), '[]');
+      expect(normalizeAiImportedJsSourceKeysJson('[1,2]'), '[]');
+      expect(normalizeAiImportedJsSourceKeysJson('not-json'), isNull);
+      expect(normalizeAiImportedJsSourceKeysJson('{"a":1}'), isNull);
+      expect(normalizeAiImportedJsSourceKeysJson(''), isNull);
+
+      expect(isImportableAiPromptTemplatesJson('[]'), isTrue);
+      expect(isImportableAiPromptTemplatesJson(''), isTrue);
+      expect(isImportableAiPromptTemplatesJson('[{"name":"a","prompt":"b"}]'),
+          isTrue);
+      expect(
+          isImportableAiPromptTemplatesJson('{"tags":[{"name":"a","prompt":"b"}]}'),
+          isTrue);
+      expect(isImportableAiPromptTemplatesJson('not-json'), isFalse);
+      expect(isImportableAiPromptTemplatesJson('[{"name":"a"}]'), isFalse);
+      expect(
+          isImportableAiPromptTemplatesJson(
+              '[{"name":"a","prompt":"b"},{"name":"a","prompt":"c"}]'),
+          isFalse,
+          reason: '重名标签被 decodeAiPromptTags 校验拒绝 → 整族保留本机');
     });
   });
 }

@@ -770,19 +770,42 @@ void main() {
   });
 
   group('导入保护表 / 白名单键集（user_data_transfer.dart）', () {
-    test('保护表 = {180,182,183,22,13,90,91}（新布局索引）', () {
+    test('保护表（绝不导入、保留本机）= {22,13,90,91}（新布局索引）', () {
       expect(
         kUserDataImportProtectedSettings.keys.toSet(),
-        <int>{180, 182, 183, 22, 13, 90, 91},
-        reason: '模板 180 / 初始化 182 / 迁移版本 183 + 前缀 22/13/90/91',
+        <int>{22, 13, 90, 91},
+        reason: '2026-12-30 起 AI 标签族 180/182/183 不再「保留本机」：它们改为'
+            '经受保护的 commitPromptTagPatch 导入；本表只剩下载目录/强制登录/'
+            '原应用下载目录/本地漫画路径四个「绝不写」的前缀槽',
       );
     });
 
-    test('高号白名单 = {108,137,191,227,228,229,230}（JM 编码 / 收藏查询顺序 / '
-        '中文思考 + 操作队列通知四槽）', () {
+    test('高号白名单 = 108/137 + AI 普通槽 160..179、181、184..194 + 操作队列四槽',
+        () {
+      final expected = <int>{
+        108, 137,
+        ...List<int>.generate(20, (i) => 160 + i), // 160..179（除 180）
+        181, // 长期开关：随标签族提交，不在普通 patch
+        ...List<int>.generate(11, (i) => 184 + i), // 184..194
+        227, 228, 229, 230,
+      };
+      expect(kUserDataImportableHighSettings.keys.toSet(), expected);
+      // 受保护标签槽 180/182/183 不得进入普通白名单（它们在受保护提交通道里）。
+      for (final slot in <int>[180, 182, 183]) {
+        expect(kUserDataImportableHighSettings.containsKey(slot), isFalse,
+            reason: '受保护标签槽 $slot 只能经 commitPromptTagPatch 导入');
+      }
+      // 普通 AI patch 列表 + 181 + 既有六槽，必须恰好覆盖整个白名单。
       expect(
-        kUserDataImportableHighSettings.keys.toSet(),
-        <int>{108, 137, 191, 227, 228, 229, 230},
+        <int>{
+          ...kUserDataImportableAiOrdinarySlots,
+          aiPromptTagsLongTermSettingIndex,
+          jmDownloadImageEncodingSettingIndex,
+          favoriteQueryDisplayOrderSettingIndex,
+          ...<int>[227, 228, 229, 230],
+        },
+        expected,
+        reason: '白名单与普通 patch 的 AI 槽列表不得漂移（181 单独走标签族）',
       );
     });
   });

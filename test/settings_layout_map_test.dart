@@ -450,8 +450,9 @@ void main() {
       // 这些槽默认是空串，但业务已经在用，必须算在用槽；它们容易被人
       // 按「默认空串 = 预留」又登记回去，所以逐一点名。
       // 222 转正后不再算预留位（判据随登记表走）。它「不随备份改动下载渠道」
-      // 靠的是**导入白名单**（只有 108/137/191/227..230），不是预留判据：
-      // `covers(222)` 现在为 true，但 222 不在白名单里，实际导入不会写它。
+      // 靠的是**导入白名单**（`kUserDataImportableHighSettings`，2026-12-30 起
+      // 含 AI 160..194），不是预留判据：`covers(222)` 现在为 true，但 222 不在
+      // 白名单里，实际导入不会写它。
       // 222 转正后的 covers 行为变化见 ⑥ 的说明。
       final emptyDefaultButActive = <int>{222, 223, 224, 225};
       expect(slots.intersection(emptyDefaultButActive), isEmpty,
@@ -530,8 +531,8 @@ void main() {
           reason: '222 已按实际占用转正，判据随登记表走');
       // ⚠️ 行为变化（本次登记修正的已知副作用）：222 原先靠「预留槽 → 不覆盖」
       // 这条规则保证 `.picadata` 不改用户的下载渠道；转正后 `covers` 会走
-      // 「231 新包 → rawLen > 222」分支判为 true。**当前导入白名单只有
-      // {108,137,191,227..230}（见 user_data_transfer.dart），222 不在白名单，
+      // 「231 新包 → rawLen > 222」分支判为 true。**当前导入白名单
+      // （`kUserDataImportableHighSettings`，见 user_data_transfer.dart）不含 222，
       // 所以实际导入行为没有改变**；将来若有人把 222 加进白名单，必须先在这里
       // 的断言与架构文档里同步说明。
       expect(settingsPackageCoversNewSlot(222, kSettingsSlotCount), isTrue,
@@ -540,7 +541,7 @@ void main() {
       // 转正槽「是否随备份导入」：没有旧索引来源的槽不论是否在预留区，
       // 对 231 新包都会判为覆盖（covers 只看长度 + 索引），所以这里不该用
       // covers 表达保护；真正的保护来自导入白名单
-      // `{108, 137, 191, 227..230}`（user_data_transfer.dart）——
+      // `kUserDataImportableHighSettings`（user_data_transfer.dart）——
       // 222/223/224/225 都不在白名单里，实际导入不会写它们。
       // 这里只断言「没有旧布局来源」这个稳定事实。
       for (final slot in const <int>[132, 133, 223, 224, 225]) {
@@ -573,8 +574,10 @@ void main() {
           reason: '默认数组必须解析为「内置源优先」');
 
       // 192 = AI 工具与思考折叠显示（112 计划，2026-12-14 从 AI 段预留转正）。
-      // 与 222 同型：没有旧索引来源，转正后 `covers` 由 false 变 true，但
-      // **实际导入行为不变**——192 不在导入白名单 `{108,137,191,227..230}` 里。
+      // 与 222 同型：没有旧索引来源，转正后 `covers` 由 false 变 true。
+      // 2026-12-30 起 192 进入导入白名单（`kUserDataImportableAiOrdinarySlots`），
+      // 但导入侧只认当前 233+'4' 包的非空值：旧布局 / 227 旧最终包 covers=false，
+      // 231/232 旧当前包与 233 早期包里的预留空串保留本机（见 user_data_transfer.dart）。
       expect(aiToolRunFoldSettingIndex, 192,
           reason: '192 已转正给 AI 工具与思考折叠，段表须把它算作在用槽');
       expect(defaults[192], '1',
@@ -582,15 +585,16 @@ void main() {
       expect(isSettingsLayoutReservedSlot(192), isFalse,
           reason: '192 已按实际占用转正，不再是预留位');
       expect(oldIndexOfNewSettingSlot(192), isNull,
-          reason: '192 没有旧布局来源（不随备份导入）');
+          reason: '192 没有旧布局来源（旧包 covers=false；旧当前包空串保留本机）');
       expect(settingsPackageCoversNewSlot(192, kSettingsSlotCount), isTrue,
-          reason: '192 已转正：covers 按在用槽判定；实际导入仍受白名单保护');
+          reason: '192 已转正：covers 按在用槽判定；导入只对当前包的非空值生效');
       expect(readAiToolRunFold(defaults), isTrue,
           reason: '默认数组（新装机）读出来必须是「开」');
 
       // 193/194 = AI 接入 JS 自定源（127 计划，2026-12-27 从 AI 段预留转正）。
       // 与 192 同型：没有旧索引来源，covers 由 false 变 true 只是转正的结构
-      // 结果，实际导入仍由白名单保护（193/194 不在 `{108,137,191,227..230}`）。
+      // 结果；2026-12-30 起 193/194 进入导入白名单，导入侧对旧包 / 预留空串
+      // 保留本机（同 192，见 user_data_transfer.dart）。
       expect(aiCapabilityJsSourceSettingIndex, 193,
           reason: '193 = AI 使用 JS 自定源的能力开关，段表须把它算作在用槽');
       expect(aiJsSourceKeysSettingIndex, 194,
@@ -601,9 +605,9 @@ void main() {
         expect(isSettingsLayoutReservedSlot(slot), isFalse,
             reason: '转正槽 $slot 不再是预留位');
         expect(oldIndexOfNewSettingSlot(slot), isNull,
-            reason: '转正槽 $slot 没有旧布局来源（不随备份导入）');
+            reason: '转正槽 $slot 没有旧布局来源（旧包 covers=false；旧当前包空串保留本机）');
         expect(settingsPackageCoversNewSlot(slot, kSettingsSlotCount), isTrue,
-            reason: '转正槽 $slot 的 covers 按在用槽判定；实际导入仍受白名单保护');
+            reason: '转正槽 $slot 的 covers 按在用槽判定；导入只对当前包的非空值生效');
       }
     });
   });

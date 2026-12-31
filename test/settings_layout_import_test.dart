@@ -11,7 +11,9 @@
 /// | D | §6.2 / §6.5 | 186 项旧包：引导标记在取值视图里 185 → 223、不落新 185；真实导入侧不写 223/185 |
 /// | E | A5③ / A5⑤ | 227+`'1'` 导出→导入 roundtrip；226 **不进导入 patch** |
 /// | F | §6.2 补充规则 ⑤ / A5④ | `227+''` / 损坏 JSON / 顶层非 List / 元素非字符串 / 187..226 / >227 → 设置不导入 + 本机字节不变 |
-/// | G | G13 / G14 | 保护表键集 `{180,182,183,22,13,90,91}`；「下载存储路径不随导入改变」 |
+/// | G | G13 / G14 | 保护表键集 `{22,13,90,91}`；「下载存储路径不随导入改变」 |
+/// | H | 2026-12-30 | AI 设置（160..194）导入：旧包按旧索引映射恢复普通槽；标签族
+///   180/181/182/183 走 commitPromptTagPatch；192/193/194 对旧包保本机 |
 ///
 /// ## 为什么走真实 `UserDataTransfer.import`
 ///
@@ -25,8 +27,9 @@
 ///
 /// ## 两个已知语义点（与计划文字的字面差异，已在测试名/注释中标明）
 ///
-/// 1. **新 128/129/130（阅读器图像组）不参与导入**：导入白名单只有
-///    `{108,137,191}`（`kUserDataImportableHighSettings`），`settings_layout_map.dart`
+/// 1. **新 128/129/130（阅读器图像组）不参与导入**：导入白名单是
+///    `kUserDataImportableHighSettings`（108/137 + AI 160..194 + 操作队列），
+///    `settings_layout_map.dart`
 ///    也写明「导入侧不读也不写」引导标记 223。因此真实导入对旧 159/160/165、
 ///    旧 185 的处理是「保本机」；它们在**取值视图**（`mapImportedSettingsToCurrentLayout`）
 ///    里的映射仍是 165→130 / 159→128 / 160→129 / 185→223，本文件分别覆盖两侧。
@@ -117,8 +120,9 @@ List<String> _defaults() => List<String>.of(Appdata.defaultSettingsValues);
 /// * 白名单三槽（108/137/191）与默认值不同 → 95 短包若不生效，「保本机」断言才有鉴别力；
 /// * 221 写「现代字段」（pixiv/komiic/custom 的 enabled、automaticCheckIn）——这些字段
 ///   无法出现在旧前缀 82/63/67/68/77 里，正是 M3 回归里最容易被整份映射擦掉的部分；
-/// * 受保护标签族三槽（180/182/183）写本机值 → 证明导入没有取得写权限；
-/// * 其余高区哨兵（143/172/140/131/200/160/128/129/130/205/223/185）写非默认值 →
+/// * 标签族四槽（180/181/182/183）与 AI 普通槽都写非默认值 → 95 短包「保本机」与
+///   旧包含法模板时的「按包恢复」两侧都有鉴别力；
+/// * 其余非 AI 高区哨兵（143/140/131/200/128/129/130/205/223）写非默认值 →
 ///   任何「白名单外被覆盖」都能被定位。
 List<String> _localFixture() {
   final values = _defaults();
@@ -142,14 +146,40 @@ List<String> _localFixture() {
   // 这是 HEAD `_normalizeImportedHighSlots` 的口径，也是 M3 的鉴别点。
   values[comicSourceSettingsIndex] = _localComicSourceJson();
 
-  // 受保护标签族三槽（导入不得取得写权限）。
+  // 标签族四槽：本机值刻意与旧包里的值（模板 = 包内标签 / 181 = '0' /
+  // 182 = '0' / 183 = '1'）不同 → 合法模板包导入后必须按包恢复（走标签族提交）。
   values[aiPromptTemplatesSettingIndex] = '[{"name":"本机标签","prompt":"本机提示词"}]';
+  values[aiPromptTagsLongTermSettingIndex] = '1';
   values[aiPromptTemplatesInitializedSettingIndex] = '1';
   values[settingsPromptDefaultsMigrationSlot] = '0';
 
-  // 其余高区哨兵（不属于白名单/保护表）。
+  // AI 普通槽哨兵（160..194 除标签族）：与默认值/旧包值不同 →
+  // 95 短包「保本机」、旧包（旧 120..149 等映射）「按包恢复」两侧都可鉴别。
+  values[aiCapabilitySearchOnlineSettingIndex] = '1';
+  values[aiCapabilityDownloadComicSettingIndex] = '1';
+  values[aiCapabilityGetComicDetailSettingIndex] = '1';
+  values[aiCapabilitySearchByImageSettingIndex] = '1';
+  values[aiProviderTemplateSettingIndex] = 'deepseek';
+  values[aiBaseUrlSettingIndex] = 'https://local.example/v1';
+  values[aiApiKeySettingIndex] = 'local-api-key';
+  values[aiModelIdSettingIndex] = 'local-model';
+  values[aiModelParamsSettingIndex] = '{"temperature":0.1}';
+  values[aiModelSupportsVisionSettingIndex] = '1';
+  values[aiOcrConfigSettingIndex] = '{"enabled":true,"type":"vision",'
+      '"baseUrl":"https://local-ocr","apiKey":"local-ocr-key","modelId":"ocr-model"}';
+  values[aiMaxToolRoundsSettingIndex] = '12';
+  values[aiIndexBarMaxTicksSettingIndex] = '24';
+  values[aiThinkingEnabledSettingIndex] = '0';
+  values[aiShowReasoningSettingIndex] = '0';
+  values[aiPersistentCardDismissedSettingIndex] = '1';
+  values[aiAutoDownloadEnabledSettingIndex] = '1';
+  values[aiToolRunFoldSettingIndex] = '0';
+  values[aiCapabilityJsSourceSettingIndex] = '1';
+  values[aiJsSourceKeysSettingIndex] = '["custom_js_local"]';
+
+  // 其余非 AI 高区哨兵（不属于白名单/保护表）。
   values[exploreCachePolicySettingIndex] = '2'; // 默认 '0'
-  values[aiCapabilityReadAppLogsSettingIndex] = '1'; // 默认 '0'
+  values[aiCapabilityReadAppLogsSettingIndex] = '1'; // AI 槽（旧 176），默认 '0'
   values[historyOpenModeSettingIndex] = '1'; // 默认 '0'
   values[jmRecombineMemorySettingIndex] = JmRecombineMemoryLimit.mib192.value;
   values[coverMotionEnabledSettingIndex] = '0'; // 默认 '1'
@@ -301,15 +331,17 @@ List<String> _legacyPackageAtLength(
       FavoriteQueryDisplayOrder.sourceTypeContent.value;
   pkg[oldOf(aiChineseReasoningSettingIndex)] = '1';
 
-  // 受保护标签族旧位置（旧 132/137/180）：导入不得取得写权限。
-  pkg[oldOf(aiPromptTemplatesSettingIndex)] = '[{"name":"包内标签"}]';
+  // 标签族旧位置（旧 132/137/180）：模板用**合法** JSON（含 prompt）→ 走
+  // commitPromptTagPatch 按包恢复；182='0'、183='1' 与本地夹具区分。
+  pkg[oldOf(aiPromptTemplatesSettingIndex)] =
+      '[{"name":"包内标签","prompt":"包内提示词"}]';
   pkg[oldOf(aiPromptTemplatesInitializedSettingIndex)] = '0';
   pkg[oldOf(settingsPromptDefaultsMigrationSlot)] = '1';
 
   // 其余非白名单高区：如果实现错误地整份导入，本机这些槽会被改。
+  // （AI 槽 172 旧 176 除外：它在白名单里，按 `_legacyDefaults()` 的 '0' 覆盖。）
   for (final newIndex in <int>[
     exploreCachePolicySettingIndex,
-    aiCapabilityReadAppLogsSettingIndex,
     historyOpenModeSettingIndex,
     jmRecombineMemorySettingIndex,
     coverMotionEnabledSettingIndex,
@@ -381,13 +413,12 @@ Future<UserDataTransferResult> _importPackage(
       .then((_) => UserDataTransfer.import(path));
 }
 
-/// 白名单 / 保护表之外的「高区槽必须保本机」统一断言。
-void _expectHighSlotsKept(List<String> settings, List<String> local) {
+/// 非 AI 的「高区槽必须保本机」统一断言（旧包/短包共用）。
+///
+/// AI 槽（160..194）不再在此列：短包用 [expectAiSlotsKept]、旧包用
+/// [expectLegacyAiSlotsRestored] 分别断言。
+void _expectNonAiHighSlotsKept(List<String> settings, List<String> local) {
   const slots = <int>[
-    180, // AI 提示词模板（受保护）
-    182, // AI 标签初始化标记（受保护）
-    183, // AI 默认标签迁移版本（受保护）
-    185, // AI 消息索引（旧 141；186 分支修复的哨兵）
     223, // 引导完成标记落点（导入侧不导入）
     205, // 封面动效段预留槽
     227, // 57 计划扩展槽：旧包没有这些槽 → 保本机
@@ -398,17 +429,70 @@ void _expectHighSlotsKept(List<String> settings, List<String> local) {
   for (final index in <int>[
     ...slots,
     exploreCachePolicySettingIndex,
-    aiCapabilityReadAppLogsSettingIndex,
     historyOpenModeSettingIndex,
     jmRecombineMemorySettingIndex,
     coverMotionEnabledSettingIndex,
-    showAiTabSettingIndex,
     readerHighQualityComicSettingIndex,
     readerHighQualityIllustSettingIndex,
     readerImagePipelineSettingIndex,
   ]) {
     expect(settings[index], local[index],
         reason: '高区槽 $index 不在导入白名单/保护表，导入后必须保持本机值');
+  }
+}
+
+/// 95 短包 / 不含 AI 旧槽的包：全部 AI 槽（160..194）必须保留本机值。
+void _expectAiSlotsKept(
+  List<String> settings,
+  List<String> local, {
+  String? reason,
+}) {
+  for (var index = showAiTabSettingIndex;
+      index <= aiJsSourceKeysSettingIndex;
+      index++) {
+    expect(settings[index], local[index],
+        reason: '${reason ?? '包内没有 AI 槽 $index 的权威'} → 必须保留本机值');
+  }
+}
+
+/// 旧布局包（181/185/186 项，含合法标签模板）：AI 槽按旧索引映射恢复。
+///
+/// * 160..191：`mapImportedSettingsToCurrentLayout` 取值 → 普通槽归一化；
+///   标签族 180/181/182/183 走 `commitPromptTagPatch` 按包恢复；
+/// * 192/193/194 没有旧索引来源（`oldIndexOfNewSettingSlot` 为 null）→ 保本机。
+void _expectLegacyAiSlotsRestored({
+  required List<String> settings,
+  required List<String> pkg,
+  required List<String> local,
+}) {
+  final layout = inspectSettingsPackageLayout(pkg);
+  expect(layout, isNotNull);
+  final mapped = mapImportedSettingsToCurrentLayout(
+    raw: pkg,
+    layout: layout!,
+    base: _defaults(),
+  );
+  for (var index = showAiTabSettingIndex;
+      index <= aiChineseReasoningSettingIndex;
+      index++) {
+    if (index == aiPromptTemplatesSettingIndex) {
+      expect(settings[index], mapped[index],
+          reason: '标签模板 180 必须按包恢复（commitPromptTagPatch）');
+      continue;
+    }
+    expect(
+      settings[index],
+      normalizeAiImportedSettingValue(index, mapped[index]) ?? mapped[index],
+      reason: '旧包 AI 槽 $index 必须按旧索引映射恢复并归一化',
+    );
+  }
+  for (final index in <int>[
+    aiToolRunFoldSettingIndex,
+    aiCapabilityJsSourceSettingIndex,
+    aiJsSourceKeysSettingIndex,
+  ]) {
+    expect(settings[index], local[index],
+        reason: '旧包没有 AI 槽 $index 的旧索引来源 → 必须保本机（不得冲成默认）');
   }
 }
 
@@ -537,19 +621,32 @@ void main() {
   // ══════════════════════════════════════════════════════════════════════
 
   group('0. 判读与覆盖判据（M3：只用原始长度 + 索引查表）', () {
-    test('G13 保护表键集 = {180,182,183,22,13,90,91}，白名单 = {108,137,191}', () {
+    test('G13 保护表键集 = {22,13,90,91}，白名单 = 108/137 + AI 160..194（除 180/182/183）'
+        ' + 操作队列四槽', () {
       expect(
         kUserDataImportProtectedSettings.keys.toSet(),
-        <int>{180, 182, 183, 22, 13, 90, 91},
-        reason: 'AI 标签族三槽（180/182/183）+ 下载目录 22 / 强制登录 13 / '
-            '原应用下载目录 90 / 本地漫画路径 91',
+        <int>{22, 13, 90, 91},
+        reason: '下载目录 22 / 强制登录 13 / 原应用下载目录 90 / 本地漫画路径 91；'
+            'AI 标签族三槽不再「保留本机」，改为受保护提交导入',
       );
+      final expectedHigh = <int>{
+        108, 137,
+        ...List<int>.generate(20, (i) => 160 + i), // 160..179
+        181, // 长期开关：随标签族提交
+        ...List<int>.generate(11, (i) => 184 + i), // 184..194
+        227, 228, 229, 230,
+      };
       expect(
         kUserDataImportableHighSettings.keys.toSet(),
-        <int>{108, 137, 191, 227, 228, 229, 230},
-        reason: 'JM 编码 108（旧 172）/ 收藏查询顺序 137（旧 173）/ '
-            '中文思考 191（旧 174）+ 57 计划操作队列通知四槽 227..230',
+        expectedHigh,
+        reason: 'JM 编码 108（旧 172）/ 收藏查询顺序 137（旧 173）+ AI 普通槽 '
+            '160..179、181、184..194 + 57 计划操作队列通知四槽 227..230；'
+            '受保护标签槽 180/182/183 不在普通白名单',
       );
+      for (final slot in <int>[180, 182, 183]) {
+        expect(kUserDataImportableHighSettings.containsKey(slot), isFalse,
+            reason: '受保护标签槽 $slot 只能经 commitPromptTagPatch 导入');
+      }
       expect(kPicacomicSettingsPrefixLength, kSettingsLayoutPrefixLength);
       expect(kSettingsLayoutPrefixLength, 95);
       expect(downloadDirectorySettingIndex, 22);
@@ -646,8 +743,9 @@ void main() {
         reason: '109 = 原 177 空占位转预留，不得被包内默认值覆盖',
       );
       // 222 已于 2026-12-09 转正（更新下载渠道）：覆盖判据随之变为 true，
-      // 但**实际导入行为不变**——它不在导入白名单 `{108,137,191,227..230}` 里，
-      // 导入侧不会写它。227 旧最终包仍按旧索引判覆盖（旧 167 在包内）。
+      // 但**实际导入行为不变**——它不在导入白名单 `kUserDataImportableHighSettings`
+      // 里（2026-12-30 起含 AI 160..194，仍不含 222），导入侧不会写它。
+      // 227 旧最终包仍按旧索引判覆盖（旧 167 在包内）。
       expect(
         settingsPackageCoversNewSlot(222, kSettingsSlotCount,
             isFinalNewLayout: true),
@@ -824,8 +922,9 @@ void main() {
           isNot(defaults[comicSourceSettingsIndex]),
           reason: '221 不得等于默认空串（整份映射 bug 的典型症状）');
 
-      // 白名单与保护表之外的高区一律保本机。
-      _expectHighSlotsKept(settings, local);
+      // 95 短包不含任何 AI 旧槽：AI 设置全部保本机；其余非 AI 高区保本机。
+      _expectAiSlotsKept(settings, local);
+      _expectNonAiHighSlotsKept(settings, local);
     });
 
     test('A5⑥ 95 短包：前缀 0..94 按包覆盖；22/13/90/91 保本机；details 覆盖项数按原始长度',
@@ -869,7 +968,8 @@ void main() {
   // ══════════════════════════════════════════════════════════════════════
 
   group('B. 181 项旧包', () {
-    test('A5② 181 旧包：白名单三槽按包内旧 172/173/174 映射到新 108/137/191 后生效',
+    test('A5② 181 旧包：白名单旧 172/173/174 → 新 108/137/191 生效；AI 槽按旧索引'
+        '映射恢复；details 计数含标签族',
         () async {
       // 本机故意取与默认/包内都不同的值，让「按包生效」可鉴别。
       final local = _localFixture()
@@ -896,13 +996,23 @@ void main() {
       expect(settings[aiChineseReasoningSettingIndex], '1',
           reason: '旧 174 → 新 191：包内值必须生效（181 > 174）');
       expect(
-        result.details.any((line) => line.contains('覆盖前 91 项与 3 个同版本高号项')),
+        result.details.any((line) => line.contains('覆盖前 91 项与 34 个同版本高号项')),
         isTrue,
-        reason: '181 项包有 3 个白名单高号项被覆盖：${result.details}',
+        reason: '181 项包：108/137 + AI 普通槽 28 + 标签族 4 = 34 个同版本高号项'
+            '（192/193/194 无旧索引 → 不覆盖）：${result.details}',
       );
+      expect(result.details.any((line) => line.contains('AI 设置：从包恢复 32 项')), isTrue,
+          reason: 'AI 设置详情必须说明恢复了多少项：${result.details}');
+      expect(
+          result.details.any((line) =>
+              line.contains('API Key') && line.contains('妥善保管数据包')),
+          isTrue,
+          reason: 'AI 设置详情必须提醒 API Key/OCR 凭据敏感、妥善保管数据包');
+      _expectLegacyAiSlotsRestored(settings: settings, pkg: pkg, local: local);
     });
 
-    test('A5② 181 旧包：前缀按包覆盖、22/13/90/91 保本机、221 由包内旧 171 重建、其余高区保本机',
+    test('A5② 181 旧包：前缀按包覆盖、22/13/90/91 保本机、221 由包内旧 171 重建、'
+        '标签族与 AI 槽按旧索引恢复、其余非 AI 高区保本机',
         () async {
       final local = _localFixture();
       await _writeLocalDisk(local);
@@ -937,15 +1047,18 @@ void main() {
       expect(settings[comicSourceSettingsIndex], isNot(local[comicSourceSettingsIndex]),
           reason: '长包对 221 有权威，必须与本机旧值不同');
 
-      // 受保护标签族（旧 132/137/180）不得取得写权限。
+      // 标签族（旧 132/136/137/180 → 新 180/181/182/183）：合法模板 → 经
+      // commitPromptTagPatch 按包恢复（本机值是不同的模板 / '1' / '1' / '0'）。
       expect(settings[aiPromptTemplatesSettingIndex],
-          local[aiPromptTemplatesSettingIndex]);
+          '[{"name":"包内标签","prompt":"包内提示词"}]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '0');
       expect(settings[aiPromptTemplatesInitializedSettingIndex],
-          local[aiPromptTemplatesInitializedSettingIndex]);
-      expect(settings[settingsPromptDefaultsMigrationSlot],
-          local[settingsPromptDefaultsMigrationSlot]);
-      // 其余高区（缓存策略 / 日志开关 / 打开方式 / 内存上限 / 封面动效 …）保本机。
-      _expectHighSlotsKept(settings, local);
+          '0');
+      expect(settings[settingsPromptDefaultsMigrationSlot], '1');
+      // AI 普通槽按旧索引映射恢复；192/193/194 无旧索引来源 → 保本机。
+      _expectLegacyAiSlotsRestored(settings: settings, pkg: pkg, local: local);
+      // 其余非 AI 高区（缓存策略 / 日志开关 / 打开方式 / 内存上限 / 封面动效 …）保本机。
+      _expectNonAiHighSlotsKept(settings, local);
     });
   });
 
@@ -997,7 +1110,8 @@ void main() {
           expect(settings[i], pkg[i], reason: '前缀 $i 必须按包覆盖');
         }
       }
-      _expectHighSlotsKept(settings, local);
+      _expectLegacyAiSlotsRestored(settings: settings, pkg: pkg, local: local);
+      _expectNonAiHighSlotsKept(settings, local);
     });
 
     test('A5② 185 包取值视图：旧 159/160/165 正确映射到新 128/129/130（165 派生位）',
@@ -1072,7 +1186,8 @@ void main() {
       }
     });
 
-    test('A5③ 186 旧包真实导入：白名单按原始长度生效；223/185 保本机（导入侧不导入引导标记）',
+    test('A5③ 186 旧包真实导入：白名单按原始长度生效；223 保本机；185 按旧 141 的'
+        'AI 槽恢复（不是引导标记）',
         () async {
       final local = _localFixture();
       expect(local[kSettingsGuideCompletionSlot], isNot('1'),
@@ -1108,8 +1223,11 @@ void main() {
       expect(settings[kSettingsGuideCompletionSlot],
           local[kSettingsGuideCompletionSlot],
           reason: '导入侧不导入引导标记：223 必须保持本机值');
-      expect(settings[aiIndexUserOnlySettingIndex], '0',
-          reason: '旧 185 的引导标记不得落进新 185（AI 消息索引槽）');
+      // 新 185 是 AI 消息索引槽（旧 141）：186 包的旧 141 覆盖它（默认 '1'），
+      // 但旧 185 的引导标记 '1' 不得被搬进新 185（本机是 '0'，若搬错也是 '1'
+      // ——所以另用取值视图用例断言 mapped[185] = base 默认而非 raw[185]）。
+      expect(settings[aiIndexUserOnlySettingIndex], '1',
+          reason: '新 185 由旧 141 的 AI 消息索引槽映射而来（不是旧 185 引导标记）');
 
       // 前缀 / 其余高区。
       for (var i = 0; i < kPicacomicSettingsPrefixLength; i++) {
@@ -1119,7 +1237,8 @@ void main() {
           expect(settings[i], pkg[i], reason: '前缀 $i 必须按包覆盖');
         }
       }
-      _expectHighSlotsKept(settings, local);
+      _expectLegacyAiSlotsRestored(settings: settings, pkg: pkg, local: local);
+      _expectNonAiHighSlotsKept(settings, local);
     });
   });
 
@@ -1148,7 +1267,7 @@ void main() {
       expect(exported[kSettingsLayoutVersionSlot], kCurrentSettingsLayoutVersion,
           reason: '新备份自带当前版本章 "2"');
 
-      // 换一份本机盘再导入：覆盖域（前缀非保护 + 白名单三槽 + 221）必须回到包内值。
+      // 换一份本机盘再导入：覆盖域（前缀非保护 + 白名单 + 标签族 + 221）必须回到包内值。
       final mutated = _localFixture()
         ..[0] = 'mutated-0'
         ..[5] = 'mutated-5'
@@ -1162,7 +1281,29 @@ void main() {
             FavoriteQueryDisplayOrder.typeContentSource.value
         ..[aiChineseReasoningSettingIndex] = '0'
         ..[comicSourceSettingsIndex] =
-            ComicSourceSettings(defaultSearchSource: 'picacg').encode();
+            ComicSourceSettings(defaultSearchSource: 'picacg').encode()
+        ..[showAiTabSettingIndex] = '0'
+        ..[aiProviderTemplateSettingIndex] = 'openai'
+        ..[aiBaseUrlSettingIndex] = 'https://mutated.example/v1'
+        ..[aiApiKeySettingIndex] = 'mutated-api-key'
+        ..[aiModelIdSettingIndex] = 'mutated-model'
+        ..[aiModelParamsSettingIndex] = '{"temperature":0.9}'
+        ..[aiModelSupportsVisionSettingIndex] = '0'
+        ..[aiOcrConfigSettingIndex] = '{"enabled":false}'
+        ..[aiMaxToolRoundsSettingIndex] = '20'
+        ..[aiIndexUserOnlySettingIndex] = '1'
+        ..[aiIndexBarMaxTicksSettingIndex] = '4'
+        ..[aiThinkingEnabledSettingIndex] = '0'
+        ..[aiShowReasoningSettingIndex] = '0'
+        ..[aiPersistentCardDismissedSettingIndex] = '0'
+        ..[aiAutoDownloadEnabledSettingIndex] = '0'
+        ..[aiToolRunFoldSettingIndex] = '1'
+        ..[aiCapabilityJsSourceSettingIndex] = '0'
+        ..[aiJsSourceKeysSettingIndex] = '["custom_js_mutated"]'
+        ..[aiPromptTemplatesSettingIndex] = '[{"name":"变异标签","prompt":"x"}]'
+        ..[aiPromptTagsLongTermSettingIndex] = '0'
+        ..[aiPromptTemplatesInitializedSettingIndex] = '0'
+        ..[settingsPromptDefaultsMigrationSlot] = '1';
       await _writeLocalDisk(mutated);
 
       final importResult = await UserDataTransfer.import(exportPath);
@@ -1189,6 +1330,27 @@ void main() {
       expect(settings[comicSourceSettingsIndex],
           original[comicSourceSettingsIndex],
           reason: '227+"1" 包的 221 原样生效（fromSettings→encode 等价）');
+      // 2026-12-30：当前包（233+'4'）的 AI 设置全量恢复（160..194，含标签族与
+      // 192/193/194；本机 mutated 的每个 AI 槽都改成了不同值）。
+      for (var index = showAiTabSettingIndex;
+          index <= aiJsSourceKeysSettingIndex;
+          index++) {
+        expect(settings[index], original[index],
+            reason: '当前布局包的 AI 槽 $index 必须按包恢复');
+      }
+      expect(
+        importResult.details
+            .any((line) => line.contains('覆盖前 91 项与 41 个同版本高号项')),
+        isTrue,
+        reason: '当前包覆盖 37 个普通高号项 + 4 个标签族槽 = 41：'
+            '${importResult.details}',
+      );
+      expect(
+        importResult.details.any((line) => line.contains('AI 设置：从包恢复 35 项')),
+        isTrue,
+        reason: 'AI 恢复项数 = 31 个普通 AI 槽（160..179 + 184..194）+ 4 个标签族槽：'
+            '${importResult.details}',
+      );
       // 57 计划 MF-2：231 新包必须让 4 个扩展槽按包值覆盖（正向证据）。
       expect(settings[operationQueueShowCountsSettingIndex],
           original[operationQueueShowCountsSettingIndex],
@@ -1224,7 +1386,7 @@ void main() {
           FavoriteQueryDisplayOrder.sourceTypeContent.value;
       pkg[aiChineseReasoningSettingIndex] = '1';
       pkg[comicSourceSettingsIndex] = _packageComicSourceJson();
-      pkg[160] = '1'; // 非白名单高区：包内值不得覆盖
+      pkg[showAiTabSettingIndex] = '0'; // 本机 '1' → 包内 '0'：AI 白名单槽按包覆盖
       expect(pkg, hasLength(kSettingsLayoutPreviousSlotCount));
 
       final result = await _importPackage(pkg, name: 'new227-chapter');
@@ -1241,8 +1403,19 @@ void main() {
           JmDownloadImageEncoding.losslessPng.value);
       expect(settings[aiChineseReasoningSettingIndex], '1');
       expect(settings[0], pkg[0]);
-      expect(settings[showAiTabSettingIndex], local[showAiTabSettingIndex],
-          reason: '160 不在白名单 → 包内值不得覆盖本机');
+      expect(settings[showAiTabSettingIndex], '0',
+          reason: '160 已进 AI 白名单（旧 120）→ 227 旧最终包按包值覆盖本机');
+      // 227+'1' 旧最终包的标签族（at 新索引 180..183）按包恢复：默认包是空模板。
+      expect(settings[aiPromptTemplatesSettingIndex], '[]');
+      expect(settings[aiPromptTagsLongTermSettingIndex], '0');
+      expect(settings[aiPromptTemplatesInitializedSettingIndex], '0');
+      // 192/193/194 没有旧索引来源（227 旧最终包对它们 covers=false）→ 保本机。
+      expect(settings[aiToolRunFoldSettingIndex],
+          local[aiToolRunFoldSettingIndex]);
+      expect(settings[aiCapabilityJsSourceSettingIndex],
+          local[aiCapabilityJsSourceSettingIndex]);
+      expect(settings[aiJsSourceKeysSettingIndex],
+          local[aiJsSourceKeysSettingIndex]);
     });
   });
 

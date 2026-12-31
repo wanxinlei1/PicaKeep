@@ -722,7 +722,7 @@ int? oldIndexOfNewSettingSlot(int newIndex) {
 /// * 109：预留区 → 本函数返回 `true` → [settingsPackageCoversNewSlot] 直接 false；
 /// * 222（已于 2026-12-09 转正为「更新下载渠道」）：本函数返回 `false`，
 ///   `covers` 对新包判 true；它**不随备份导入**靠的是导入白名单
-///   `{108, 137, 191, 227..230}`（`user_data_transfer.dart`）不含 222。
+///   `kUserDataImportableHighSettings`（`user_data_transfer.dart`）不含 222。
 ///   若将来要把 222 加进白名单，必须先评估「备份改下载渠道」是否可接受。
 bool isSettingsLayoutReservedSlot(int newIndex) {
   for (final range in kSettingsLayoutReservedRanges) {
@@ -748,7 +748,8 @@ bool isSettingsLayoutReservedSlot(int newIndex) {
 /// * 已转正但没有业务旧值的槽（132 / 133 / 222 / 223 / 224 / 225）：判据本身只
 ///   看「长度 + 索引」，当前新布局包会返回 `true`（227 旧最终包仅 222 因旧 167 在
 ///   包内而返回 `true`）。**它们不随备份导入靠的是导入白名单**
-///   `{108, 137, 191, 227..230}`（`user_data_transfer.dart`），而不是本判据；
+///   `kUserDataImportableHighSettings`（`user_data_transfer.dart`；2026-12-30 起
+///   含 AI 160..194），而不是本判据；
 /// * 旧布局（≤185 / 186 引导标记盘 / `isFinalNewLayout: false` 的 `'a1'` 过渡包
 ///   与 `227+'1'` 旧最终包）：[newIndex] 经反向表找旧索引；没有旧来源（新布局
 ///   新增槽、扩展槽 227..232，以及 2026-12-09 转正但无旧索引的 132/133/
