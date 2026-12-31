@@ -91,6 +91,7 @@ void main() {
   Future<void> importBackup(Appdata data, List<String> values) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('settings');
+    final previous = data.settings[_index];
     expect(
         data.readDataFromJson(jsonDecode(jsonEncode({
           'settings': values,
@@ -102,6 +103,7 @@ void main() {
     // readDataFromJson owns an asynchronous writeData call; wait for its actual
     // preferences publication before reading the file or deleting the fixture.
     final expected = data.settings[_index];
+    expect(expected, isNot(previous), reason: '备份必须实际改变设备上的阅读设置');
     for (var i = 0; i < 100; i++) {
       if (prefs.getStringList('settings')?[_index] == expected) break;
       await Future<void>.delayed(const Duration(milliseconds: 5));
@@ -267,8 +269,13 @@ void main() {
     await expectPersisted(data);
     final backup =
         jsonDecode(jsonEncode(data.toJson())) as Map<String, dynamic>;
+    // 恢复前先持久化不同的设备值，避免原备份与磁盘相同而走无变化分支。
+    data.settings[_index] = _device.encode();
+    await data.updateSettings(false);
+    await expectPersisted(data);
     final restored = Appdata();
+    await restored.readSettings(await SharedPreferences.getInstance());
     await importBackup(restored, List<String>.from(backup['settings']));
-    expect(config(restored).encode(), config(data).encode());
+    expect(config(restored).encode(), backup['settings'][_index]);
   });
 }
