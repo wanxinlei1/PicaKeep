@@ -535,6 +535,176 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('选目标态横滑换组：底栏保留、来源组固定、确认按来源执行', (tester) async {
+      _size(tester, const Size(400, 720));
+      final moved = <(List<String>, String, String?)>[];
+      final copied = <(List<String>, String, String?)>[];
+      String selected = 'g-default';
+      await tester.pumpWidget(_host(
+        StatefulBuilder(
+          builder: (context, setState) => FavoriteGroupPager(
+            sections: sections(),
+            selectedGroupId: selected,
+            onGroupSelected: (id) => setState(() => selected = id),
+            onOpenFolder: (_) {},
+            // 长按菜单直接选「移动到分组」→ 进入选中该夹的选目标态。
+            onFolderMenu: (_, __) async => FolderMenuAction.move,
+            onMoveFolders: (_) {},
+            onCopyFolders: (_) {},
+            onMoveFoldersTo: (names, target, origin) =>
+                moved.add((names, target, origin)),
+            onCopyFoldersTo: (names, target, origin) =>
+                copied.add((names, target, origin)),
+            onDeleteFolders: (_) {},
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+      expect(find.text('已选择 1 个收藏夹'), findsNothing);
+
+      // 选目标态下横滑到「禁漫」：只是看别的组，不能把选目标清掉。
+      // 呼吸动画是永续的，不能 pumpAndSettle；按时间推进让 PageView 落位。
+      await tester.drag(find.byType(PageView), const Offset(-400, 0));
+      for (var i = 0; i < 12; i++) {
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+      expect(selected, 'g-jm', reason: '横滑应切到下一个分组');
+      expect(find.text('这个分组还没有收藏夹'), findsOneWidget);
+      expect(find.text('点上方分组选择目标'), findsOneWidget,
+          reason: '选目标态横滑换组后紫色底栏必须保留、不能卡住');
+      expect(find.text('已选择 1 个收藏夹'), findsNothing,
+          reason: '不能因为滑动退回普通多选栏');
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNull,
+          reason: '横滑只是浏览，不算选了目标');
+
+      // 来源组（进入选目标时所在的默认组）不可当目标：确认仍禁用。
+      await tester.tap(find.text('默认分组'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNull,
+          reason: '来源组不可当目标');
+
+      // 选 Pixiv 为目标；确认时 origin 仍是进入时的默认组，不是横滑后浏览的禁漫。
+      await tester.tap(find.text('Pixiv'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<FilledButton>(find.widgetWithText(FilledButton, '移动'))
+              .onPressed,
+          isNotNull);
+      await tester.tap(find.widgetWithText(FilledButton, '移动'));
+      await tester.pump();
+      expect(moved, hasLength(1));
+      expect(moved.single.$1, ['默认夹 1']);
+      expect(moved.single.$2, 'g-pixiv');
+      expect(moved.single.$3, 'g-default',
+          reason: 'origin 必须是进入选目标时的组，不是横滑后浏览的组');
+      expect(copied, isEmpty);
+      expect(find.text('点上方分组选择目标'), findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('返回先取消选目标回多选，再返回才清多选', (tester) async {
+      _size(tester, const Size(400, 720));
+      final selection = PagerSelectionController();
+      final selectionChanges = <bool>[];
+      final moved = <(List<String>, String, String?)>[];
+      await tester.pumpWidget(_host(
+        FavoriteGroupPager(
+          sections: sections(),
+          selectedGroupId: 'g-default',
+          selectionController: selection,
+          onGroupSelected: (_) {},
+          onOpenFolder: (_) {},
+          onEnterSelectionChanged: selectionChanges.add,
+          onFolderMenu: (_, __) async => FolderMenuAction.move,
+          onMoveFolders: (_) {},
+          onCopyFolders: (_) {},
+          onMoveFoldersTo: (names, target, origin) =>
+              moved.add((names, target, origin)),
+          onDeleteFolders: (_) {},
+        ),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+      expect(selectionChanges, [true]);
+
+      // 第一下返回：取消本次移动/复制，回到普通多选并保留选中。
+      selection.requestExit();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsNothing);
+      expect(find.text('已选择 1 个收藏夹'), findsOneWidget,
+          reason: '第一次返回只取消选目标，回到普通多选并保留选中');
+      expect(selectionChanges, [true], reason: '仍处于多选，不应通知上层已退出');
+      expect(moved, isEmpty);
+
+      // 第二下返回：才退出多选。
+      selection.requestExit();
+      await tester.pump();
+      expect(find.text('已选择 1 个收藏夹'), findsNothing);
+      expect(selectionChanges, [true, false]);
+      expect(moved, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets('TickerMode 关闭（切走主 tab）时取消选目标、回到普通多选', (tester) async {
+      _size(tester, const Size(400, 720));
+      var tickerEnabled = true;
+      late StateSetter setOuter;
+      final selection = PagerSelectionController();
+      await tester.pumpWidget(_host(
+        StatefulBuilder(builder: (context, setState) {
+          setOuter = setState;
+          return TickerMode(
+            enabled: tickerEnabled,
+            child: FavoriteGroupPager(
+              sections: sections(),
+              selectedGroupId: 'g-default',
+              selectionController: selection,
+              onGroupSelected: (_) {},
+              onOpenFolder: (_) {},
+              onFolderMenu: (_, __) async => FolderMenuAction.move,
+              onMoveFolders: (_) {},
+              onCopyFolders: (_) {},
+              onDeleteFolders: (_) {},
+            ),
+          );
+        }),
+      ));
+      await tester.pumpAndSettle();
+
+      await tester.longPress(find.text('默认夹 1'));
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsOneWidget);
+
+      // 主 tab 保活宿主用 TickerMode(enabled: false) 隐藏旧页；切走后应取消选目标。
+      setOuter(() => tickerEnabled = false);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('点上方分组选择目标'), findsNothing,
+          reason: '切走后选目标态必须被取消，回来不能停在 pick 模式');
+      expect(find.text('已选择 1 个收藏夹'), findsOneWidget,
+          reason: '取消选目标只回到普通多选，不丢已选夹');
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('320 dp + 2.0 大字号：页签与卡片都不溢出，按钮仍 ≥ 44 dp', (tester) async {
       _size(tester, const Size(320, 640));
       await tester.pumpWidget(_host(
@@ -807,12 +977,13 @@ void main() {
       rootPath = root.path;
       setManagedDataRootOverride(root.path);
       setManagedDataSourceMode(managedDataSourceModeCurrentOnly);
-      await manager.init(dataRoots: [root.path]);
+      // manager.init 会按默认目录初始化组库。先绑定与重开阶段一致的数据库。
       await service.init(
         dataRoots: [root.path],
         groupRootPath: p.join(root.path, 'groups'),
         contextIndexDirectory: p.join(root.path, 'pending-context'),
       );
+      await manager.init(dataRoots: [root.path]);
       // 每个用例都要 await 到就绪再构造页面：未就绪时快照为 null，页面会转圈。
       await service.ensureReady();
       folderA = 'A 夹 ${DateTime.now().microsecondsSinceEpoch}';
@@ -1030,11 +1201,7 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
-    testWidgets('空库下网络收藏仍有独立可达入口：顶栏 → 抽屉「网络」→ 源列表', (tester) async {
-      // 这一条守的是"网络收藏不能只藏在本地夹列表里"：本地库空着的时候，
-      // 抽屉里没有任何本地夹，用户必须仍能从这里进到网络收藏。
-      await clearAllFolders(tester);
-
+    void installOfflineFavoriteSource() {
       final savedSources = List.of(ComicSource.sources);
       addTearDown(() {
         ComicSource.sources
@@ -1060,6 +1227,13 @@ void main() {
                 const Res<List<BaseComic>>([], subData: 1),
           ),
         ));
+    }
+
+    testWidgets('空库下网络收藏仍有独立可达入口：顶栏 → 抽屉「网络」→ 源列表', (tester) async {
+      // 这一条守的是"网络收藏不能只藏在本地夹列表里"：本地库空着的时候，
+      // 抽屉里没有任何本地夹，用户必须仍能从这里进到网络收藏。
+      await clearAllFolders(tester);
+      installOfflineFavoriteSource();
 
       await launch(tester, expectFolders: false);
 
@@ -1160,17 +1334,14 @@ void main() {
       // 这一档走的是单字段的名称对话框（`_createGroup` → `showFavoriteGroupNameDialog`），
       // 主按钮是它的 `confirmLabel`「新建」，不是两档弹层里的「新建分组」。
       await tester.tap(find.widgetWithText(FilledButton, '新建'));
-      // 这里必须等**空态本身**，不能等「新组 UI」这个文案：新组名在页签条里
-      // 一出现（`_applyGroupsSnapshot` 那一帧）就命中了，`until` 会在第 0 拍
-      // 直接成功返回、一拍都不 pump；而内容区的 `FavoriteGroupPager` 还要把
-      // `PageView` 动画到新页（`_animateToSelected`，260ms）才会建出空态。
-      // 于是下一行的 `find.text('这个分组还没有收藏夹')` 在"页签已变、页面还没翻
-      // 过去"的那一帧上必然 0 命中。与 L1052 的空组用例保持同一种等待条件。
+      // 页签更新不代表内容已切换，必须看到空态，旧组的卡片也应退出。
       await until(tester, () => find.text('这个分组还没有收藏夹').evaluate().isNotEmpty,
           reason: '新建后应自动切到新组并显示该组的空态');
 
       // 新组是空的：显示可执行空态，不是"这里什么都没有"。
       expect(find.text('这个分组还没有收藏夹'), findsOneWidget);
+      expect(folderTile(folderA).hitTestable(), findsNothing);
+      expect(folderTile(folderB).hitTestable(), findsNothing);
       expect(find.widgetWithText(FilledButton, '新建收藏夹'), findsOneWidget);
       expect(find.widgetWithText(OutlinedButton, '移入收藏夹'), findsOneWidget);
 
@@ -1189,6 +1360,8 @@ void main() {
       // 固定上下文参数（测试里显式给的），不要在 dispose 之后再去读 service.context
       // ——它随后会被清空。
       final groupId = service.snapshot.groupIdOfFolder(folderA);
+      expect(groupId, isNot(service.snapshot.defaultGroupId));
+      expect(service.snapshot.groupById(groupId)!.displayName, '新组 UI');
       // 关闭/重开都是真实 IO（要 drain 队列、关 sidecar），必须走 runAsync；
       // 直接在 fake-async 里 await 会挂死（见 [realIo]）。
       await tester.runAsync(() async {
@@ -1254,13 +1427,6 @@ void main() {
       final groupId = await realIo(tester, () => service.createGroup('待删组'));
       await flush(tester, 5);
 
-      // 注入门禁：让结构操作停在 prepare 前，验证界面不会提前报成功。
-      final gate = Completer<void>.sync();
-      LocalFavoriteGroupService.debugSetOperationGate(
-        (opId, phase) => gate.future,
-      );
-      addTearDown(() => LocalFavoriteGroupService.debugSetOperationGate(null));
-
       await tester.tap(find.text('待删组').last);
       await flush(tester, 3);
       // 入口改动：长按「待删组」页签 —— 菜单是**针对这一组**的，所以删除项直接
@@ -1268,6 +1434,17 @@ void main() {
       await openGroupMenu(tester, '待删组');
       await tester.tap(find.text('删除分组'));
       await tester.pumpAndSettle();
+      // 删组只走结构写队列，不经过复制操作的 prepared 钩子。
+      // 在真实队列前端占位，确保确认弹窗已提交但数据库尚未执行删除。
+      late Completer<void> gate;
+      await tester.runAsync(() async {
+        gate = Completer<void>();
+        unawaited(manager.runExclusive(() => gate.future));
+      });
+      addTearDown(() {
+        if (!gate.isCompleted) gate.complete();
+      });
+
       await tester.tap(find.widgetWithText(FilledButton, '删除分组'));
       await flush(tester, 5);
 
@@ -1292,11 +1469,13 @@ void main() {
       await openGroupMenu(tester, defaultName);
       expect(find.text('删除分组'), findsNothing, reason: '默认组的删除入口本身就不该出现');
 
-      // 业务层同样拒绝。
-      await expectLater(
-        service.deleteGroup(service.snapshot.defaultGroupId),
-        throwsA(isA<LocalFavoriteGroupProtectedException>()),
-      );
+      // 真实队列上的异常也在真实异步环境里接收，避免等待 fake 微任务。
+      final id = service.snapshot.defaultGroupId;
+      await tester.runAsync(() async {
+        await expectLater(service.deleteGroup(id),
+            throwsA(isA<LocalFavoriteGroupProtectedException>()));
+      });
+      expect(service.snapshot.groupById(id), isNotNull);
       await tester.tapAt(const Offset(10, 10));
       await tester.pumpAndSettle();
       expect(tester.takeException(), isNull);
@@ -1413,29 +1592,26 @@ void main() {
           isEmpty,
           reason: 'prepare 前取消不能创建 legacy SQLite 副本表');
 
-      // 门禁用 sync Completer：`complete()` 发生在 root zone（队列动作/钩子里），
-      // 普通 Completer 只会把等待方排进 fake 队列，而 runAsync 期间没有 pump。
-      final prepared = Completer<void>.sync();
-      final release = Completer<void>.sync();
-      LocalFavoriteGroupService.debugSetOperationGate((opId, phase) async {
-        if (phase != LocalFavoriteGroupJournalPhase.prepared) return;
-        if (!prepared.isCompleted) prepared.complete();
-        await release.future;
-      });
-      final committedToken = LocalFavoriteOperationToken();
-      final committedOpId =
-          'ui-cancel-after-${DateTime.now().microsecondsSinceEpoch}';
-      try {
-        // 整段（创建 + 等门禁 + 等结果）都在 runAsync 里：只有这样才能保证
-        // Future 的续体全部落在真实 Zone 上。
-        await tester.runAsync(() async {
+      // 两个门禁和复制操作都要在真实 Zone 中创建，等待期间不会推进 fake 微任务。
+      await tester.runAsync(() async {
+        final prepared = Completer<void>.sync();
+        final release = Completer<void>.sync();
+        LocalFavoriteGroupService.debugSetOperationGate((opId, phase) async {
+          if (phase != LocalFavoriteGroupJournalPhase.prepared) return;
+          if (!prepared.isCompleted) prepared.complete();
+          await release.future;
+        });
+        final committedToken = LocalFavoriteOperationToken();
+        final committedOpId =
+            'ui-cancel-after-${DateTime.now().microsecondsSinceEpoch}';
+        try {
           final pending = service.copyFolder(
             folderA,
             targetGroupId: targetGroupId,
             opId: committedOpId,
             token: committedToken,
           );
-          await prepared.future;
+          await prepared.future.timeout(const Duration(seconds: 30));
           expect(committedToken.canCancel, isFalse,
               reason: 'durable prepare 后 token 必须转为不可取消');
           expect(committedToken.cancel(), isFalse,
@@ -1446,11 +1622,11 @@ void main() {
           expect(service.snapshot.countOf(result.folderName), 2);
           expect(service.snapshot.groupIdOfFolder(result.folderName),
               targetGroupId);
-        });
-      } finally {
-        if (!release.isCompleted) release.complete();
-        LocalFavoriteGroupService.debugSetOperationGate(null);
-      }
+        } finally {
+          if (!release.isCompleted) release.complete();
+          LocalFavoriteGroupService.debugSetOperationGate(null);
+        }
+      });
       expect(tester.takeException(), isNull);
     });
 
@@ -1659,23 +1835,15 @@ void main() {
     });
 
     testWidgets('分组 chip 点击收起网络源展开态并同时切组', (tester) async {
-      // 81 号计划：展开态下**点分组 chip 行里的任意一个 chip**要恢复收起态，
-      // 且收起与切组**同时生效**（用户原话："点击下面的本地收藏夹分组也可以
-      // 恢复相当于点击按钮"）。只收起不切组会让人以为点了没反应。
-      //
-      // 注意：展开态下 chip 行整段不在树里（设计如此），所以真实可达的操作序列
-      // 是"展开 → 收起（点按钮或 chip）→ 停在该组"。本用例分两段验：
-      // ① 展开/收起两态本身（操作区在不在树里）；
-      // ② **同一个回调**（`_selectGroup`）在收起态点 chip 时真的切了组 ——
-      //    页面把"收起展开态 + 切组"写在同一个 `setState` 里，所以只要证明
-      //    切组走的是这条路径，展开态就必然被清掉。
+      // 展开时本地分组页签保持可见，点击另一组应同时收起来源区并切组。
+      installOfflineFavoriteSource();
       final targetGroupId =
           await realIo(tester, () => service.createGroup('展开态切组目标'));
       await launch(tester);
       final targetName =
           service.snapshot.groupById(targetGroupId)!.displayName;
 
-      // ① 展开态：网络源列表在、操作区与分组 chip 行都不在树里。
+      // 离线源提供真实的列表和展开入口。
       final fab = find.byKey(networkSourcesToggleFabKey);
       expect(fab, findsOneWidget, reason: '收藏页必须有网络源展开按钮');
       await tester.tap(fab);
@@ -1687,25 +1855,14 @@ void main() {
       }
       expect(find.byType(NetworkSourcesReorderList), findsOneWidget,
           reason: '点按钮后必须出现铺满的网络源列表');
-      expect(find.byType(FavoritesActionRow), findsNothing,
-          reason: '展开态操作区必须整段移出树（不是被滚走）');
-      expect(find.byType(FavoriteGroupTabStrip), findsNothing,
-          reason: '展开态分组 chip 行必须整段移出树');
-
-      // ② 收起后再点目标组 chip：必须切到该组（它的空态出现），且仍是收起态。
-      await tester.tap(fab);
-      await tester.pump();
-      for (var i = 0; i < 12; i++) {
-        await tester.pump(const Duration(milliseconds: 100));
-      }
-      expect(find.byType(FavoritesActionRow), findsOneWidget,
-          reason: '收起后操作区必须回来');
+      expect(find.byType(FavoritesActionRow), findsOneWidget);
+      expect(find.byType(FavoriteGroupTabStrip), findsOneWidget);
 
       final tab = find.descendant(
         of: find.byType(FavoriteGroupTabStrip),
         matching: find.text(targetName),
       );
-      expect(tab, findsOneWidget, reason: '目标组 chip 必须存在');
+      expect(tab.hitTestable(), findsOneWidget, reason: '展开时目标组页签必须可点');
       await tester.tap(tab);
       await tester.pump();
       for (var i = 0; i < 12; i++) {
@@ -1715,7 +1872,7 @@ void main() {
       expect(find.byType(FavoriteGroupEmptyState), findsOneWidget,
           reason: '点 chip 必须真的切到目标组（空组显示空态）');
       expect(find.byType(NetworkSourcesReorderList), findsNothing,
-          reason: '切组之后必须仍处于收起态');
+          reason: '切组后必须同时收起来源区');
       expect(tester.takeException(), isNull);
     });
 

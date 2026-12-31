@@ -13,6 +13,10 @@
 
 ## 2. 组标识与默认组
 
+新建或重命名收藏夹前，先在将要写入的物理库用 SQLite `NOCASE` 校验表名冲突，再写 prepared 记录。既有条目和恢复证据仍按原名精确匹配。不得把已知冲突留给后续恢复，否则同一批次的其他收藏夹也可能被阻塞。
+
+[#11](https://github.com/cliallo-shiki/PicaKeep/pull/11) 的冲突检查覆盖目标库的表、视图和索引。重命名涉及多个库时，写入恢复记录前要逐库检查。回归需同时确认原夹仍可用、下一次合法写入不受阻，见 08 号计划 §34。
+
 - `groupId` 是**唯一标识**；默认组固定为 `localFavoriteDefaultGroupId`（`LocalFavoriteGroupView.defaultGroupId`，`local_favorite_group_service.dart:114`）。
 - 默认组**稳定不可删**；删非空组时必须先把夹迁回默认组并保留内容。
 - 夹→组的反查 `groupIdOfFolder` 在找不到时**回落 `defaultGroupId`**（`:105-109`），即"未知夹一律视为默认组"，不允许出现无组归属的夹。
@@ -37,6 +41,7 @@ prepared → legacyApplied → metadataCommitted → committed
 ```
 
 - **prepare 前零 legacy 修改**；prepare 后**不再接受取消**，只做「完成」或「恢复」。
+- **旧版遗留的名称冲突 prepared（≤ v1.16.0 的 bug）**：若创建/重命名在 `prepared` 阶段遗留，且目标名已被别的对象（SQLite `NOCASE` 规则）占用、且没有任何物理改名发生，恢复时放弃该 op（保留既有表/条目/绑定，不建表、不 bind 新名），只把 journal 推到 `committed` 并走正常终态清理以解除 `restricted`（`_abandonConflictingStructureOp`）。有部分物理改名的多库重命名仍按原冲突暴露。测试见 `test/local_favorite_group_recovery_test.dart` 的「旧版遗留」。
 - 取消令牌**只在 durable prepare 之前**有效（`local_favorite_group_service.dart:183`）。
 - 组库在**一个事务**里写 bindings/映射，并在**同一 tx 内**把阶段推进到 `committed`（`:1175-1178`）；每个物理库各用**一个事务**提交，**全部**成功后才推进到 `legacyApplied`。
 - ⚠️ **`LocalFavoriteCommitWindow`（`:174-181`：`preparePersisted/physicalCommitted/legacyApplied/metadataCommitted/ownerSynced/terminalCleaned`）只是观测 hook 的枚举，由 `_hitCommitWindow` 打点，不是持久 phase**，不得与 `LocalFavoriteGroupJournalPhase` 混为一谈；`metadataCommitted` 与 `committed` 同 tx 的窗口里，导入的 committed 不得被当成 hook 枚举成员解释。
@@ -91,9 +96,12 @@ prepared → legacyApplied → metadataCommitted → committed
 
 ## 13. U 组件（stable groupId / pager 保存 / 文件位置，门槛 44 / 2x）
 
+分组顺序改变时，`FavoriteGroupPager` 按选中组 ID 确定初始页。新控制器配合新的 PageView 身份，且不从 PageStorage 恢复旧页码。顺序不变时仍复用控制器。`GroupTabBar` 在浏览和选目标两态均支持键盘激活。
+
 - 组件层以 **stable `groupId`** 为键，不依赖列表下标；pager 保存的是 groupId 而非 index。
 - 文件位置沿用上文的组库/legacy 库路径，不另建第三份真源。
 - 验收门槛为既有 **44 / 2x** 口径。
+- **选目标态（就地选目标：移动到/复制到分组）**：进入时把来源组固定在 `_pickOriginGroupId`；横滑/切组只是改变当前浏览组（`selectedGroupId`），不清选中、不清选目标态，底栏与呼吸照常保留；确认时的 origin 与「来源组不可作目标」都以固定来源组为准。系统返回先取消选目标回普通多选（保留选中），再返回才清多选；`TickerMode` 禁用（主 tab 保活切走/页面被盖住）时也取消选目标。见 08 §33。
 
 **2026-11-14 落地后补充（收藏页结构契约）**：
 
@@ -164,6 +172,14 @@ prepared → legacyApplied → metadataCommitted → committed
 - **「更新信息」成功 → 匹配队列同步已匹配（124 §124.16，2026-12-26）**：`updateLocalFavoritesCardInfo` 每条 `updated` / `unchanged` 成功后调 `syncVeneraMatchAfterFavoriteInfoUpdate`（读更新后的收藏条目构造 `VeneraMatchMeta`；`matchedSourceKey`=实际详情源、`matchedTarget`=canonical、`matchedComicId`=收藏 target）→ `VeneraFavoriteUpdateMatchSync.syncAfterFavoriteUpdate`（`readVeneraStagingRoot()` 空根跳过、异常吞掉返回 0）→ `VeneraMatchStore.markMatchedByFavoriteIdentity`（124 §124.18 起逐级放宽查找：先 `favorite_folder`+`favorite_target`+`favorite_type` 全等 → 忽略 folder（target+type）→ 仅 target；`state IN ('covered','uncovered')`；多行全标；已 matched / ignored 不动；不计 `attempt_count`；清 `last_error_*`；兼容命中/未命中记日志）。另 124 §124.19：覆盖档详情失败兜底反搜**只用对应源**（detailSourceKey），未覆盖档仍是内置 4 源。`VeneraMatchVia` 新值 `favoriteUpdate`（管理页已匹配行副标题「更新信息同步」；旧值只增不改）。**只改匹配队列、不写 download 行**——回放快照齐全，打开匹配页 warm-up `syncFromStaging(replay:true)` 或下次对账补写 download 行；重导基线变化时 `favoriteUpdate` 与 auto/covered 同口径（仍指同一作品才保留）。`main_favorites_page._runAutoUpdateAndRefresh` 成功分支再调一次（幂等，覆盖注入 runner）；手动更新（`LocalFavoriteUpdateDialog`）同一函数链路已覆盖。见 124 §124.16 / §124.17。
 - **更新信息成功写自动更新成功记录（124 §124.21，2026-12-26）**：`updateLocalFavoritesCardInfo` 每条 `updated` / `unchanged` 成功（JS 源 / 内置生产 / `onlineDetailTagsFetcher` 旧兼容分支）都会调 `markLocalFavoriteAutoUpdateSucceeded`（`foundation/local_favorites_auto_update.dart`）——key 同自动队列（`localFavoriteAutoUpdateRecordKey` = `'$folder|<type.key>|<target>'`）、value = `LocalFavoriteAutoUpdateRecord(succeeded: true, lastAttemptAt: now)`（JSON `at` / `ok`）；合并读改写整表、只改这一条，异常只记日志、不影响更新结果。动机：成功记录原本只在自动队列 `_drain` 写，手动「更新信息」/ 导入后更新阶段成功不写 → 滚动时自动队列把刚更新完的条目当「从未更新过」重新入队再拉详情（用户 12-26 17:37 真机卡顿）。队列缓存同步：`saveLocalFavoriteAutoUpdateRecords` 写成功后自增进程内修订号 `localFavoriteAutoUpdateRecordsRevision`，`LocalFavoritesAutoUpdateQueue._loadRecords` 发现缓存修订号不一致即重读 prefs（入队判定 / `_drain` 写记录前）→ 同会话手动更新成功后自动队列不再重复入队。`localFavoriteNeedsAutoUpdate` 判据未改（有成功记录 → 不需要；失败冷却中 → 不需要；其余 → 需要）；读改写未加跨写者锁。测试见 `local_favorites_auto_update_test`、`local_favorites_update_unchanged_test`、`local_favorites_update_js_test`（124 §124.21）。
 - **AI 接入统一详情（123 号 P0，2026-12-21）不改收藏写回逻辑**：仅 AI 工具取数改走 `fetchOnlineComicDetail`（适配层 `ai_comic_detail_json.dart` 还原旧 JSON），见 123 计划。
+
+## 17. 收藏展示顺序与多选（2026-12-27）
+
+主收藏页与独立收藏夹每次构建使用同一份排序结果生成当前网格和详情的翻页列表。独立夹只在生成子项前计算一次展示顺序，避免逐项重新排序。展示排序不改数据库中的原序。
+
+独立夹的选择集使用 `FavoriteItem` 的类型和目标判断相等。删除时快照已选条目，不再按最新展示位置反查。切换排序仍退出多选。回归见 `test/local_favorites_selection_frame_test.dart`，方案见 124 §124.27。
+
+[#7](https://github.com/cliallo-shiki/PicaKeep/pull/7) 已记录收藏夹手动测试。下载状态改变导致重排时，组件测试已覆盖选中框和删除目标。仍需在设备上测量大收藏夹的帧耗时，复核重排后的删除行为，见 124 号计划 §124.28。
 
 ## 证据窗口
 

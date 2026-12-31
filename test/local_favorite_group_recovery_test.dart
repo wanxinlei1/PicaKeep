@@ -877,4 +877,93 @@ void main() {
       expect(await indexFile.exists(), isFalse);
     });
   });
+
+  group('旧版遗留：prepare 后名称冲突的记录在升级后可解除', () {
+    test('创建夹的旧 prepared 撞上大小写同名对象：放弃该操作、保留已有数据并解除受限',
+        () async {
+      await service.createFolder('Keep');
+      await service.addComicAsync('Keep', _item('keep-1'));
+
+      String? opId;
+      LocalFavoriteGroupService.debugSetCommitWindowHook(
+        (op, window, {rootKey}) async {
+          if (window == LocalFavoriteCommitWindow.preparePersisted) {
+            opId = op;
+            throw StateError('fixture: prepare 后中断（旧版本在此处被同名表拒绝）');
+          }
+        },
+      );
+      await expectLater(
+        service.createFolder('a'),
+        throwsA(isA<StateError>()),
+      );
+      LocalFavoriteGroupService.debugSetCommitWindowHook(null);
+      expect(opId, isNotNull);
+      final journalId = opId!;
+      expect(journalPhase(journalId), 'prepared');
+      expect(legacyTables(), isNot(contains('a')));
+
+      // 旧版本留下的现场：同库已有一个大小写不同的同名对象。
+      createPhysicalFolder(primary.path, 'A');
+      await restart();
+
+      expect(service.isRestricted, isFalse,
+          reason: '旧 prepared 的名称冲突应被识别并放弃，而不是永久受限');
+      expect(service.pendingOperationIds, isEmpty);
+      expect(journalPhase(journalId), 'committed');
+      expect(legacyTables().where((name) => name == 'A'), hasLength(1));
+      expect(legacyTables(), isNot(contains('a')));
+      expect(service.hasFolder('a'), isFalse);
+      expect(service.hasFolder('Keep'), isTrue);
+      expect(service.getAllComics('Keep'), hasLength(1));
+
+      // 解除后普通结构写重新可用。
+      await service.createFolder('B');
+      expect(service.hasFolder('B'), isTrue);
+    });
+
+    test('重命名的旧 prepared 撞上大小写同名对象：两张表都保留、解除受限后可继续写',
+        () async {
+      await service.createFolder('Keep');
+      await service.addComicAsync('Keep', _item('keep-1'));
+      await service.createFolder('Beta');
+
+      String? opId;
+      LocalFavoriteGroupService.debugSetCommitWindowHook(
+        (op, window, {rootKey}) async {
+          if (window == LocalFavoriteCommitWindow.preparePersisted) {
+            opId = op;
+            throw StateError('fixture: prepare 后中断（旧版本在此处被同名表拒绝）');
+          }
+        },
+      );
+      await expectLater(
+        service.renameFolder('Beta', 'Gamma'),
+        throwsA(isA<StateError>()),
+      );
+      LocalFavoriteGroupService.debugSetCommitWindowHook(null);
+      expect(opId, isNotNull);
+      final journalId = opId!;
+      expect(journalPhase(journalId), 'prepared');
+      expect(legacyTables(), contains('Beta'));
+
+      // 旧版本留下的现场：目标名已被一个大小写不同的对象占用。
+      createPhysicalFolder(primary.path, 'GAMMA');
+      await restart();
+
+      expect(service.isRestricted, isFalse,
+          reason: '旧 prepared 的名称冲突应被识别并放弃，而不是永久受限');
+      expect(service.pendingOperationIds, isEmpty);
+      expect(journalPhase(journalId), 'committed');
+      expect(legacyTables(), containsAll(<String>['Beta', 'GAMMA', 'Keep']));
+      expect(legacyTables(), isNot(contains('Gamma')));
+      expect(service.hasFolder('Beta'), isTrue);
+      expect(service.hasFolder('Gamma'), isFalse);
+      expect(service.getAllComics('Keep'), hasLength(1));
+
+      await service.renameFolder('Beta', 'Delta');
+      expect(service.hasFolder('Delta'), isTrue);
+      expect(service.hasFolder('Beta'), isFalse);
+    });
+  });
 }

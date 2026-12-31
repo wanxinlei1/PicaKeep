@@ -275,9 +275,10 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
 
   /// 交给 [PagerSelectionController] 的处理器（存字段而不是每次 tear-off：
   /// `identical` 判据要用它，方法 tear-off 不保证同一对象）。
-  late final VoidCallback _exitSelectionHandler = _clearSelection;
+  late final VoidCallback _exitSelectionHandler = _handleExitSelection;
 
   /// 当前多选集合；切换组时清空（跨组多选没有明确语义）。
+  /// 选目标态下横滑只是查看别的组，不清这里（见 `_handlePageChanged`）。
   final _selected = <String>{};
   bool _selecting = false;
 
@@ -291,6 +292,17 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
   /// 选目标态下已选的目标组 id；null = 还没选（分组栏此时呼吸中）。
   String? _targetGroupId;
 
+  /// 进入选目标态时所在的组（移动/复制的来源组）。
+  ///
+  /// 选目标态允许横滑/点页签切换**当前浏览组**（`widget.selectedGroupId`
+  /// 会跟着变），但来源组必须固定在这里：确认时的 origin、「原组不可作
+  /// 目标」和页签条的 `pickOriginId` 都以它为准，不能用当前浏览组。
+  String? _pickOriginGroupId;
+
+  /// 上一个 `TickerMode` 值。由启用变禁用 = 页面被主 tab 保活切换隐藏或
+  /// 被其它路由盖住：此时取消尚未确认的选目标操作（见 `didChangeDependencies`）。
+  bool _tickerModeWasEnabled = true;
+
   /// 组顺序快照，用来判断 pager 是否需要重建（顺序/身份变了才重建）。
   List<String> _sectionOrder = const [];
 
@@ -298,8 +310,23 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
   void initState() {
     super.initState();
     _sectionOrder = [for (final s in widget.sections) s.groupId];
-    _controller = PageController(initialPage: _indexOf(widget.selectedGroupId));
+    _controller = _newController();
     widget.selectionController?._attach(_exitSelectionHandler);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final enabled = TickerMode.valuesOf(context).enabled;
+    final wasEnabled = _tickerModeWasEnabled;
+    _tickerModeWasEnabled = enabled;
+    if (wasEnabled && !enabled && _pickingAction != null) {
+      // 隐藏发生在 build/布局阶段，不能同步 setState；下一帧取消选目标，
+      // 只回到普通多选（保留选中），下次回到收藏页不会再停在选目标态。
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _pickingAction != null) _cancelPick();
+      });
+    }
   }
 
   @override
@@ -310,22 +337,26 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     if (orderChanged) {
       _sectionOrder = order;
       // 顺序变了：旧 controller 的页码没有意义，重建并把新选中组的页放进去。
-      final next =
-          PageController(initialPage: _indexOf(widget.selectedGroupId));
       final previous = _controller;
-      _controller = next;
+      _controller = _newController();
       WidgetsBinding.instance.addPostFrameCallback((_) {
         previous?.dispose();
       });
       // 选中的组可能已经不在了（被删），把多选连同选择一起收回。
-      if (!order.contains(widget.selectedGroupId)) {
+      if ((oldWidget.selectedGroupId != widget.selectedGroupId ||
+              !order.contains(widget.selectedGroupId)) &&
+          (_pickingAction == null ||
+              !order.contains(_pickOriginGroupId ?? widget.selectedGroupId))) {
+        // 选目标态下换组只是浏览，不能把选目标和来源组一起清掉；只有来源组
+        // 已不在列表时才退回普通多选。
         _clearSelection();
       }
       return;
     }
     if (oldWidget.selectedGroupId != widget.selectedGroupId) {
       _jumpToSelected();
-      _clearSelection();
+      // 选目标态下的选中组变化来自横滑/外部切组（浏览），保留选目标状态。
+      if (_pickingAction == null) _clearSelection();
     }
   }
 
@@ -349,6 +380,12 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
         widget.sections.indexWhere((section) => section.groupId == groupId);
     return index < 0 ? 0 : index;
   }
+
+  // 页码只在这一版分组顺序中有效。恢复时以选中的 groupId 为准。
+  PageController _newController() => PageController(
+        initialPage: _indexOf(widget.selectedGroupId),
+        keepPage: false,
+      );
 
   FavoriteGroupSection? get _currentSection {
     final sections = widget.sections;
@@ -393,15 +430,32 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     final groupId = sections[page].groupId;
     if (groupId == widget.selectedGroupId) return;
     // 滑动是"用户明确换了组"：先清多选再上报，避免把 A 组的选择带到 B 组。
-    _clearSelection();
+    // 选目标态例外：滑动只是查看别的分组，保留选择/底栏/目标，来源组固定为
+    // 进入 pick 时的 `_pickOriginGroupId`。
+    if (_pickingAction == null) _clearSelection();
     widget.onGroupSelected(groupId);
   }
 
+  /// 页面（系统返回键）请求退出已进入的多选流程。
+  ///
+  /// 选目标态下先当作「取消本次移动/复制」：只退出选目标回普通多选并保留
+  /// 选中（与底栏 ✕ 一致）；再请求一次才清多选。
+  void _handleExitSelection() {
+    if (_pickingAction != null) {
+      _cancelPick();
+      return;
+    }
+    _clearSelection();
+  }
+
   void _clearSelection() {
-    if (!_selecting && _selected.isEmpty) return;
+    if (!_selecting && _selected.isEmpty && _pickingAction == null) return;
     setState(() {
       _selected.clear();
       _selecting = false;
+      _pickingAction = null;
+      _targetGroupId = null;
+      _pickOriginGroupId = null;
     });
     widget.onEnterSelectionChanged?.call(false);
   }
@@ -741,6 +795,8 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     setState(() {
       _pickingAction = action;
       _targetGroupId = null;
+      // 来源组在进入 pick 时定格；之后横滑浏览别的组不改它。
+      _pickOriginGroupId = widget.selectedGroupId;
     });
   }
 
@@ -749,6 +805,7 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     setState(() {
       _pickingAction = null;
       _targetGroupId = null;
+      _pickOriginGroupId = null;
     });
   }
 
@@ -759,13 +816,15 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
     final action = _pickingAction;
     final target = _targetGroupId;
     if (action == null || target == null) return;
+    // 来源组固定为进入 pick 时的组；当前浏览组可能已被横滑换走。
+    final origin = _pickOriginGroupId ?? widget.selectedGroupId;
     // 原分组不可作为目标（与 `canConfirm` 同一判据，兜住绕过按钮的调用）。
-    if (target == widget.selectedGroupId) return;
+    if (target == origin) return;
     final names = _selected.toList(growable: false);
-    final origin = widget.selectedGroupId;
     setState(() {
       _pickingAction = null;
       _targetGroupId = null;
+      _pickOriginGroupId = null;
       _selecting = false;
       _selected.clear();
     });
@@ -784,10 +843,11 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
   Widget _buildPickBar() {
     final scheme = Theme.of(context).colorScheme;
     final action = _pickingAction!;
-    // 目标必须是**另一个组**：`onSelected` 里已经不会把原分组设成目标，这里再
-    // 判一次是防御（外部若直接改状态也提交不出去）。
+    // 目标必须是**来源组以外**的组：`onSelected` 里已经不会把来源组设成目标，
+    // 这里再判一次是防御（外部若直接改状态也提交不出去）。
+    final origin = _pickOriginGroupId ?? widget.selectedGroupId;
     final canConfirm = _targetGroupId != null &&
-        _targetGroupId != widget.selectedGroupId &&
+        _targetGroupId != origin &&
         !widget.structureBusy;
     return Material(
       color: scheme.primaryContainer,
@@ -892,6 +952,8 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
         if (current != null) _buildAnimatedSelectionBar(current),
         Expanded(
           child: PageView.builder(
+            // 仅切换 controller 会沿用旧 ScrollPosition，导致新组页签下仍是旧组。
+            key: ObjectKey(controller),
             controller: controller,
             // 滑动即切组：与点击页签走同一个 onGroupSelected。
             onPageChanged: _handlePageChanged,
@@ -915,15 +977,15 @@ class _FavoriteGroupPagerState extends State<FavoriteGroupPager> {
           selectedGroupId: widget.selectedGroupId,
           pickMode: _pickingAction != null,
           pickTargetId: _targetGroupId,
-          // 原分组 = 当前正在看的组（多选只可能同组内发生）。
-          pickOriginId: widget.selectedGroupId,
+          // 原分组 = 进入选目标态时所在的组；横滑查看别的组后保持不变。
+          pickOriginId: _pickOriginGroupId ?? widget.selectedGroupId,
           onSelected: (groupId) {
             // 选目标态：点组 = 定目标，不切组、不清多选。
             if (_pickingAction != null) {
-              // 原分组（= 当前正在看的组）**不能**当目标：把夹移动/复制到它
+              // 来源组**不能**当目标：把夹移动/复制到它
               // 已经所在的组是无意义的结构提交（白走一次 prepare/commit）。
               // 点它按"没选目标"处理，比置灰简单，也不会误操作。
-              final origin = widget.selectedGroupId;
+              final origin = _pickOriginGroupId ?? widget.selectedGroupId;
               setState(() {
                 // 再点同一个组 = 取消选目标（点一下选中、再点一下取消）。
                 _targetGroupId =

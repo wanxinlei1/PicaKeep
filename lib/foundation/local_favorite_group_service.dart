@@ -1142,6 +1142,9 @@ class LocalFavoriteGroupService {
         throw const LocalFavoriteGroupNameConflictException('收藏夹已存在');
       }
       final rootIndex = _creationRootIndex(manager, target);
+      if (manager.legacyTableNameTakenAt(rootIndex, folderName)) {
+        throw const LocalFavoriteGroupNameConflictException('收藏夹已存在');
+      }
       final rootKey = manager.legacyRoots[rootIndex].storageRootKey;
       await _prepare(
         store,
@@ -1210,6 +1213,10 @@ class LocalFavoriteGroupService {
       final roots = _rootsContaining(manager, oldName);
       if (roots.isEmpty) {
         throw const LocalFavoriteGroupNotFoundException('收藏夹不存在');
+      }
+      if (roots.any((root) =>
+          manager.legacyTableNameTakenAt(root.index, folderName))) {
+        throw const LocalFavoriteGroupNameConflictException('目标收藏夹名已存在');
       }
       final id = _newOpId('rename');
       final rootKeys = [for (final root in roots) root.storageRootKey];
@@ -3541,6 +3548,18 @@ class LocalFavoriteGroupService {
               retryable: true,
             );
           }
+          // 旧版本（<= v1.16.0）在写 prepared 之后才被 SQLite 的 NOCASE 名称
+          // 冲突拒绝，留下永远重放不成功的记录。此时放弃该条创建：不建表、
+          // 不改绑定、保留已有的同名对象；收尾 journal 以解除写受限。
+          if (manager.legacyTableNameTakenAt(rootIndex, folder)) {
+            await _abandonConflictingStructureOp(
+              store,
+              entry,
+              manager,
+              reason: '新建夹目标名已被占用：$folder',
+            );
+            return;
+          }
           manager.legacyCreateFolderAt(rootIndex, folder);
           await _hitCommitWindow(
             entry.opId,
@@ -3581,6 +3600,37 @@ class LocalFavoriteGroupService {
           throw LocalFavoriteGroupJournalException('恢复信息不完整', opId: entry.opId);
         }
         final evidence = _pendingEvidence[entry.opId] ?? const {};
+        // 旧版本（<= v1.16.0）在写 prepared 之后才被 SQLite 的 NOCASE 名称冲突
+        // 拒绝；同一 op 再恢复会再次撞名并永久受限。若冲突仍在、且还没有任何
+        // root 真正改过名，放弃该条旧记录：保留现有的两张表，不猜归属、不把
+        // 目标名 bind 给任何组，只收尾 journal 并解除受限。
+        if (entry.phase == LocalFavoriteGroupJournalPhase.prepared) {
+          var hasCompletedRename = false;
+          var targetTaken = false;
+          for (final rootKey in rootKeys) {
+            final index = _rootIndexForKey(manager, rootKey);
+            if (index == null) continue;
+            final hasFrom = evidence['$rootKey|from'] as bool? ??
+                manager.legacyHasFolderAt(index, from);
+            final hasTo = evidence['$rootKey|to'] as bool? ??
+                manager.legacyHasFolderAt(index, to);
+            if (!hasFrom && hasTo) hasCompletedRename = true;
+            if (hasFrom &&
+                !hasTo &&
+                manager.legacyTableNameTakenAt(index, to)) {
+              targetTaken = true;
+            }
+          }
+          if (targetTaken && !hasCompletedRename) {
+            await _abandonConflictingStructureOp(
+              store,
+              entry,
+              manager,
+              reason: '重命名目标名已被占用：$from → $to',
+            );
+            return;
+          }
+        }
         for (final rootKey in rootKeys) {
           final index = _rootIndexForKey(manager, rootKey);
           if (index == null) {
@@ -3700,6 +3750,38 @@ class LocalFavoriteGroupService {
           opId: entry.opId,
         );
     }
+  }
+
+  /// 旧版本遗留的名称冲突恢复：该 op 在 SQLite 拒绝时已写入 prepared，之后每次
+  /// 恢复都会在同一冲突上失败，导致结构写永久受限。确认冲突且没有任何物理
+  /// 改写后放弃该 op：保留既有表/条目/绑定，不创建或绑定新名；只把 journal
+  /// 推到 committed 并走正常终态清理，使服务解除受限。
+  Future<void> _abandonConflictingStructureOp(
+    LocalFavoriteGroupsStore store,
+    LocalFavoriteGroupJournalEntry entry,
+    LocalFavoritesManager manager, {
+    required String reason,
+  }) async {
+    await store.runInTransaction((tx) {
+      tx.advanceJournal(
+        entry.opId,
+        LocalFavoriteGroupJournalPhase.metadataCommitted,
+        receipt: {'result': 'abandoned', 'reason': reason},
+      );
+      tx.advanceJournal(
+        entry.opId,
+        LocalFavoriteGroupJournalPhase.committed,
+        receipt: {'result': 'abandoned', 'reason': reason},
+      );
+      return null;
+    });
+    LogManager.addLog(
+      LogLevel.warning,
+      'FavoriteGroup',
+      '放弃旧版遗留的冲突结构操作并解除写锁（保留既有数据）：'
+          '${entry.opId} $reason',
+    );
+    await _afterCommitted(manager, entry.opId);
   }
 
   Future<void> _recoverCopy(
