@@ -98,9 +98,11 @@
 容错 JSON 数组（空串/坏 JSON/非数组/非字符串元素/非法形态一律回落空表，不抛错）。
 「最终给 AI 用的 JS 源」= 193 开 ∧ 194 已选 ∩ 已安装且启用（按源显示名/key 排序），
 见 `lib/foundation/ai/ai_js_sources.dart`。**关闭 193 不清空 194**；源临时停用/卸载
-也保留勾选记录、重新启用后恢复。两槽没有旧索引来源，也不在导入白名单
-`{108, 137, 191, 227..230}` 里——`covers` 随转正变 true，但 `.picadata` 导入不会覆盖
-本机这两槽（与 192 同型）。
+也保留勾选记录、重新启用后恢复。两槽没有旧索引来源：旧布局 / 227 旧最终包对它们
+`covers=false`；231/232 旧当前布局包里它们还是预留空串，233 早期包也可能是空串。
+`.picadata` 导入自 2026-12-30 起在白名单里恢复 193/194（`kUserDataImportableHighSettings`），
+但对「空串」保留本机（不把本机已开启的 JS 自定源冲成默认），见
+`user_data_transfer.dart` 的 `kUserDataImportableAiOrdinarySlots`；192（折叠）同型。
 
 **为什么 222–225 要一起转正而不是只动 224**：段表要求「在用槽从段首连续排满、
 预留紧跟其后贴段尾」。224 夹在 222/223 之后，只把 224 标成在用会把段切成
@@ -115,24 +117,29 @@
 **已知行为变化**：`isSettingsLayoutReservedSlot(222)` 随登记表变成 `false`，于是
 `oldIndexOfNewSettingSlot(222)` 从 `null` 变为 `167`、`settingsPackageCoversNewSlot(222, 231)`
 从 `false` 变为 `true`。**实际导入行为不变**——导入白名单是
-`{108, 137, 191, 227, 228, 229, 230}`，222 不在其中，`.picadata` 仍不会改动用户的
-下载渠道。这两点已在 `test/settings_layout_import_test.dart` 与本文件写明；将来若要把
-222 加进白名单，必须先同步这里的说明。
+`kUserDataImportableHighSettings`（108/137 + AI 160..194 + 227..230），222 不在其中，
+`.picadata` 仍不会改动用户的下载渠道。这两点已在 `test/settings_layout_import_test.dart`
+与本文件写明；将来若要把 222 加进白名单，必须先同步这里的说明。
 
 ## 迁移（`settings_layout_migration.dart`）
 
 - 包布局判读：legacy（≤185）、legacyWithGuideMarker（186）、transitionIdentity（227 + `'a1'`）、**previousFinalLayout（227 + `'1'`）**、**previousV2Layout（231 + `'2'`）**、**previousV3Layout（232 + `'3'`）**、finalNewLayout（233 + `'4'`）；其余长度/章组合一律阻断（含 232 + 非 `'3'`、231 + 非 `'2'`）。
 - 旧盘/镜像冷读：`prepareSettingsLayout` → 备份（`settings.pre-layout-v2.bak`、`settings.pre-layout-v2.from-a1.bak`、`settings.pre-layout-v2.from-227.bak`、`settings.pre-layout-v3.from-231.bak`、`settings.pre-layout-v4.from-232.bak`）→ 原子单次写 → 重写 prefs 镜像。
+- 普通保存遇到空数组时沿用冷读的缺省语义。磁盘为 `[]` 时先查镜像，镜像也为空时使用带当前布局章的初始设置，避免把空版本章写进 233 项数组。严格读取仍按原有布局检查处理。
 - 各升级分支的搬值规则不同：legacy（≤186）与 `'a1'` 按 90 条真映射**重排**；`'1'` 复制 0..225、`'2'` 复制 0..230、`'3'` 复制 0..231；三条「值已在新索引」的旧盘都只补更靠后的扩展槽默认值并盖 `'4'`。
 - **226 只有迁移模块能写**：`readSettings` / `updateSettings` / `readDataFromJson` / `UserDataTransfer` / 任何 `normalize*` 一律不得写它。
 - 233 新盘被旧二进制读到会按「不支持长度」阻断（不是兼容降级）；回滚 = 用备份恢复旧数组。
 
 ## 导入导出（`user_data_transfer.dart`）
 
-- 导出：`.picadata` 内 `appdata` 打包**完整 233 项**（含版本章 `'4'`）。
-- 导入覆盖域：前缀 0..94（跳过保护表）+ 高号白名单 `{108, 137, 191, 227, 228, 229, 230}`；受保护表 `{180, 182, 183, 22, 13, 90, 91}` 永不导入；**231 源仓库地址与 232 自定源顺序也不进白名单**（换设备不一定适用的网络/显示偏好）。
-- 包布局决定覆盖：233 + `'4'` 新包可覆盖白名单高槽（含操作队列通知四槽）；232 + `'3'`、231 + `'2'`、227 + `'1'` 旧包对**后追加**的扩展槽 `covers=false`（**保本机**），避免旧备份把新设置冲成默认。
+- 导出：`.picadata` 中的 `appdata` 最多保留前 95 项公共设置。长数组另存为 `settings_without_credentials.v2.json`，完整去凭据副本保留原始长度、布局与版本章。旧接收端只覆盖公共前缀内允许恢复的项。新接收端核对省略标记、扩展布局与前缀，不一致时仅恢复有效的基础设置。仅处理内存副本，AI API Key 置空，OCR 只保留非凭据配置，含用户信息、查询参数或片段的接口地址清空。另写 `ai_credentials_omitted.v1` 以区分旧包的空值。未知布局或损坏的设置停止导出。备份仍可能含账号、Cookie、用户输入等隐私信息，并非加密包。新包导入时，已有 AI 密钥的设备保留对应的本机连接配置，已有的非空 OCR 配置也保留。没有标记的旧包沿用原覆盖规则，可能含明文凭据。
+- 导入覆盖域：前缀 0..94（跳过保护表 `{22, 13, 90, 91}`）+ 高号白名单 `kUserDataImportableHighSettings`：`108, 137`、AI 普通槽 `160..179 / 184..194`、`181`（随标签族提交）、`227..230`；**231 源仓库地址、232 自定源顺序、222 更新下载渠道不进白名单**（换设备不一定适用的网络 / 显示偏好）。
+- **AI 设置（2026-12-30）**：普通 AI 槽走 `normalizeAiImportedSettingValue`（`ai_settings.dart`；开关只认 `'1'`、192 只认 `'0'` 关、173 只收下拉 5 档或空串、177/179 必须是 JSON 对象、184/186 非法档位归默认 `'5'`/`'6'`、174/175/176 原样）；194 走 `normalizeAiImportedJsSourceKeysJson`（过滤 `custom_js_<key>` 形态 / 去重 / 排序）。不能安全采用的值（null）→ 保留本机并 warning。
+- **提示词标签族 180/181/182/183**：180/182/183 是协调器 `settingsProtectedTagSlots`，不进普通 patch；模板合法时用 `appdata.settingsCommit.commitPromptTagPatch`（`reason: 'userDataImport'`）与 181 一并提交，放在普通 `_commitSettingsPatch` 之后（同队列串行）；模板 JSON 非法（`decodeAiPromptTags` 抛 FormatException）时整族保留本机并 warning，绝不只写 182/183 把初始化标记成已完成。受保护表 `kUserDataImportProtectedSettings` 自此只剩 `{22, 13, 90, 91}`（「绝不导入」），不再是标签三槽。
+- 包布局决定覆盖：233 + `'4'` 新包可覆盖白名单高槽（含操作队列通知四槽与 AI 全段）；232 + `'3'`、231 + `'2'`、227 + `'1'` 旧包对**后追加**的扩展槽 `covers=false`（**保本机**），避免旧备份把新设置冲成默认。
+- **旧包 × AI**：旧布局（≤186 / 227+`'a1'` / 227+`'1'` / 231+`'2'` / 232+`'3'`）有旧索引来源的 160..191 按旧索引映射恢复；192/193/194 无旧索引来源——旧布局 / 227 旧最终包 `covers=false`，231/232 旧当前布局与 233 早期包里的「预留空串」在导入侧也按保留本机处理（192/193 空串直接跳过；194 空串返回 null）；始终不会把本机 AI 设置冲成默认。
 - 关键判据只用「原始包长度 + 索引查表」，**绝不用 mapped.length**（mapped 恒为 233，会假阳）。
+- 旧 JSON 恢复入口 `Appdata.readDataFromJson` 沿用上次已保存的基线，由 `writeData` 写入本次差量。提交前不得把导入值登记为冷读基线，否则重启后会丢失这些变化。正式数据导入仍走 `UserDataTransfer`。
 
 ## 取号规则（057 登记表）
 
@@ -342,6 +349,7 @@
 | 迁移 | `test/settings_layout_migration_test.dart`、`wiring_test.dart`、`journal_test.dart`、`blocked_gate_test.dart` |
 | 导入导出 | `test/settings_layout_import_test.dart`、`test/user_data_transfer_test.dart` |
 | 写盘+重启冒烟 | `test/settings_layout_smoke_test.dart`（含 57 计划 F6 四槽用例） |
+| 空配置首次保存与旧 JSON 恢复 | `test/settings_cold_start_seed_test.dart`、`test/reader_large_image_policy_persistence_test.dart`。恢复前先写入不同值，恢复后核对磁盘、偏好镜像和重读结果，见 [41 号计划 §13](../计划/round-01/41-计划-阅读器设置持久化修复.md) |
 | 操作队列通知四槽 | `test/operation_queue_notification_settings_test.dart`、`test/settings_operation_queue_notification_page_test.dart` |
 | 非内置源设置面板 | `test/source_settings_list_test.dart`（组件与回退链）、`test/source_settings_wiring_test.dart`（落盘 / `load_setting` / 设置页分流 / 账号页判据） |
 | 漫画源分区与能力入口 | `test/js_source_login_form_plan_test.dart`（`buildLoginFormPlan` 的组合规则：三种能力的任意组合 / `observed == false` 不画表单 / Cookie 非空不画账密框）、`test/comic_source_settings_capability_test.dart`（分区标题 / 登录页一步直达 / 各组合的界面结果 / 内置源零变化）、`test/js_cookie_login_test.dart`（Cookie 字段顺序与 `validate` 协议） |
