@@ -349,6 +349,7 @@
 | 迁移 | `test/settings_layout_migration_test.dart`、`wiring_test.dart`、`journal_test.dart`、`blocked_gate_test.dart` |
 | 导入导出 | `test/settings_layout_import_test.dart`、`test/user_data_transfer_test.dart` |
 | 写盘+重启冒烟 | `test/settings_layout_smoke_test.dart`（含 57 计划 F6 四槽用例） |
+| 空配置首次保存与旧 JSON 恢复 | `test/settings_cold_start_seed_test.dart`、`test/reader_large_image_policy_persistence_test.dart`。恢复前先写入不同值，恢复后核对磁盘、偏好镜像和重读结果，见 [41 号计划 §13](../计划/round-01/41-计划-阅读器设置持久化修复.md) |
 | 操作队列通知四槽 | `test/operation_queue_notification_settings_test.dart`、`test/settings_operation_queue_notification_page_test.dart` |
 | 非内置源设置面板 | `test/source_settings_list_test.dart`（组件与回退链）、`test/source_settings_wiring_test.dart`（落盘 / `load_setting` / 设置页分流 / 账号页判据） |
 | 漫画源分区与能力入口 | `test/js_source_login_form_plan_test.dart`（`buildLoginFormPlan` 的组合规则：三种能力的任意组合 / `observed == false` 不画表单 / Cookie 非空不画账密框）、`test/comic_source_settings_capability_test.dart`（分区标题 / 登录页一步直达 / 各组合的界面结果 / 内置源零变化）、`test/js_cookie_login_test.dart`（Cookie 字段顺序与 `validate` 协议） |

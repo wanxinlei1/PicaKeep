@@ -1,12 +1,12 @@
 状态: 部分完成
 类型: 计划
 创建时间: 2026-12-26 17:31
-最后修改时间: 2026-12-30 19:58
+最后修改时间: 2026-12-31
 来源/作者: 写计划子代理（merge-plan-writer）；计划修订子代理（plan-fix、plan-fix-2、plan-fix-3）
 关联计划: 无。依赖事实来源：`docs/调研/Pixiv下载根合并/00-调研-Pixiv下载根合并可行性.md`（参考稿，非执行；本计划不修改它）
 编号说明: round-01 当前最大编号 125（文件 `125-计划-AI下载支持pixiv与komiic.md`）；最大号+1 = 126，写入前确认 126 未被占用。目录内 100 等三位数是历史编号，不改变取号规则；不复用断号。
 涵盖: Pixiv 专属下载根「合并到已有 Pixiv 库」新入口：只读预检与用户确认、内容等价判定与冲突矩阵、完整作品复制/校验/发布/目标登记/安全删源、文件夹映射、源根退出扫描与残余保留、应用内只读残留查看与导出、本地阅读进度继承与写屏障、统一写闸门与启动级持久屏障、独立 journal 与持久报告、后台任务与显式停止、崩溃恢复、UI 与测试验收。
-状态说明: 默认设置写入失败、短路径、切根发布边界已修复/复测，Windows 测试收尾清理已修，见 §19–§22。设备、进程重启及其他遗留仍见交接第 167–169、171 条。
+状态说明: §19–22 记录切换目录、待提交设置冲突与 Windows 测试清理。§23 补充正常退出后的跨进程恢复。完整客户端、系统中断及其他待验项见交接第 167–169、171 条。
 修订记录: 2026-12-26 18:44 计划修订子代理按 G2 初审两方向意见修订：精确历史 target、发布不覆盖边界、备份重试、切根 redirects/副本、写入口封闭清单、队列 fence、后台任务、历史写屏障、Android 残留取用、逐项保留报告与可复跑静态检查；状态仍为草稿待复审。2026-12-26 19:35 计划修订子代理（plan-fix-2）按 G2 第二次复审做定向修订（修订二版）：T-M2 `publishClaimed` 后 final 写入/读回失败闭环为 `failed/publishIncomplete` 与人工处置；S4 GUI/headless 共用启动安装 + `test/flutter_test_config.dart` 集中测试 allow guard；P-M1 队列 fence 改两阶段栅栏（admission→activeRun/tail 检查→同步临界升级 hold，不扰动在飞写者）；历史写屏障补切根时 alias 注册/进程内保留/旧页面写合并语义并修正 API 名；P-M3 导出目的地 canonical 校验并拒绝源/目标根内；T-M5/P-M2 将 `HistoryManager.init` 等纳入写入口、等待/复用与专用连接；并修正 type 来源、放弃边界、空间公式、测试矩阵去重等；状态仍为草稿待定向复审。2026-12-26 20:07 计划修订子代理（plan-fix-3）按最后一轮小修请求修订（修订三版）：S4 旧测试（pixiv_library_maintenance_test / pixiv_root_recovery_test）集中 guard 覆盖不到的 null 写入改为显式 allow guard 安装/恢复 + 全量 grep；冷启动 pending journal 的 `HistoryManager.init()` 改无等待只读/惰性路径、resume 只等屏障前已开始且不依赖合并完成的普通 init（防互等）；P-M1 hold 队列写拒绝改为路径/任务/条目相关性守卫（`_saveQueueNow` 不整体拒、无关任务保存/入队成功）；S1 历史删除 UI 改为实例调用；S2 alias 解析传递到最终 target（A→B→C）带环/深度保护；状态仍为草稿待定向复审。 G2 通过记录: 2026-12-26 20:18 G2 独立审计划已通过（plan-recheck-tech 与 plan-recheck-product 两位复审均通过、可进入 G3）；用户已授权实施；状态置 `待执行`，等待执行子代理按计划开工（开工时执行者按约束改为 `执行中`）。
 
 # 126 · Pixiv 下载根合并（合并到已有 Pixiv 库）
@@ -1231,3 +1231,19 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
 方案：#14 在三个测试文件的收尾先 `await closeCoverLifecycleFixture()` 再删临时库；保留原有清理异常捕获、全部业务断言与平台跳过条件，不改应用代码、断言或 ignore。同步移除交接待办 170，并收窄 171 的遗留范围；架构页与 §17 的过时“未修”描述一并回写。
 
 验收：2026-12-30 在 Windows 逐文件 `flutter test --no-pub --concurrency=1`：`download_directory_visibility_test.dart` +51 ~13 exit 0、`download_migration_write_lock_test.dart` +8 exit 0、`pixiv_download_target_queue_test.dart` +1 exit 0，三个文件均不再报文件占用。静态：三文件 `flutter analyze` 无问题。其余真机/遗留仍见交接 167–169、171，计划状态仍为 `部分完成`。
+
+## 23. Windows 正常退出后的跨进程恢复（2026-12-31）
+
+**问题**　§19 在同一进程中重新读取配置，尚不能证明下次启动会重新识别待恢复记录并拦截写入。
+
+**方案**　核对 2026-12-29 的 Windows 隔离验证。以 `3be7fc0` 和 [#9](https://github.com/cliallo-shiki/PicaKeep/pull/9) 至 [#14](https://github.com/cliallo-shiki/PicaKeep/pull/14) 的提交组成测试副本。三个 Flutter 测试进程依次读写同一临时库，分别初始化偏好和队列夹具，执行启动时的写入保护逻辑。
+
+**验收**　三个阶段均通过。
+
+| 启动次序 | 操作 | 观察结果 |
+|---|---|---|
+| 第一次 | 将临时设置文件改为只读，触发保存失败，再恢复写权限 | 仍使用源目录，待恢复记录保留 |
+| 第二次 | 冷启动后尝试写入，再显式继续 | 写入先被拦截。恢复成功后，生效目录和磁盘设置均指向目标 |
+| 第三次 | 再次冷启动 | 读到目标目录，待恢复记录已清除，写入限制解除 |
+
+这次验证覆盖正常退出和重启。12 月 30 日的冲突修复另有独立回归（§21），以上结果不能代替当前主线的系统强制终止、完整客户端恢复提示和 Android 文件权限检查。设备验证与剩余工作见交接第 167–169、171 项。

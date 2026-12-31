@@ -15,6 +15,8 @@
 
 新建或重命名收藏夹前，先在将要写入的物理库用 SQLite `NOCASE` 校验表名冲突，再写 prepared 记录。既有条目和恢复证据仍按原名精确匹配。不得把已知冲突留给后续恢复，否则同一批次的其他收藏夹也可能被阻塞。
 
+[#11](https://github.com/cliallo-shiki/PicaKeep/pull/11) 的冲突检查覆盖目标库的表、视图和索引。重命名涉及多个库时，写入恢复记录前要逐库检查。回归需同时确认原夹仍可用、下一次合法写入不受阻，见 08 号计划 §34。
+
 - `groupId` 是**唯一标识**；默认组固定为 `localFavoriteDefaultGroupId`（`LocalFavoriteGroupView.defaultGroupId`，`local_favorite_group_service.dart:114`）。
 - 默认组**稳定不可删**；删非空组时必须先把夹迁回默认组并保留内容。
 - 夹→组的反查 `groupIdOfFolder` 在找不到时**回落 `defaultGroupId`**（`:105-109`），即"未知夹一律视为默认组"，不允许出现无组归属的夹。
@@ -176,6 +178,8 @@ prepared → legacyApplied → metadataCommitted → committed
 主收藏页与独立收藏夹每次构建使用同一份排序结果生成当前网格和详情的翻页列表。独立夹只在生成子项前计算一次展示顺序，避免逐项重新排序。展示排序不改数据库中的原序。
 
 独立夹的选择集使用 `FavoriteItem` 的类型和目标判断相等。删除时快照已选条目，不再按最新展示位置反查。切换排序仍退出多选。回归见 `test/local_favorites_selection_frame_test.dart`，方案见 124 §124.27。
+
+[#7](https://github.com/cliallo-shiki/PicaKeep/pull/7) 已记录收藏夹手动测试。下载状态改变导致重排时，组件测试已覆盖选中框和删除目标。仍需在设备上测量大收藏夹的帧耗时，复核重排后的删除行为，见 124 号计划 §124.28。
 
 ## 证据窗口
 
