@@ -7,6 +7,7 @@
 // 不变量：
 // - **空快照护栏**：marks 为空时只读不删（返回 `skippedEmpty`）——防暂存根未挂载 /
 //   读失败把千条匹配状态清空。暂存根目录不存在同样不删，返回 `rootMissing`。
+// - **读取不完整时只读**：任一侧未读完都不能证明条目已消失，不进入对账事务。
 // - **对账以当前实际存在为准**：`download` 表 id ∪ 一级作品目录扫描，二者都不在
 //   才删行（M4：staging 逐条 upsert 不删旧行，光看 marks 会留幽灵行）。
 // - **基线变化**：manual 匹配保留；自动匹配只有在新基线仍能推出同一个
@@ -44,6 +45,9 @@ enum VeneraMatchSyncStatus {
 
   /// marks 为空（暂存库为空 / 未构建 / 读失败）：只读不删。
   skippedEmpty,
+
+  /// 无法完整读取数据库或目录，保留现有记录，禁止清理和回写。
+  skippedUnreadable,
 
   /// 没有配置暂存根（`readVeneraStagingRoot()` 为空）。
   noRoot,
@@ -84,7 +88,7 @@ class VeneraMatchSyncResult {
   /// 同步结束时本根的 matched 行数（最终保留的已匹配）。
   final int keptMatched;
 
-  /// 本根现有行数（skippedEmpty / rootMissing 时用于页面判断）。
+  /// 本根现有行数（跳过同步时用于页面判断）。
   final int existingCount;
 
   /// 本次 marks 的指纹（sha1，排序后 `entry_id|covered|sourceKey|comicId`）。
@@ -236,6 +240,14 @@ class VeneraMatchSyncer {
             titles: downloadTitles ?? const <String, String>{},
           )
         : await _readReality(root, injectedTitles: downloadTitles);
+    if (reality == null) {
+      return VeneraMatchSyncResult(
+        status: VeneraMatchSyncStatus.skippedUnreadable,
+        rootPath: root,
+        marksCount: marksMap.length,
+        existingCount: await _store.totalCount(rootPath: root),
+      );
+    }
 
     final nowMs = _now().millisecondsSinceEpoch;
     final fingerprint = veneraMarksFingerprint(marksMap);
@@ -650,7 +662,9 @@ class VeneraMatchSyncer {
   /// 旧版遗留的 `venera_` 匹配 entry 会永远被判「目录还在」而删不掉，与重导后
   /// 新建的统一 entry 并存（`download.directory` / `marks.title` 均已由 staging
   /// 重建时按同目录清理）。所以：**已有行的目录不补 raw workId**。
-  Future<_StagingReality> _readReality(
+  ///
+  /// 返回 null 表示读取不完整。即使另一侧有结果，也不能据此清除缺席的行。
+  Future<_StagingReality?> _readReality(
     String root, {
     Map<String, String>? injectedTitles,
   }) async {
@@ -659,56 +673,44 @@ class VeneraMatchSyncer {
     // download 表里已有行的目录名（`directory` 列为准；空则回退 `title` 列）。
     final existingDirectories = <String>{};
     try {
-      final dbPath = p.join(root, 'download.db');
-      if (File(dbPath).existsSync()) {
-        ensureVeneraStagingSqliteLibrary();
-        final db = sqlite3.open(dbPath, mode: OpenMode.readOnly);
-        try {
-          db.execute('PRAGMA busy_timeout=2000');
-          final hasDownload = db.select(
-            "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'download'",
-          ).isNotEmpty;
-          if (hasDownload) {
-            for (final row
-                in db.select('SELECT id, title, directory FROM download')) {
-              final id = row['id']?.toString().trim() ?? '';
-              if (id.isEmpty) continue;
-              ids.add(id);
-              final rowTitle = row['title']?.toString() ?? '';
-              titles[id] = rowTitle;
-              final directory = row['directory']?.toString().trim() ?? '';
-              if (directory.isNotEmpty) {
-                existingDirectories.add(directory);
-              } else if (rowTitle.trim().isNotEmpty) {
-                existingDirectories.add(rowTitle.trim());
-              }
-            }
+      // 只读打开，缺文件、缺表、锁冲突与扫描中断均不能被当成空库。
+      ensureVeneraStagingSqliteLibrary();
+      final db =
+          sqlite3.open(p.join(root, 'download.db'), mode: OpenMode.readOnly);
+      try {
+        db.execute('PRAGMA busy_timeout=2000');
+        for (final row
+            in db.select('SELECT id, title, directory FROM download')) {
+          final id = row['id']?.toString().trim() ?? '';
+          if (id.isEmpty) continue;
+          ids.add(id);
+          final rowTitle = row['title']?.toString() ?? '';
+          titles[id] = rowTitle;
+          final directory = row['directory']?.toString().trim() ?? '';
+          if (directory.isNotEmpty) {
+            existingDirectories.add(directory);
+          } else if (rowTitle.trim().isNotEmpty) {
+            existingDirectories.add(rowTitle.trim());
           }
-        } finally {
-          db.dispose();
         }
+      } finally {
+        db.dispose();
       }
-    } catch (_) {
-      // download.db 读不到（损坏 / 被占用）：还有目录扫描兜底。
-    }
-    try {
-      final directory = Directory(root);
-      if (await directory.exists()) {
-        await for (final entity in directory.list(followLinks: false)) {
-          if (entity is! Directory) continue;
-          final name = p.basename(entity.path);
-          if (name.isEmpty || name.startsWith('.')) continue;
-          // 已有 download 行（含归一后的统一 id 行）→ 不再补旧 raw id；没有行
-          // 的目录仍按旧口径补，保留 M4「目录还在就不删旧 entry」的兜底。
-          if (existingDirectories.contains(name)) continue;
-          ids.add(VeneraImportStaging.workIdForDirectory(name));
-        }
+      await for (final entity in Directory(root).list(followLinks: false)) {
+        if (entity is! Directory) continue;
+        final name = p.basename(entity.path);
+        if (name.isEmpty || name.startsWith('.')) continue;
+        // 已有 download 行（含归一后的统一 id 行）→ 不再补旧 raw id；没有行
+        // 的目录仍按旧口径补，保留 M4「目录还在就不删旧 entry」的兜底。
+        if (existingDirectories.contains(name)) continue;
+        ids.add(VeneraImportStaging.workIdForDirectory(name));
       }
-    } catch (_) {
-      // 目录扫描失败：download 表兜底；两者都读不到时 reality.ids 为空 →
-      // 不会误删——下面的对账只在「marks 非空且根存在」时执行。
+      return _StagingReality(ids: ids, titles: titles);
+    } on FileSystemException {
+      return null;
+    } on SqliteException {
+      return null;
     }
-    return _StagingReality(ids: ids, titles: titles);
   }
 
   // ── SQL 帮助函数（都在事务内调用） ─────────────────────────────────────────

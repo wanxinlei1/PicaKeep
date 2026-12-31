@@ -380,6 +380,9 @@ class _VeneraImportManagementPageState
     Map<VeneraMatchState, int> counts,
   ) {
     if (result == null) return null;
+    if (result.status == VeneraMatchSyncStatus.skippedUnreadable) {
+      return _syncStatusReason(result.status);
+    }
     if (result.status == VeneraMatchSyncStatus.rootMissing) {
       return '找不到上次导入的下载目录，暂时无法显示匹配列表。重新导入一次即可恢复。';
     }
@@ -1113,6 +1116,8 @@ class _VeneraImportManagementPageState
         return '找不到上次导入的下载目录，重新导入后再试';
       case VeneraMatchSyncStatus.skippedEmpty:
         return '还没有可用的导入记录，先重新导入一次再试';
+      case VeneraMatchSyncStatus.skippedUnreadable:
+        return '未能完整读取导入数据库或目录，已保留现有记录。请检查存储状态后重试。';
       case VeneraMatchSyncStatus.synced:
         return '';
     }
