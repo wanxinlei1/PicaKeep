@@ -375,12 +375,14 @@ Uint8List _buildPackageBytes(List<int> appdataBytes) {
   return Uint8List.fromList(ZipEncoder().encode(archive));
 }
 
-/// 解出包内 `appdata`（或旧名的 `settings`）数组。
-List<String> _packageSettings(Uint8List packageBytes) {
+/// 解出包内 `appdata`（或旧名的 `settings`）数组，或指定的扩展设置副本。
+List<String> _packageSettings(Uint8List packageBytes, {String entry = 'appdata'}) {
   final archive = ZipDecoder().decodeBytes(packageBytes);
   final item = archive.files.firstWhere(
-    (file) => file.isFile && (file.name == 'appdata' || file.name == 'settings'),
-    orElse: () => throw StateError('包内没有 appdata/settings'),
+    (file) =>
+        file.isFile &&
+        (file.name == entry || (entry == 'appdata' && file.name == 'settings')),
+    orElse: () => throw StateError('包内没有 $entry'),
   );
   final decoded = jsonDecode(utf8.decode(item.content as List<int>));
   return (decoded as List<dynamic>).cast<String>();
@@ -1261,11 +1263,16 @@ void main() {
       expect(exportResult.ok, isTrue,
           reason: '导出失败：${exportResult.message} / ${exportResult.details}');
 
-      final exported = _packageSettings(await File(exportPath).readAsBytes());
+      final bytes = await File(exportPath).readAsBytes();
+      final legacyPrefix = _packageSettings(bytes);
+      expect(legacyPrefix, hasLength(kPicacomicSettingsPrefixLength),
+          reason: '旧接收端只拿到前 95 项公共设置');
+      final exported = _packageSettings(bytes,
+          entry: 'settings_without_credentials.v2.json');
       expect(exported, hasLength(kSettingsSlotCount),
-          reason: '导出侧不做转换：新备份永远 231 项');
+          reason: '完整去凭据副本保留当前 233 项布局');
       expect(exported[kSettingsLayoutVersionSlot], kCurrentSettingsLayoutVersion,
-          reason: '新备份自带当前版本章 "2"');
+          reason: '完整副本自带当前版本章 "4"');
 
       // 换一份本机盘再导入：覆盖域（前缀非保护 + 白名单 + 标签族 + 221）必须回到包内值。
       final mutated = _localFixture()
@@ -1330,25 +1337,43 @@ void main() {
       expect(settings[comicSourceSettingsIndex],
           original[comicSourceSettingsIndex],
           reason: '227+"1" 包的 221 原样生效（fromSettings→encode 等价）');
-      // 2026-12-30：当前包（233+'4'）的 AI 设置全量恢复（160..194，含标签族与
-      // 192/193/194；本机 mutated 的每个 AI 槽都改成了不同值）。
+      // 2026-12-31（#16）：新备份不含凭据。本机已有 AI 密钥时整组保留本机连接
+      // 配置、已有非空 OCR 配置也保留；其余普通 AI 槽与标签族仍按包恢复。
+      const localKeptAiSlots = <int>{
+        aiProviderTemplateSettingIndex,
+        aiBaseUrlSettingIndex,
+        aiApiKeySettingIndex,
+        aiModelIdSettingIndex,
+        aiModelParamsSettingIndex,
+        aiModelSupportsVisionSettingIndex,
+        aiOcrConfigSettingIndex,
+      };
       for (var index = showAiTabSettingIndex;
           index <= aiJsSourceKeysSettingIndex;
           index++) {
-        expect(settings[index], original[index],
-            reason: '当前布局包的 AI 槽 $index 必须按包恢复');
+        expect(
+          settings[index],
+          localKeptAiSlots.contains(index) ? mutated[index] : original[index],
+          reason: localKeptAiSlots.contains(index)
+              ? 'AI 槽 $index：本机已有凭据，连接/OCR 配置保留本机'
+              : '当前布局包的 AI 槽 $index 必须按包恢复',
+        );
       }
       expect(
         importResult.details
-            .any((line) => line.contains('覆盖前 91 项与 41 个同版本高号项')),
+            .any((line) => line.contains('覆盖前 91 项与 34 个同版本高号项')),
         isTrue,
-        reason: '当前包覆盖 37 个普通高号项 + 4 个标签族槽 = 41：'
+        reason: '本机已有凭据时连接/OCR 共 7 个普通 AI 槽保留本机：'
+            '当前包覆盖 37-7=30 个普通高号项 + 4 个标签族槽 = 34：'
             '${importResult.details}',
       );
       expect(
-        importResult.details.any((line) => line.contains('AI 设置：从包恢复 35 项')),
+        importResult.details.any((line) =>
+            line.contains('AI 设置：恢复 28 项。备份已排除 AI 和 OCR 密钥，') &&
+            line.contains('已有的本机凭据与连接配置保留')),
         isTrue,
-        reason: 'AI 恢复项数 = 31 个普通 AI 槽（160..179 + 184..194）+ 4 个标签族槽：'
+        reason: 'AI 恢复项数 = 31 个普通 AI 槽 - 7 个本机保留槽 + 4 个标签族槽 = 28，'
+            '且应提示凭据已排除、本机连接保留：'
             '${importResult.details}',
       );
       // 57 计划 MF-2：231 新包必须让 4 个扩展槽按包值覆盖（正向证据）。
