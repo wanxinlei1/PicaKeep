@@ -4,6 +4,28 @@ import 'package:picakeep/foundation/archive/archive_models.dart';
 import 'package:picakeep/foundation/archive/archive_reading_service.dart';
 import 'package:picakeep/tools/translations.dart';
 
+/// 仅在用户明确确认时返回 true，返回键或点击弹窗外部均视为取消。
+Future<bool> confirmForgetArchivePassword(BuildContext context) async {
+  final confirmed = await showDialog<bool>(
+    context: context,
+    builder: (ctx) => AlertDialog(
+      title: Text('确定忘记密码吗？'.tl),
+      content: Text('忘记密码后，这个压缩包会重新锁定。下次打开时，你需要重新输入密码。'.tl),
+      actions: [
+        TextButton(
+          onPressed: () => Navigator.pop(ctx, false),
+          child: Text('取消'.tl),
+        ),
+        FilledButton(
+          onPressed: () => Navigator.pop(ctx, true),
+          child: Text('确认忘记'.tl),
+        ),
+      ],
+    ),
+  );
+  return confirmed == true;
+}
+
 Future<({String password, bool addToDefaults})?> showArchivePasswordDialog({
   required BuildContext context,
   required String archivePath,

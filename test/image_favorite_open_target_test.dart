@@ -45,6 +45,7 @@ LocalLibraryComicItem _localItem({
   DownloadType type = DownloadType.favorite,
   String sourceDisplayName = '图集',
   List<String> eps = const <String>[],
+  List<int> downloadedEps = const <int>[],
   List<String> aliases = const <String>[],
 }) {
   return LocalLibraryComicItem(
@@ -57,7 +58,7 @@ LocalLibraryComicItem _localItem({
     sourceDisplayName: sourceDisplayName,
     fileSystemPath: fileSystemPath,
     episodeFiles: episodeFiles,
-    downloadedEps: const <int>[],
+    downloadedEps: downloadedEps,
     eps: eps,
     localCoverPath: null,
     localStorageExists: true,
@@ -69,6 +70,43 @@ LocalLibraryComicItem _localItem({
 String _join(String dir, String name) => '$dir${Platform.pathSeparator}$name';
 
 void main() {
+  test('压缩包章键只在交给阅读器时转为角标位置，保留文件映射', () async {
+    final keys = [1, 2];
+    final item = _localItem(
+      itemId: 'local_archive::example.cbz',
+      fileSystemPath: 'example.cbz',
+      eps: const ['第一章', '第二章'],
+      downloadedEps: keys,
+      episodeFiles: const {1: ['a.jpg'], 2: ['b.jpg']},
+    );
+    final reader = item.createLocalReadingData();
+    expect(reader.downloadedEps, [0, 1]);
+    for (final ep in [1, 2, 2, 1]) {
+      expect(reader.checkEpDownloaded(ep), isTrue);
+      expect(await reader.loadEp(ep), ep == 1 ? ['a.jpg'] : ['b.jpg']);
+    }
+    expect(item.downloadedEps, [1, 2]);
+    expect(item.episodeFiles.keys, [1, 2]);
+  });
+
+  test('单组、旧零基压缩包及普通本地条目不重复偏移', () {
+    for (final (id, keys) in [
+      ('local_archive::single.zip', [0]),
+      ('local_archive::old.zip', [0, 1]),
+      ('local_download::sample', [1]),
+    ]) {
+      final single = id.contains('single');
+      final item = _localItem(
+        itemId: id,
+        fileSystemPath: 'example',
+        eps: single ? const ['第一章'] : const ['第一章', '第二章'],
+        downloadedEps: keys,
+        episodeFiles: single ? const {0: ['a']} : const {1: ['a'], 2: ['b']},
+      );
+      expect(item.createLocalReadingData().downloadedEps, keys);
+    }
+  });
+
   late Directory tempRoot;
   late File png1;
   late File png2;

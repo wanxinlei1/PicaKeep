@@ -2562,7 +2562,10 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
                           ),
                         ),
                       ),
-                      if (_canForgetArchivePassword()) ...[
+                      if (_comic
+                          case LocalLibraryComicItem(
+                            canForgetArchivePassword: true
+                          )) ...[
                         const SizedBox(width: 6),
                         IconButton(
                           onPressed: _forgetArchivePassword,
@@ -3064,18 +3067,18 @@ class _DownloadedComicInfoViewState extends State<DownloadedComicInfoView> {
     }
   }
 
-  bool _canForgetArchivePassword() {
-    final comic = _comic;
-    if (comic is! LocalLibraryComicItem) return false;
-    if (!comic.isArchiveItem || !comic.archiveEncrypted) return false;
-    final path = comic.fileSystemPath ?? '';
-    if (path.isEmpty) return false;
-    return ArchivePasswordStore.instance.getSessionPassword(path) != null;
-  }
-
   Future<void> _forgetArchivePassword() async {
     final comic = _comic;
-    if (comic is! LocalLibraryComicItem) return;
+    if (comic is! LocalLibraryComicItem || !comic.canForgetArchivePassword) {
+      return;
+    }
+    final confirmed = await confirmForgetArchivePassword(context);
+    if (!confirmed ||
+        !mounted ||
+        !identical(comic, _comic) ||
+        !comic.canForgetArchivePassword) {
+      return;
+    }
     final path = comic.fileSystemPath ?? '';
     if (path.isEmpty) return;
     ArchivePasswordStore.instance.forget(path);
