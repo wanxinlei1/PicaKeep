@@ -129,7 +129,9 @@ Future<void> _wait(WidgetTester tester, bool Function() done) async {
 }
 
 Future<void> _expectColor(WidgetTester tester, List<int> rgba) async {
-  await _wait(tester, () => _hasPixels(tester));
+  // 解码完成时淡入动画可能还在绘制占位。等待上屏完成再校验颜色与占位层。
+  await _wait(tester, () => _hasPixels(tester) &&
+      find.byIcon(Icons.image_not_supported).evaluate().isEmpty);
   expect(_hasPixels(tester), isTrue,
       reason: 'search result must display actual recovered cover pixels');
   final image = tester.renderObject<RenderImage>(_pixels().first).image!;

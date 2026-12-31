@@ -666,6 +666,8 @@ void main() {
       expected[item.id] = _colors[name]!;
     }
     final probe = _Probe(tester, boundary, expected);
+    // 只在开始操作前等入场与首帧淡入结束，返回过程仍逐帧采样。
+    await tester.pumpAndSettle(_step11);
     final warm = await probe.capture();
     expect(warm, hasLength(2));
     expect(

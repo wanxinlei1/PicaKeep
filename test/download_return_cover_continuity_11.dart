@@ -425,6 +425,8 @@ Future<_Fixture11> _open11(WidgetTester tester,
   final logic = StateController.find<DownloadPageLogic>();
   await _wait11(tester, () => !logic.loading && logic.comics.length >= 10,
       () => '真实本地列表未加载完整');
+  // 布局和封面入场完成后再发手势，避免加载层截获第一指。
+  await tester.pumpAndSettle(_step11);
   if (scrolled) {
     final center = tester.getCenter(_viewport11);
     final gesture = await tester.startGesture(center);
@@ -435,6 +437,14 @@ Future<_Fixture11> _open11(WidgetTester tester,
     await tester.pump(const Duration(milliseconds: 150));
     await gesture.up();
     await tester.pumpAndSettle(); // 只用于动作前建立静止基线。
+    expect(_offset11(), greaterThan(328));
+    // 手势位移不等于列表滚动量，且顶栏会改变卡片的屏幕坐标。
+    // 只在采样前对齐首张目标卡，留出下一张，第三张由弹层遮挡。
+    final anchor = logic.comics.firstWhere((item) => item.name == 'Scroll03');
+    final centerY = tester.getCenter(_card11(anchor.id)).dy;
+    final offset = tester.renderObject<RenderViewport>(_viewport11).offset;
+    offset.jumpTo(offset.pixels + centerY - 150);
+    await tester.pumpAndSettle(_step11);
     expect(_offset11(), greaterThan(328));
   } else {
     expect(_offset11(), 0);
@@ -472,6 +482,7 @@ Future<_Fixture11> _open11(WidgetTester tester,
   },
       () => '没有同时建立两张弹层上方目标卡及一张可随拖拽露出的已出帧卡：'
           'offset=$scroll, order=$order, geometry=$geometry');
+  await tester.pumpAndSettle(_step11);
   final pair = aboveSheet.entries.take(2).toList();
   if (!scrolled) expect(pair.map((e) => e.key), ['Alpha', 'Beta']);
   final covers = [

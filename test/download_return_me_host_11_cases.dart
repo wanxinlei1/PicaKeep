@@ -160,6 +160,7 @@ Future<_Probe11> _warmJmPair11(
       barriers: _masks11,
       listPosition: _offset11,
       contextLabel: '400×800 DPR1 单列详细 初始滚动位置 $label');
+  await tester.pumpAndSettle(_step11);
   final warm = await probe.capture('动作前');
   expect(warm, hasLength(2));
   expect(warm.every((sample) => sample.verified), isTrue,
