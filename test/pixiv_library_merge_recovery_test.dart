@@ -29,6 +29,8 @@ import 'package:picakeep/foundation/pixiv_library_merge_store.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'support/merge_temp_directory.dart';
+
 class _FakeQueueFence implements PixivLibraryMergeQueueFence {
   int acquires = 0;
   int releases = 0;
@@ -335,7 +337,7 @@ void main() {
             p.join(Directory.current.path, 'windows', 'sqlite3.dll')),
       );
     }
-    _workspace = await Directory.systemTemp.createTemp('pk_merge_d_recover_');
+    _workspace = await createMergeTempDirectory('pk_merge_d_recover_');
     _savedQuota = ImageDiskQuota.overrideForTesting;
     _quota = ImageDiskQuota(
       roots: () => <String>[

@@ -418,12 +418,14 @@ class SettingsCommitCoordinator {
     String reason = 'patch',
     void Function(List<String> merged)? normalizeMerged,
     SettingsCommitResetToken? resetToken,
+    Set<int> forcePublishSlots = const <int>{},
   }) async {
     await commitPatchWithReport(
       changes,
       reason: reason,
       normalizeMerged: normalizeMerged,
       resetToken: resetToken,
+      forcePublishSlots: forcePublishSlots,
     );
   }
 
@@ -436,8 +438,14 @@ class SettingsCommitCoordinator {
     String reason = 'patch',
     void Function(List<String> merged)? normalizeMerged,
     SettingsCommitResetToken? resetToken,
+    Set<int> forcePublishSlots = const <int>{},
   }) {
     _validatePatch(changes, reason: reason, allowProtected: false);
+    // 只有本次显式提交的槽才能强制发布；调用方不能借它覆盖别的槽。
+    if (!changes.keys.toSet().containsAll(forcePublishSlots)) {
+      throw ArgumentError.value(
+          forcePublishSlots, 'forcePublishSlots', '必须属于本次提交的 changes（$reason）');
+    }
     return _enqueue(() async {
       final handle = _handle();
       if (!_hasResetToken(handle.state, resetToken)) {
@@ -452,6 +460,7 @@ class SettingsCommitCoordinator {
         patch: changes,
         reason: reason,
         normalizeMerged: normalizeMerged,
+        forcePublishSlots: forcePublishSlots,
       );
     }, resetToken: resetToken);
   }
@@ -811,6 +820,7 @@ class SettingsCommitCoordinator {
     required Map<int, String> patch,
     required String reason,
     required void Function(List<String> merged)? normalizeMerged,
+    Set<int> forcePublishSlots = const <int>{},
   }) async {
     // `merged` 是**新建**数组：调用方的 patch 与协调器读到的权威都不会被回调
     // 就地改写。回调只影响这一次提交的内容。
@@ -865,7 +875,8 @@ class SettingsCommitCoordinator {
       throw SettingsCommitException('设置保存失败：$error', cause: error);
     }
     _stage(handle, SettingsCommitStage.beforePublishLive);
-    _publishMerged(handle, base.values, merged);
+    _publishMerged(handle, base.values, merged,
+        forcePublishSlots: forcePublishSlots);
     _rememberPublished(handle, merged);
     _acknowledgeSnapshotDelta(handle.state, merged);
     return SettingsCommitReport(
@@ -1614,11 +1625,15 @@ class SettingsCommitCoordinator {
   ///
   /// 就地修改 live 列表（`appdata.settings` 是同一个引用，UI 读取不需要重新赋值）；
   /// live 比权威短时先补齐长度，保证"补齐到默认长度"这件事也落到 live 上。
+  ///
+  /// [forcePublishSlots] 只供显式覆盖本地未保存改动的调用方（如合并切根）使用：
+  /// 这些槽即使还有不同的 pending 值也以本次已落盘的权威为准，并丢弃旧 pending。
   void _publishMerged(
     _PathHandle handle,
     List<String> base,
-    List<String> merged,
-  ) {
+    List<String> merged, {
+    Set<int> forcePublishSlots = const <int>{},
+  }) {
     final state = handle.state;
     final live = _readLive();
     final originalLength = live.length;
@@ -1637,11 +1652,16 @@ class SettingsCommitCoordinator {
       final pendingValue = state.pendingSnapshotDelta[i];
       final hasDifferentPendingValue =
           pendingValue != null && pendingValue != merged[i];
+      final forcePublish = forcePublishSlots.contains(i);
       if (!protected &&
+          !forcePublish &&
           (changedLocallyDuringCommit || hasDifferentPendingValue)) {
         continue;
       }
       live[i] = merged[i];
+      // 强制发布的槽以本次已落盘的权威为准，并丢弃它之前的本地 pending 差量，
+      // 否则旧的 pending 会在后续 updateSettings 时被当作新改动写回磁盘。
+      if (forcePublish) state.pendingSnapshotDelta.remove(i);
       if (snapshotBaseline != null) _setSlot(snapshotBaseline, i, merged[i]);
     }
   }

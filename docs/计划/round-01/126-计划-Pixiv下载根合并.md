@@ -1,12 +1,12 @@
 状态: 部分完成
 类型: 计划
 创建时间: 2026-12-26 17:31
-最后修改时间: 2026-12-27 12:22
+最后修改时间: 2026-12-31
 来源/作者: 写计划子代理（merge-plan-writer）；计划修订子代理（plan-fix、plan-fix-2、plan-fix-3）
 关联计划: 无。依赖事实来源：`docs/调研/Pixiv下载根合并/00-调研-Pixiv下载根合并可行性.md`（参考稿，非执行；本计划不修改它）
 编号说明: round-01 当前最大编号 125（文件 `125-计划-AI下载支持pixiv与komiic.md`）；最大号+1 = 126，写入前确认 126 未被占用。目录内 100 等三位数是历史编号，不改变取号规则；不复用断号。
 涵盖: Pixiv 专属下载根「合并到已有 Pixiv 库」新入口：只读预检与用户确认、内容等价判定与冲突矩阵、完整作品复制/校验/发布/目标登记/安全删源、文件夹映射、源根退出扫描与残余保留、应用内只读残留查看与导出、本地阅读进度继承与写屏障、统一写闸门与启动级持久屏障、独立 journal 与持久报告、后台任务与显式停止、崩溃恢复、UI 与测试验收。
-状态说明: 实现、自动化与 G4 独立审执行通过（核心复审无剩余 must-fix，产品方向可交付）；真机/平台与真实用户迁移未做、默认 appdata.updateSettings() 持久化路径未直接验证、G4 非阻塞 should-fix 仍留、2 个旧回归 Windows 清理失败（HEAD 同现），按规则标「部分完成」，见 §17 与 交接待办.md §六十五。
+状态说明: §19–22 记录切换目录、待提交设置冲突与 Windows 测试清理。§23 补充正常退出后的跨进程恢复。完整客户端、系统中断及其他待验项见交接第 167–169、171 条。
 修订记录: 2026-12-26 18:44 计划修订子代理按 G2 初审两方向意见修订：精确历史 target、发布不覆盖边界、备份重试、切根 redirects/副本、写入口封闭清单、队列 fence、后台任务、历史写屏障、Android 残留取用、逐项保留报告与可复跑静态检查；状态仍为草稿待复审。2026-12-26 19:35 计划修订子代理（plan-fix-2）按 G2 第二次复审做定向修订（修订二版）：T-M2 `publishClaimed` 后 final 写入/读回失败闭环为 `failed/publishIncomplete` 与人工处置；S4 GUI/headless 共用启动安装 + `test/flutter_test_config.dart` 集中测试 allow guard；P-M1 队列 fence 改两阶段栅栏（admission→activeRun/tail 检查→同步临界升级 hold，不扰动在飞写者）；历史写屏障补切根时 alias 注册/进程内保留/旧页面写合并语义并修正 API 名；P-M3 导出目的地 canonical 校验并拒绝源/目标根内；T-M5/P-M2 将 `HistoryManager.init` 等纳入写入口、等待/复用与专用连接；并修正 type 来源、放弃边界、空间公式、测试矩阵去重等；状态仍为草稿待定向复审。2026-12-26 20:07 计划修订子代理（plan-fix-3）按最后一轮小修请求修订（修订三版）：S4 旧测试（pixiv_library_maintenance_test / pixiv_root_recovery_test）集中 guard 覆盖不到的 null 写入改为显式 allow guard 安装/恢复 + 全量 grep；冷启动 pending journal 的 `HistoryManager.init()` 改无等待只读/惰性路径、resume 只等屏障前已开始且不依赖合并完成的普通 init（防互等）；P-M1 hold 队列写拒绝改为路径/任务/条目相关性守卫（`_saveQueueNow` 不整体拒、无关任务保存/入队成功）；S1 历史删除 UI 改为实例调用；S2 alias 解析传递到最终 target（A→B→C）带环/深度保护；状态仍为草稿待定向复审。 G2 通过记录: 2026-12-26 20:18 G2 独立审计划已通过（plan-recheck-tech 与 plan-recheck-product 两位复审均通过、可进入 G3）；用户已授权实施；状态置 `待执行`，等待执行子代理按计划开工（开工时执行者按约束改为 `执行中`）。
 
 # 126 · Pixiv 下载根合并（合并到已有 Pixiv 库）
@@ -1069,7 +1069,7 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
 - **验收/测试流程**：
   - 最终 M5（2026-12-27 03:52–04:04，Flutter 3.41.6 / Dart 3.11.4，`PUB_CACHE=D:\DevCache\pub`）逐文件 `flutter test --concurrency=1 test/<单文件>`。汇总 `D:\temp\pixiv_merge_verify\m5-final-summary.md`、`m5-final-test-results.tsv`、`m5-final-analyze-results.tsv`，原始日志 `m5-final-*.log`。
   - 8 个新测试文件逐文件 exit 0，共 **217 通过 / 0 失败**：content 30、preflight 49、gate 33、execute 9、recovery 19、history 27、ui 32、regression 18。
-  - 11 个必跑旧回归：9 个 exit 0（共 164 条通过；另 exit 1 的 write_lock 中 8 条通过，合计 172 条通过）：`pixiv_library_test` 33、`pixiv_root_recovery_test` 26、`pixiv_root_move_progress_test` 16、`pixiv_download_migration_test` 42、`pixiv_library_maintenance_test` 20、`pixiv_folder_cover_integration_test` 14、`pixiv_download_dir_tile_resume_test` 3、`local_library_scan_migration_artifacts_test` 3、`migration_checkpoints_test` 7。另 2 个文件 exit 1：`test/pixiv_download_target_queue_test.dart`（+0 -1，test 59:23 的 finally 删除系统临时目录抛 `PathAccessException errno=32`，无断言失败输出）、`test/download_migration_write_lock_test.dart`（+8 -1，tearDownAll 189:21 清理同签名）。两者在本轮及仓库外 HEAD `6780cd9` 副本复现同签名（`m5-head-baseline-*`、`g-baseline-*`），属基线既有 Windows 清理环境失败，非本次合并引入，未修。
+  - 11 个必跑旧回归：9 个 exit 0（共 164 条通过；另 exit 1 的 write_lock 中 8 条通过，合计 172 条通过）：`pixiv_library_test` 33、`pixiv_root_recovery_test` 26、`pixiv_root_move_progress_test` 16、`pixiv_download_migration_test` 42、`pixiv_library_maintenance_test` 20、`pixiv_folder_cover_integration_test` 14、`pixiv_download_dir_tile_resume_test` 3、`local_library_scan_migration_artifacts_test` 3、`migration_checkpoints_test` 7。另 2 个文件 exit 1：`test/pixiv_download_target_queue_test.dart`（+0 -1，test 59:23 的 finally 删除系统临时目录抛 `PathAccessException errno=32`，无断言失败输出）、`test/download_migration_write_lock_test.dart`（+8 -1，tearDownAll 189:21 清理同签名）。两者在本轮及仓库外 HEAD `6780cd9` 副本复现同签名（`m5-head-baseline-*`、`g-baseline-*`），属基线既有 Windows 清理环境失败，非本次合并引入；2026-12-30 已修并复测通过（见 §22）。
   - 可选旧测试 `test/onboarding_page_test.dart` 26/0、`test/pixiv_folders_page_test.dart` 7/0，均 exit 0。此前 M5 另 26 个聚焦旧测试：22 个 exit 0；4 个为 HEAD 基线可复现失败（`download_background_queue`、`download_enqueue_receipt`、`reader_full_workflow_022` 为 Windows teardown 清理；`cover_owner_bindings` 为 HEAD 既有断言失败 +17 -1 line 462），不在本轮修复范围。
   - 静态：逐文件 `dart analyze <单文件>` 64 个（14 新 lib + 34 改 lib + 3 个 part 宿主 + 8 新测试 + 3 个改测/支持 + 2 个可选旧测试）全部 exit 0 / 0 issue / 0 新增。整包 `flutter analyze --no-pub` exit 1 / 2171（149 error / 41 warning / 1981 info），与 M0 基线逐条一致（新增 0、消失 0）；触碰 64 文件 0 issue。见 `m5-final-analyze-results.tsv`、`m5-final-flutter-analyze-stats.json`、`m5-final-flutter-analyze-touched.tsv`。
   - **未运行**：build、安装、真机/桌面实机、真实迁移、全量旧测试（最终 M5 只跑 8 新 + 11 必跑 + 2 可选 = 21 个文件）；未显式 `pub get`。无明确构建安装授权/真机，全部自动化用隔离夹具。
@@ -1096,13 +1096,13 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
     4. **源隔离容器 create→rename 窗口/失败恢复**：`_quarantineContainerContainsOnlyExpected` 校验容器内恰好只有预期项；create 后崩溃/rename 失败可恢复；外部内容不覆盖、不删除并报告；源行快照不一致回退隔离阶段不提前删行。
     5. **probe pending 空文件与外部替换**：`state=pending` 的空文件（create 成功、marker 未写前崩溃）按自有证据安全清理并恢复；`state=created` 但内容不是完整 marker（被改写/替换/清空）→ 不信任、不删、不发布并报告；修复后恢复成功。
     - 修复后计数：recovery 12→19、gate 30→33、history 27 稳定；G4 core 独立复跑 execute 9 / recovery 19 / gate 33 / history 27 / regression 18 全过。
-  - 是否遇到问题：是（上述 5 项 must-fix、2 个旧回归环境失败与更早 26 个聚焦旧测试里的 4 个 HEAD 既有失败；均如实记录，无未处理的新失败）。G4 产品复跑未发现 M5 证据不实。
+  - 是否遇到问题：是（上述 5 项 must-fix、2 个旧回归环境失败（2026-12-30 已修，见 §22）与更早 26 个聚焦旧测试里的 4 个 HEAD 既有失败；均如实记录，无未处理的新失败）。G4 产品复跑未发现 M5 证据不实。
 
-- **是否有未完成事项**：是（详见 `交接待办.md` §六十五，编号 167–171）：
+- **是否有未完成事项**：是（详见 `交接待办.md` §六十五，编号 167–169、171）：
   - 真机与平台验证（Android scoped storage/选择器/私有根残留查看导出/写探针/后台中断；Windows 大小写/保留名/路径选择/恢复）；仅在用户另行明确授权后使用允许的 debug/profile 构建，明确设备 ID、确认型号、保留数据，禁止 release/卸载；真实用户数据迁移另行授权。
   - 默认 `appdata.updateSettings()` 的真实持久化与失败路径未直接验证。
   - G4 非阻塞 should-fix 未修：history 清空/批量删除被拒的 widget 级提示测试缺（代码已有 catch）；Android 默认私有根残留列/导出缺专项夹具（真机未验）；报告页目标侧保留卡仍显示「查看/导出残留」（可改「查看残留」）；server 端 `ImageFavoriteManager` add/delete 未 catch `HistoryWriteBlocked` 映射可读错误；新 regression 缺 M2/M1 成功路径直接用例（旧回归覆盖）；probe pending 半写 marker 前缀会保守中止（安全但不自动恢复）。
-  - 2 个旧回归 `pixiv_download_target_queue_test`、`download_migration_write_lock_test` 的 Windows teardown 环境失败（HEAD 同现，非本次引入）。
+  - 2 个旧回归 `pixiv_download_target_queue_test`、`download_migration_write_lock_test` 的 Windows teardown 环境失败（HEAD 同现，非本次引入；2026-12-30 已修，见 §22）。
   - 真机验证后按 G5 收口才能把计划状态从 `部分完成` 改为 `已完成`；当前 G4 通过事实保留。
 
 - **相关文件或结果位置**：
@@ -1133,7 +1133,7 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
 
 - **根因推理链**：
   - G4 core 5 项（见事实层）共同根因：把「预检/首次写入成立」当成「提交时仍成立」，把「流程跑过」当成「证据仍可自证」。修法是每个可导致删源/切根的边界重新以磁盘/DB 读回复核，不能只信 journal 意图；自有对象只在内容/路径/状态能证明归属时清理，归属不明即停止留证。
-  - 2 个旧回归失败：测试 finally/tearDownAll 删除 Windows 临时目录时 sqlite 句柄仍被占用 → `PathAccessException errno=32`，非业务断言；HEAD 副本复现同签名 → 属基线环境，不能改断言/ignore 掩盖，需另开环境/teardown 修复。
+  - 2 个旧回归失败：测试 finally/tearDownAll 删除 Windows 临时目录时 sqlite 句柄仍被占用 → `PathAccessException errno=32`，非业务断言；HEAD 副本复现同签名 → 属基线环境，不能改断言/ignore 掩盖，需另开环境/teardown 修复（2026-12-30 已修，见 §22）。
   - 历史 init 与屏障互等：普通 init 若在 writer held 时重开/等待自身会死锁；改为预登记在飞 init（arm 等待其完成），writer 持有后 init 复用活动句柄不重开，冷启动 pending 走只读惰性分支不等待，恢复用专用连接，从而解环。
 
 - **踩坑与“不要再走的路”**：
@@ -1165,7 +1165,7 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
   - 真机未验：Android scoped storage/SAF 选择器/权限失败/写探针、默认私有根残留查看与导出、真实后台中断/恢复；Windows 大小写折叠/保留名/路径选择与真实 rename 重试、大库复制性能/UI 流畅度/真实 OS 强杀（仅 crash hook 模拟）；`df` 真实可用空间探测；真实用户数据迁移须另行授权。
   - 生产 `appdata.updateSettings()` 真实持久化/失败路径未直接验证（隔离测试避免触碰全局；SF2 只覆盖注入 applySettings 的临时落盘/恢复）；`image_favorites` 只做只读审计、不承诺迁移。
   - `publishIncomplete` 后必须人工处理半成品（不自动恢复）；外部文件管理器/其他进程仍可绕过 gate 改磁盘（每次重验、失败保留源，但不承诺拦截所有外部进程/原子目录替换）。
-  - 残留 should-fix 与 2 个旧回归环境失败仍在（见未完成与待办）；G4 通过不代表所有非阻塞项已修。未跑全量旧测试、未 build；G4 只说明当次代码/证据，不等于实机通过。
+  - 残留 should-fix 仍在（见未完成与待办）；2 个旧回归的 Windows teardown 失败已修（见 §22）；G4 通过不代表所有非阻塞项已修。未跑全量旧测试、未 build；G4 只说明当次代码/证据，不等于实机通过。
 
 #### 真机反馈修复（Android 默认源根系统别名，2026-12-27 11:59）
 
@@ -1184,3 +1184,66 @@ movePlanned → stagingCopying → stagingCopied → stagingVerified
 - **验证**：`flutter test --concurrency=1 test/pixiv_library_merge_ui_test.dart` **+34 exit 0**；`flutter test --concurrency=1 test/pixiv_library_merge_execute_test.dart` **+9 exit 0**；两文件 `dart analyze` 0 issue；日志 `D:\temp\pixiv_merge_verify\ui-progress-*.log`。原独立复核者复审通过、无 must-fix。
 - **计数口径**：最新新测试累计 **222**（UI 34、preflight 52，其余 6 个新测试文件不变：content 30 / gate 33 / execute 9 / recovery 19 / history 27 / regression 18）。全量 M5 未重跑，只复跑受影响 UI 34 + execute 9 与 analyze/复核；旧 §17 的 217/220 是历史记录，勿当最新。
 - **仍需真机**：需重新构建安装（debug/profile；按 AGENTS 仅 K30 系列、明确设备 ID、保留数据，禁 release/卸载）后，真机复测合并运行中的实时阶段/计数/字节/进度条与重进观察；本修复不等于真机验收通过，计划状态仍 `部分完成`。
+
+## 18. Windows 默认设置落盘与失败恢复（2026-12-28）
+
+问题：第 168 条要求设置保存失败后仍使用源目录。已有用例注入了保存回调，无法回答默认路径在失败瞬间的状态。
+方案：隔离 App 数据目录、临时 SQLite 和模拟偏好，保留默认 `appdata.updateSettings()`。分别测试正常写入、用目录占据设置文件位置、将临时设置文件设为只读。恢复文件可写后显式继续合并。
+验收：正常完成后新建 Appdata 读回目标目录，原目录进入残留清单。两种故障均返回失败并保留恢复记录。只读对照直接读取磁盘，发现恢复前与预期不符。
+
+| 时点 | 磁盘设置 | 内存设置 | 生效目录 | 待恢复 |
+| --- | --- | --- | --- | --- |
+| 合并前 | 源 | 源 | 源 | 否 |
+| 只读写入失败 | 源 | 目标 | 目标 | 是 |
+| 恢复可写后，尚未继续合并 | 源 | 目标 | 目标 | 是 |
+| 显式继续完成 | 目标 | 目标 | 目标 | 否 |
+
+`applyPixivMergeRootCutover` 先登记目标目录，`_applyCutoverSettings` 在等待保存前已经改写内存设置。当前只证实了这段不一致窗口，没有证据表明发生数据丢失。待核对待恢复期间的界面提示、写入屏障及进程重启行为。详见本机 `build/verification/windows-116/07-crosscheck.log`。
+
+八个合并测试文件共 222 项通过。初次运行有 38 项失败，使用完整临时目录路径替代 Windows 短路径后，相关四个文件 114 项全部通过，短路径兼容性仍需关注。另有两个旧测试在删除临时库时报告文件占用。保留原全局测试配置并在删库前关闭封面账本的临时副本通过 9 项，原文件仍有清理错误。
+
+## 19. 保存成功后才切换生效目录（2026-12-28）
+
+问题：§18 的故障现场显示，提前修改内存设置会在提交失败时暴露目标根。
+方案：默认切根用设置协调器的单槽补丁。保留原有目录登记顺序、恢复记录、写屏障和自定义回调。
+验收：execute 10、recovery 19、gate 33、regression 18 项通过。另用 Windows 只读文件复测，失败时磁盘、内存和生效目录均为源，登记列表已写目标，待恢复为真。显式恢复后均为目标，记录清理，新建 Appdata 能读回目标。未模拟操作系统强杀。
+
+## 20. 用 Windows 默认临时目录复验（2026-12-29）
+
+问题：首轮 38 项失败与临时父目录使用 Windows 8.3 短名有关。正常合并夹具尚未运行到预期步骤，就因路径别名被拦截。
+方案：`test/support/merge_temp_directory.dart` 在创建测试目录前解析系统临时目录的真实路径，保留用例在内部设置的链接、目录嵌套和别名。未放宽产品的路径检查。
+验收：保留系统短名 TEMP 和 TMP，预检 52、执行 10、恢复 19、界面 34 项全部通过。首次启动测试时本地回环连接中断，未加载用例。仅为测试进程设置回环直连后跑完以上 115 项，见本地 `fix05-env.txt` 和 `fix05.log`。此结果不代表应用支持任意短名路径。
+
+补充验证：内容校验 30 项、历史记录 27 项通过（fix06）。连同写入门禁 33 项和旧入口回归 18 项（fix01），本次切根修改后 8 个合并测试文件共 223 项通过。重复执行按文件取最后一次完整结果，临时只读实验单列。
+
+## 21. 切根发布与旧 pending 冲突（2026-12-30，审查边界修复）
+
+问题：同进程里先有一次「改 Pixiv 下载目录」保存失败，`pendingSnapshotDelta[146]` 留着旧值（界面回滚 live 到源根后仍不消失）。之后做合并切根，`_commitOrdinaryLocked` 落盘成功但 `_publishMerged` 因 `hasDifferentPendingValue` / `changedLocallyDuringCommit` 跳过 live[146]；`_runCutover` 的 configured 校验读到旧值报 `cutoverVerifyFailed`，同进程恢复又会因「磁盘已是 target、live 仍是旧值」卡住，需要重启。
+
+方案：`SettingsCommitCoordinator.commitPatch` 新增可选 `forcePublishSlots`（只能含本次 changes 的槽）：普通补丁默认行为不变；合并切根以 `{pixivDownloadDirSettingIndex}` 调用，写盘成功后把该槽以 target 强制发布到 live、清掉对应 pending 并更新 baseline。`_publishMerged` 对其余槽的本地保护不变。
+
+验收：`test/pixiv_library_merge_execute_test.dart` 新增「下载目录有一次保存失败留下的 pending 时，同进程合并切根仍成功并丢弃旧 pending」：用带 `beforeDiskReplace` 抛错的协调器制造保存失败，回滚 live 后跑合并；修复前 `success=false`（切根后配置仍源根，可恢复重试），修复后成功、live/磁盘/生效根均 target、旧 pending 不再被后续 updateSettings 写回。合并执行 + 协调器 + 工作流 3 文件 68 项通过。
+
+## 22. Windows 测试收尾关闭封面账本（2026-12-30）
+
+问题：`download_directory_visibility_test.dart`、`download_migration_write_lock_test.dart`、`pixiv_download_target_queue_test.dart` 在 Windows 上业务断言通过后，`finally`/`tearDownAll` 删除临时目录仍报 `PathAccessException errno=32`：封面账本 `CoverLifecycleStore` 的 SQLite 句柄未释放，临时库删不掉，进程以 exit 1 结束（原交接 170）。
+
+方案：#14 在三个测试文件的收尾先 `await closeCoverLifecycleFixture()` 再删临时库；保留原有清理异常捕获、全部业务断言与平台跳过条件，不改应用代码、断言或 ignore。同步移除交接待办 170，并收窄 171 的遗留范围；架构页与 §17 的过时“未修”描述一并回写。
+
+验收：2026-12-30 在 Windows 逐文件 `flutter test --no-pub --concurrency=1`：`download_directory_visibility_test.dart` +51 ~13 exit 0、`download_migration_write_lock_test.dart` +8 exit 0、`pixiv_download_target_queue_test.dart` +1 exit 0，三个文件均不再报文件占用。静态：三文件 `flutter analyze` 无问题。其余真机/遗留仍见交接 167–169、171，计划状态仍为 `部分完成`。
+
+## 23. Windows 正常退出后的跨进程恢复（2026-12-31）
+
+**问题**　§19 在同一进程中重新读取配置，尚不能证明下次启动会重新识别待恢复记录并拦截写入。
+
+**方案**　核对 2026-12-29 的 Windows 隔离验证。以 `3be7fc0` 和 [#9](https://github.com/cliallo-shiki/PicaKeep/pull/9) 至 [#14](https://github.com/cliallo-shiki/PicaKeep/pull/14) 的提交组成测试副本。三个 Flutter 测试进程依次读写同一临时库，分别初始化偏好和队列夹具，执行启动时的写入保护逻辑。
+
+**验收**　三个阶段均通过。
+
+| 启动次序 | 操作 | 观察结果 |
+|---|---|---|
+| 第一次 | 将临时设置文件改为只读，触发保存失败，再恢复写权限 | 仍使用源目录，待恢复记录保留 |
+| 第二次 | 冷启动后尝试写入，再显式继续 | 写入先被拦截。恢复成功后，生效目录和磁盘设置均指向目标 |
+| 第三次 | 再次冷启动 | 读到目标目录，待恢复记录已清除，写入限制解除 |
+
+这次验证覆盖正常退出和重启。12 月 30 日的冲突修复另有独立回归（§21），以上结果不能代替当前主线的系统强制终止、完整客户端恢复提示和 Android 文件权限检查。设备验证与剩余工作见交接第 167–169、171 项。

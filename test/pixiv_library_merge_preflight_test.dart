@@ -22,6 +22,8 @@ import 'package:picakeep/foundation/pixiv_library_merge_store.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'support/merge_temp_directory.dart';
+
 const String _downloadTableSql = '''
 CREATE TABLE download (
   id TEXT PRIMARY KEY, title TEXT, subtitle TEXT, time INT,
@@ -581,7 +583,7 @@ void main() {
 
   setUp(() async {
     _pfAliases.clear();
-    _sandbox = await Directory.systemTemp.createTemp('pk_merge_preflight_');
+    _sandbox = await createMergeTempDirectory('pk_merge_preflight_');
     _tempCounter = 0;
   });
 

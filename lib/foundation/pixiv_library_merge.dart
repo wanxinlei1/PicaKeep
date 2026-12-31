@@ -101,7 +101,7 @@ class PixivLibraryMergeOptions {
   final List<String>? historyDataRoots;
   final PixivMergeSpaceProbe? spaceProbe;
 
-  /// 切根写 settings[146] 的回调；默认 `appdata.settings[146]=target; updateSettings()`。
+  /// 切根写 settings[146] 的回调。默认通过设置协调器在持久化成功后发布。
   final FutureOr<void> Function(String targetRoot)? applySettings;
 
   /// 严格封面登记注入；默认 G 的实现。
@@ -5223,8 +5223,17 @@ Future<void> _applyCutoverSettings(
   if (apply != null) {
     await apply(target);
   } else {
-    appdata.settings[pixivDownloadDirSettingIndex] = target;
-    await appdata.updateSettings();
+    // locations 已有独立的恢复记录。此处不能抢先改 live，否则磁盘写入
+    // 失败后仍会读到目标根，并可能被下一次无关设置保存带入磁盘。
+    // forcePublishSlots：本进程里可能还留着上次「改下载目录但保存失败」的
+    // pending 旧值；合并切根是显式的权威切换，成功后必须让 live 与磁盘一起
+    // 指向 target 并丢弃旧 pending，否则下面的切根校验会读到旧值而失败，
+    // 随后的同进程恢复也会卡在「磁盘已是 target、live 仍是旧值」。
+    await appdata.settingsCommit.commitPatch(
+      {pixivDownloadDirSettingIndex: target},
+      reason: 'pixivLibraryMergeCutover',
+      forcePublishSlots: const <int>{pixivDownloadDirSettingIndex},
+    );
   }
   await _updateJournal(ctx, (j) => j.copyWith(cutover: <String, Object?>{
         ...j.cutover,

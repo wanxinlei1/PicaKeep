@@ -12,6 +12,8 @@ import 'package:picakeep/foundation/pixiv_library.dart';
 import 'package:picakeep/network/pixiv_network/pixiv_network.dart';
 import 'package:sqlite3/open.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.root); final String root;
   @override Future<String?> getApplicationSupportPath() async=>root;
@@ -56,6 +58,7 @@ void main() {
     } finally {
       appdata.settings..clear()..addAll(saved);PathProviderPlatform.instance=provider;
       PixivLibrary.hasPendingDownloads=null;
+      await closeCoverLifecycleFixture();
       await workspace.delete(recursive:true);
     }
   });

@@ -42,6 +42,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart' as sqlite_open;
 import 'package:sqlite3/sqlite3.dart' as sqlite3;
 
+import 'support/merge_temp_directory.dart';
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
   final String root;
@@ -609,7 +611,7 @@ void main() {
     savedPaths = PathProviderPlatform.instance;
     savedSettings = List<String>.from(appdata.settings);
     SharedPreferences.setMockInitialValues(<String, Object>{});
-    workspace = await Directory.systemTemp.createTemp('pk126_merge_ui_');
+    workspace = await createMergeTempDirectory('pk126_merge_ui_');
     PathProviderPlatform.instance = _Paths(workspace.path);
     await App.init(dataPathOverride: p.join(workspace.path, 'app'));
   });
@@ -3026,8 +3028,7 @@ void main() {
   group('G7 真实残留服务：只读校验、只读清单、导出安全边界', () {
     test('inspectReport：根内/越界/链接/缺失实时判定；listDirectory 只列直属且不跟随链接',
         () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_inspect_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_inspect_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);
@@ -3176,8 +3177,7 @@ void main() {
 
     test('export：选中/全部源侧复制成功，层级/空目录/sha 一致；源目标不变；目标侧不导出；会话唯一',
         () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_export_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_export_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);
@@ -3313,8 +3313,7 @@ void main() {
     });
 
     test('export 父子重叠的保留项：父目录先复制，子文件不重复复制但成功映射', () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_dedupe_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_dedupe_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);
@@ -3377,8 +3376,7 @@ void main() {
 
     test('export 目的地拒绝：根本身/子目录/嵌套/链接进根内均失败且零写入，不调用可写探针；根外父目录允许',
         () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_reject_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_reject_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);
@@ -3469,8 +3467,7 @@ void main() {
 
     test('export：目标不可写 → 失败无残留；同名外部占用 → 不覆盖外部、该项失败；目标侧/缺失项不导出',
         () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_fail_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_fail_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);
@@ -3580,8 +3577,7 @@ void main() {
 
     test('真实放弃 API：仅清自有 journal/.part；targetWritesStarted/owned 证据/probe 存在时拒绝且保留现场',
         () async {
-      final caseDir =
-          await Directory.systemTemp.createTemp('pk126_residue_abandon_');
+      final caseDir = await createMergeTempDirectory('pk126_residue_abandon_');
       addTearDown(() async {
         try {
           await caseDir.delete(recursive: true);

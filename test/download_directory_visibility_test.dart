@@ -23,6 +23,8 @@ import 'package:picakeep/pages/reader/comic_reading_page.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
+import 'support/cover_lifecycle_fixture.dart';
+
 class _Paths extends PathProviderPlatform {
   _Paths(this.root);
   final Directory root;
@@ -84,6 +86,7 @@ void main() {
     setManagedDataSourceMode(savedMode);
     PathProviderPlatform.instance = savedPaths;
     ImageDiskQuota.overrideForTesting = null;
+    await closeCoverLifecycleFixture();
     await workspace.delete(recursive: true);
   });
 
