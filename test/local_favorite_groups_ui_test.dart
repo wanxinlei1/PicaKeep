@@ -1834,6 +1834,103 @@ void main() {
       expect(tester.takeException(), isNull);
     });
 
+    testWidgets('130 长列表：从网络源上滑展开，从本地夹上滑翻页', (tester) async {
+      // 两倍像素密度下，16 物理像素对应 8 逻辑像素。每次移动 3dp，
+      // 避免一次大跳同时跨过设备阈值和 Flutter 的默认阈值。
+      tester.view.gestureSettings =
+          const ui.GestureSettings(physicalTouchSlop: 16);
+      installOfflineFavoriteSource();
+      // 两列显示三行，另有一个源只有展开后才能点到。
+      for (var i = 2; i <= 7; i++) {
+        final key = 'offline-source-$i';
+        ComicSource.sources.add(ComicSource.named(
+          key: key,
+          name: '离线源$i',
+          favoriteData: FavoriteData(
+            key: key,
+            title: '离线源$i',
+            loadComic: (page, [folder]) async => const Res([]),
+          ),
+          requiresLogin: false,
+        ));
+      }
+      await realIo(tester, () async {
+        for (var i = 0; i < 26; i++) {
+          await service.createFolder('长列表夹 $i');
+        }
+      });
+      _size(tester, const Size(360, 680));
+      // 留出主导航标题的空间，从默认行向上滑动时手指仍在屏幕内。
+      await tester.pumpWidget(_host(const Padding(
+        padding: EdgeInsets.only(top: 56),
+        child: MainFavoritesPage(),
+      )));
+      await until(tester,
+          () => find.byType(FavoriteGroupFolderTile).evaluate().isNotEmpty);
+      await tester.pumpAndSettle();
+      final tile = find.text('离线源6');
+      expect(find.text('离线源7').hitTestable(), findsNothing);
+      expect(tile.hitTestable(), findsOneWidget);
+      final sources = find.byType(NetworkSourcesReorderList);
+      final outer =
+          find.ancestor(of: tile, matching: find.byType(CustomScrollView));
+      // 展开时切换外层 physics 会替换 ScrollPosition，始终读当前控制器。
+      final controller = tester.widget<CustomScrollView>(outer).controller!;
+      expect(controller.position.maxScrollExtent, greaterThan(60));
+      expect(controller.offset, 0);
+      expect(MediaQuery.gestureSettingsOf(tester.element(tile)).touchSlop, 8);
+      final height = tester.getSize(sources).height;
+      Future<void> move(TestGesture finger, double dy, int frames) async {
+        for (var i = 0; i < frames; i++) {
+          await finger.moveBy(Offset(0, dy));
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+      }
+
+      final drag = await tester.startGesture(tester.getCenter(tile));
+      await move(drag, -3, 5);
+      expect(tester.getSize(sources).height, greaterThan(height),
+          reason: '上滑 15dp 应已跟手，不能让可滚动的外层列表抢先接管');
+      await move(drag, -3, 30);
+      await drag.up();
+      await tester.pumpAndSettle();
+      expect(find.text('收起').hitTestable(), findsOneWidget);
+      expect(find.text('离线源7').hitTestable(), findsOneWidget);
+      expect(controller.offset, 0);
+      await tester.tap(find.text('收起'));
+      await tester.pumpAndSettle();
+      expect(tester.getSize(sources).height, height);
+
+      // 橙框下方的收藏夹仍可正常向上翻页，网络区不应接管。
+      final firstFolder = find.byType(FavoriteGroupFolderTile).hitTestable().first;
+      final up = await tester.startGesture(tester.getCenter(firstFolder));
+      await move(up, -3, 16);
+      expect(controller.offset, greaterThan(0), reason: '从本地夹上滑仍可滚动整页');
+      await up.up();
+      await tester.pumpAndSettle();
+
+      final header = find.descendant(
+        of: find.byKey(const ValueKey('network-sources-pull-header')),
+        matching: find.text(service.snapshot
+            .groupById(service.snapshot.defaultGroupId)!
+            .displayName),
+      );
+      final offset = controller.offset;
+      expect(offset, greaterThan(0));
+      await tester.tap(header);
+      await tester.pumpAndSettle();
+      expect(controller.offset, offset, reason: '点按默认行不应滚回页首');
+      expect(
+          tester.widget<NetworkSourcesReorderList>(sources).expanded, isFalse);
+      final headerDrag = await tester.startGesture(tester.getCenter(header));
+      await move(headerDrag, -3, 21);
+      await headerDrag.up();
+      await tester.pumpAndSettle();
+      expect(controller.offset, 0, reason: '从默认行上滑展开时才回到网络区');
+      expect(find.text('收起').hitTestable(), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
     testWidgets('分组 chip 点击收起网络源展开态并同时切组', (tester) async {
       // 展开时本地分组页签保持可见，点击另一组应同时收起来源区并切组。
       installOfflineFavoriteSource();
@@ -1853,8 +1950,9 @@ void main() {
       for (var i = 0; i < 12; i++) {
         await tester.pump(const Duration(milliseconds: 100));
       }
-      expect(find.byType(NetworkSourcesReorderList), findsOneWidget,
-          reason: '点按钮后必须出现铺满的网络源列表');
+      final sources = find.byType(NetworkSourcesReorderList);
+      bool expanded() => tester.widget<NetworkSourcesReorderList>(sources).expanded;
+      expect(expanded(), isTrue, reason: '点按钮后必须铺满网络源列表');
       expect(find.byType(FavoritesActionRow), findsOneWidget);
       expect(find.byType(FavoriteGroupTabStrip), findsOneWidget);
 
@@ -1862,6 +1960,11 @@ void main() {
         of: find.byType(FavoriteGroupTabStrip),
         matching: find.text(targetName),
       );
+      // 130：只有操作区整行接收上滑，不能把分组页签也算进去。
+      await tester.drag(tab, const Offset(0, -160));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(expanded(), isTrue, reason: '在页签上滑不应收起网络源');
       expect(tab.hitTestable(), findsOneWidget, reason: '展开时目标组页签必须可点');
       await tester.tap(tab);
       await tester.pump();
@@ -1871,8 +1974,7 @@ void main() {
       // 目标组是空组 ⇒ 空态出现，说明真的切过去了（顶栏组名也会变）。
       expect(find.byType(FavoriteGroupEmptyState), findsOneWidget,
           reason: '点 chip 必须真的切到目标组（空组显示空态）');
-      expect(find.byType(NetworkSourcesReorderList), findsNothing,
-          reason: '切组后必须同时收起来源区');
+      expect(expanded(), isFalse, reason: '切组后必须同时收起来源区');
       expect(tester.takeException(), isNull);
     });
 

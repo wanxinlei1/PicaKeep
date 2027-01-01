@@ -1,13 +1,7 @@
-/// 81 号计划：收藏页「网络」源区的**展开/折叠 + 就地拖动排序 + 闪烁指引**。
+/// 81、130 号计划：收藏页网络源列表的展开收起、拖动排序与闪烁指引。
 ///
-/// ## 为什么用真页面而不是只渲组件
-///
-/// 这一轮的需求全是"两态布局 + 状态联动"：
-/// - 展开态要把操作区 / 分组 chip 行 / 夹网格**整段移出树**（不是滚下去）；
-/// - 拖动写回 `pageOrder['favorites']`，与设置页「网络收藏」是同一份数据；
-/// - 悬浮按钮落点要能按 dp 量出来。
-///
-/// 这些只有把 `MainFavoritesPage` 真跑起来才验得到。
+/// 真页面同时验证列表状态复用、操作区与分组页签的位置、手势范围、
+/// 排序写入 pageOrder['favorites'] 和桌面按钮落点。
 ///
 /// ## 为什么不复用 `local_favorite_groups_ui_test.dart` 的 harness
 ///
@@ -20,6 +14,8 @@
 /// ⚠️ 页签条本身的点击（收起 + 切组）由 `local_favorite_groups_ui_test.dart` 里
 /// 的 `分组 chip 点击收起网络源展开态并同时切组` 用例覆盖（那里有真实组库）。
 library;
+
+import 'dart:ui' show GestureSettings, PointerDeviceKind;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -111,17 +107,37 @@ void main() {
   }
 
   final fab = find.byKey(networkSourcesToggleFabKey);
-  final expandedList = find.byType(NetworkSourcesReorderList);
+  final sourceList = find.byType(NetworkSourcesReorderList);
+  final section = find.byKey(const ValueKey('network-sources-section'));
+  final expandedList = find.byWidgetPredicate(
+    (widget) => widget is NetworkSourcesReorderList && widget.expanded,
+  );
+  final actions = find.byType(FavoritesActionRow);
+  Finder action(String label) =>
+      find.descendant(of: actions, matching: find.text(label));
+
+  double sectionHeight(WidgetTester tester) => tester.getSize(section).height;
+
+  // 页面有常驻加载指示器，不能 pumpAndSettle。
+  Future<void> settlePanel(WidgetTester tester) async {
+    await tester.pump();
+    for (var i = 0; i < 12; i++) {
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
 
   /// 渲染真页面。
   Future<void> pumpPage(WidgetTester tester,
-      {Size size = const Size(420, 780)}) async {
+      {Size size = const Size(420, 780), bool withAppBar = false}) async {
     _size(tester, size);
     await tester.pumpWidget(MaterialApp(
       theme: ThemeData(colorSchemeSeed: Colors.indigo, useMaterial3: true),
-      home: const Scaffold(body: MainFavoritesPage()),
+      home: Scaffold(
+        appBar: withAppBar ? AppBar() : null,
+        body: const MainFavoritesPage(),
+      ),
     ));
-    await tester.pump();
+    await settlePanel(tester);
   }
 
   /// 点悬浮按钮并等抽屉开合动画（220 ms）、`AnimatedSlide` 落位与栅格条目
@@ -139,23 +155,22 @@ void main() {
   /// 过了，用户感觉不到）。
   Future<void> toggle(WidgetTester tester) async {
     await tester.tap(fab);
-    await tester.pump();
-    for (var i = 0; i < 12; i++) {
-      await tester.pump(const Duration(milliseconds: 100));
-    }
+    await settlePanel(tester);
   }
 
   testWidgets('收起态与展开态：网络区变高把下面推走，再点回来', (tester) async {
     installSources();
     await pumpPage(tester);
 
-    // ── 收起态 ────────────────────────────────────────────────────────────
+    final initialState = tester.state(sourceList);
+    final grid = find.descendant(of: sourceList, matching: find.byType(GridView));
+    final gridElement = tester.element(grid);
     expect(fab, findsOneWidget, reason: '折叠态必须有一颗悬浮按钮');
     expect(expandedList, findsNothing, reason: '折叠态不该有铺满的网络源列表');
     expect(find.byType(FavoritesActionRow), findsOneWidget,
         reason: '折叠态操作区必须在树里');
     expect(find.text('测试源0'), findsOneWidget,
-        reason: '折叠态网络源是两列栅格里的普通一格（`_NetworkSourceTile`）');
+        reason: '折叠态仍能看见第一个网络源');
     final collapsedHeight = tester
         .getSize(find.byKey(const ValueKey('network-sources-section')))
         .height;
@@ -163,6 +178,8 @@ void main() {
     // ── 点按钮 → 展开态 ───────────────────────────────────────────────────
     await toggle(tester);
     expect(expandedList, findsOneWidget, reason: '点按钮后必须出现铺满的网络源列表');
+    expect(tester.state(sourceList), same(initialState));
+    expect(tester.element(grid), same(gridElement));
 
     // **用户 2026-12-08 定稿**：展开是"网络区变高、把收藏夹网格推到视口外"，
     // 但**操作区和分组 chip 行必须仍然留在屏幕里可见可点** ——
@@ -196,6 +213,8 @@ void main() {
     // ── 再点一次 → 回到收起态 ─────────────────────────────────────────────
     await toggle(tester);
     expect(expandedList, findsNothing, reason: '再点一次必须回到收起态');
+    expect(tester.state(sourceList), same(initialState));
+    expect(tester.element(grid), same(gridElement));
     expect(find.byType(FavoritesActionRow), findsOneWidget,
         reason: '收起后操作区必须回来');
     final restoredHeight = tester
@@ -371,28 +390,324 @@ void main() {
     );
   });
 
-  /// 「排序」按钮的真实点击路径：展开态下操作区不在树里，所以**收起态点不到
-  /// 那个置灰以外的语义**——这里用「全展开再点出去」的等价路径：让页面先收起
-  /// 再展开期间，列表实例拿到非 0 token 才会闪。
-  ///
-  /// 因此分两层验：
-  /// 1. 页面级：`_flashNetworkSourcesOrderHint` 使列表的 `flashToken` 变化（见下）；
-  /// 2. 组件级：token 变化 ⇒ 2400 ms / 两个波峰（下一个用例）。
-  testWidgets('展开态「排序」在手边不可见时，列表仍能收到闪烁 token（页面级）',
-      (tester) async {
-    installSources();
-    await pumpPage(tester);
-    await toggle(tester);
+  group('130：收藏页网络源交互', () {
+    final header = find.byKey(const ValueKey('network-sources-pull-header'));
+    final hint = find.text('长按网络源可拖动排序');
 
-    // 页面点「排序」走的是 `setState(() => _networkSourcesFlashToken++)`；
-    // 这里从列表的 widget 上读回那个值，确认它已接进列表（而不是漏接线）。
-    final list = tester.widget<NetworkSourcesReorderList>(expandedList);
-    expect(list.flashToken, 0, reason: '初始不该有闪烁');
+    // 触摸阈值是物理像素，DPR 3 的 24px 对应 Android 上的 8dp。
+    // 无组库时下方只有加载占位，父级限高保证外层真的可以滚动，
+    // 让真实 Scrollable 与网络区竞争手势（长收藏夹列表走同一条路径）。
+    Future<ScrollableState> pumpAndroid(WidgetTester tester) async {
+      installSources(30);
+      _size(tester, const Size(360, 720), dpr: 3);
+      tester.view.gestureSettings =
+          const GestureSettings(physicalTouchSlop: 24);
+      await tester.pumpWidget(MaterialApp(
+        theme: ThemeData(platform: TargetPlatform.android),
+        home: Scaffold(
+          // 顶栏中心距屏幕顶边 80dp，可完整上滑 64dp。
+          appBar: AppBar(),
+          body: const SizedBox(height: 390, child: MainFavoritesPage()),
+        ),
+      ));
+      await settlePanel(tester);
+      expect(
+          MediaQuery.gestureSettingsOf(tester.element(section)).touchSlop, 8);
+      final outer = tester.state<ScrollableState>(
+          find.ancestor(of: section, matching: find.byType(Scrollable)).first);
+      expect(outer.position.maxScrollExtent, greaterThan(16));
+      return outer;
+    }
 
-    // 组件级用例覆盖"token 变大 → 闪一轮"，这里只守"接线在了"
-    // （用同一个 widget 配置重新渲一次，token 由父级驱动）。
-    expect(list.onReorder, isNotNull);
-    expect(tester.takeException(), isNull);
+    // tester.drag 的首步可能同时越过 8dp 和 Flutter 默认的 18dp，
+    // 无法暴露外层先认领触摸。逐帧移动 4dp，12dp 时应已跟手。
+    Future<double> slide(WidgetTester tester, Offset start, int dy,
+        {bool movesPanel = true}) async {
+      expect(start.dy + dy, greaterThan(0), reason: '整段触摸要留在屏幕内');
+      final closing = expandedList.evaluate().isNotEmpty;
+      final touch =
+          await tester.startGesture(start, kind: PointerDeviceKind.touch);
+      const frame = Duration(milliseconds: 10);
+      final frames = dy.abs() ~/ 4;
+      final before = sectionHeight(tester);
+      for (var i = 1; i <= frames; i++) {
+        await touch.moveBy(Offset(0, dy.sign * 4.0), timeStamp: frame * i);
+        await tester.pump(frame);
+        if (i == 3) {
+          final expected = !movesPanel
+              ? equals(before)
+              : closing
+                  ? lessThan(before)
+                  : greaterThan(before);
+          expect(sectionHeight(tester), expected,
+              reason: '越过设备阈值时就应判定手势归属，松手前检查高度');
+        }
+      }
+      final moving = sectionHeight(tester);
+      await touch.up(timeStamp: frame * (frames + 1));
+      await settlePanel(tester);
+      return moving;
+    }
+
+    for (final origin in [
+      '顶栏',
+      '网络',
+      '标题留白',
+      '列间隙',
+      for (var i = 0; i < 6; i++) '测试源$i',
+    ]) {
+      testWidgets('Android 8dp：从「$origin」逐帧上滑，松手展开再从操作行上滑收起', (tester) async {
+        final outer = await pumpAndroid(tester);
+        final low = sectionHeight(tester);
+        if (origin.startsWith('测试源')) {
+          outer.position.jumpTo(16);
+          await tester.pump();
+        }
+        final start = switch (origin) {
+          '顶栏' => tester.getCenter(header),
+          '标题留白' => Offset(300, tester.getCenter(find.text('网络')).dy),
+          '列间隙' => tester.getCenter(section),
+          _ => tester.getCenter(find.text(origin).hitTestable()),
+        };
+        // 普通短滑 64dp / 160ms，低于快速甩动速度；部分起点走长上滑。
+        final opening = await slide(tester, start, origin == '测试源3' ? -104 : -64);
+        final high = sectionHeight(tester);
+        expect(opening, inExclusiveRange(low, high));
+        expect(expandedList, findsOneWidget);
+        expect(outer.position.pixels, outer.position.minScrollExtent);
+        expect(find.text('测试源6').hitTestable(), findsOneWidget);
+        final closing =
+            await slide(tester, tester.getCenter(action('排序')), -104);
+        expect(closing, inExclusiveRange(low, high));
+        expect(sectionHeight(tester), low);
+        expect(expandedList, findsNothing);
+        expect(action('新建'), findsOneWidget);
+        expect(hint, findsNothing);
+        expect(savedOrders, isEmpty);
+      });
+    }
+
+    testWidgets('Android 8dp：收起态操作区上滑滚动外层，网络源下滑回顶均不展开',
+        (tester) async {
+      final outer = await pumpAndroid(tester);
+      final low = sectionHeight(tester);
+      final up = await slide(tester, tester.getCenter(action('新建')), -64,
+          movesPanel: false);
+      expect(up, low);
+      expect(expandedList, findsNothing);
+      expect(outer.position.pixels, greaterThan(0));
+
+      outer.position.jumpTo(16);
+      await tester.pump();
+      final down = await slide(tester, tester.getCenter(find.text('测试源4')), 96,
+          movesPanel: false);
+      expect(down, low);
+      expect(sectionHeight(tester), low);
+      expect(expandedList, findsNothing);
+      expect(outer.position.pixels, outer.position.minScrollExtent);
+    });
+
+    testWidgets('Android 8dp：顶栏和网络标题下滑不展开', (tester) async {
+      await pumpAndroid(tester);
+      final low = sectionHeight(tester);
+      for (final origin in [header, find.text('网络')]) {
+        final moving = await slide(tester, tester.getCenter(origin), 96,
+            movesPanel: false);
+        expect(moving, low);
+        expect(sectionHeight(tester), low);
+        expect(expandedList, findsNothing);
+      }
+    });
+
+    testWidgets('无网络源时没有展开入口，保留新建收藏夹', (tester) async {
+      installSources(0);
+      await pumpPage(tester, withAppBar: true);
+      expect(sourceList, findsNothing);
+      expect(fab, findsNothing);
+      await tester.drag(header, const Offset(0, -64));
+      await settlePanel(tester);
+      expect(action('新建'), findsOneWidget);
+      expect(action('收起'), findsNothing);
+    });
+
+    testWidgets('顶栏、标题、各行源都能上滑展开，操作行整排均可上滑收起', (tester) async {
+      installSources(8);
+      await pumpPage(tester, withAppBar: true);
+      final starts = [
+        header,
+        find.text('网络'),
+        find.text('测试源0'),
+        find.text('测试源3'),
+        find.text('测试源5'),
+      ];
+      const labels = ['收起', '搜索', '排序', '更新信息', '档位'];
+      for (var i = 0; i < starts.length; i++) {
+        await tester.drag(starts[i], const Offset(0, -64));
+        await settlePanel(tester);
+        expect(expandedList, findsOneWidget, reason: '从起点 $i 上滑应展开');
+        expect(find.text('测试源7').hitTestable(), findsOneWidget);
+        final row = tester.widget<FavoritesActionRow>(actions);
+        expect(row.actions.map((a) => a.label), labels);
+        expect(row.actions.map((a) => a.enabled), [true, false, true, false, false]);
+        expect(row.actions.first.icon, Icons.keyboard_arrow_up);
+        await tester.drag(action(labels[i]), const Offset(0, -130));
+        await settlePanel(tester);
+        expect(action('新建'), findsOneWidget, reason: '从「${labels[i]}」上滑应收起');
+        expect(tester.widget<NetworkSourcesReorderList>(sourceList).flashToken, 0,
+            reason: '排序按钮上滑不能触发点击');
+        expect(hint, findsNothing);
+      }
+      expect(savedOrders, isEmpty);
+    });
+
+    testWidgets('收起态操作行上滑不展开，展开后按钮间的空隙也能上滑收起', (tester) async {
+      installSources();
+      await pumpPage(tester);
+      await tester.drag(action('新建'), const Offset(0, -140));
+      await settlePanel(tester);
+      expect(expandedList, findsNothing);
+      await toggle(tester);
+      await tester.tap(header);
+      await tester.pump();
+      expect(expandedList, findsOneWidget, reason: '顶栏点击不应收起网络区');
+      final gap = Offset.lerp(tester.getCenter(action('搜索')),
+          tester.getCenter(action('排序')), 0.5)!;
+      await tester.dragFrom(gap, const Offset(0, -140));
+      await settlePanel(tester);
+      expect(action('新建'), findsOneWidget);
+    });
+
+    testWidgets('网络源上滑跟手按比例放大，停在中间保持不动，下拉回起点不切换', (tester) async {
+      installSources(8);
+      await pumpPage(tester);
+      final low = sectionHeight(tester);
+      await toggle(tester);
+      final high = sectionHeight(tester);
+      await toggle(tester);
+      final drag = await tester.startGesture(tester.getCenter(find.text('测试源4')));
+      await drag.moveBy(const Offset(0, -55));
+      await tester.pump();
+      final mid = sectionHeight(tester);
+      expect(mid, closeTo(low + (high - low) / 3, 8));
+      await tester.pump(const Duration(milliseconds: 600));
+      expect(sectionHeight(tester), mid);
+      await drag.moveBy(const Offset(0, -70));
+      await tester.pump();
+      expect(sectionHeight(tester), greaterThan((high + low) / 2));
+      await drag.moveBy(const Offset(0, 125));
+      await tester.pump();
+      expect(sectionHeight(tester), closeTo(low, 1));
+      await drag.up();
+      await settlePanel(tester);
+      expect(action('新建'), findsOneWidget);
+      expect(sectionHeight(tester), low);
+      expect(savedOrders, isEmpty);
+    });
+
+    testWidgets('同样上滑 48dp：慢拖回弹、快速上甩展开，操作行上滑也跟手', (tester) async {
+      installSources();
+      await pumpPage(tester, withAppBar: true);
+      final low = sectionHeight(tester);
+      await tester.drag(header, const Offset(0, -48));
+      await settlePanel(tester);
+      expect(sectionHeight(tester), low);
+      await tester.fling(header, const Offset(0, -48), 1400);
+      await settlePanel(tester);
+      expect(expandedList, findsOneWidget);
+      final high = sectionHeight(tester);
+      final drag = await tester.startGesture(tester.getCenter(action('搜索')));
+      await drag.moveBy(const Offset(0, -50));
+      await tester.pump();
+      expect(sectionHeight(tester), inExclusiveRange(low, high));
+      await drag.up();
+      await settlePanel(tester);
+      expect(sectionHeight(tester), high, reason: '上滑未到一半也没有速度，应弹回');
+      await tester.fling(action('排序'), const Offset(0, -48), 1400);
+      await settlePanel(tester);
+      expect(sectionHeight(tester), low);
+      expect(hint, findsNothing);
+    });
+
+    testWidgets('只有三个源时，桌面鼠标仍可上滑展开、从操作行上滑收起', (tester) async {
+      installSources(3);
+      await pumpPage(tester);
+      final low = sectionHeight(tester);
+      await tester.drag(find.text('测试源2'), const Offset(0, -104),
+          kind: PointerDeviceKind.mouse);
+      await settlePanel(tester);
+      expect(sectionHeight(tester), greaterThan(low));
+      expect(expandedList, findsOneWidget);
+      await tester.drag(action('排序'), const Offset(0, -130),
+          kind: PointerDeviceKind.mouse);
+      await settlePanel(tester);
+      expect(sectionHeight(tester), low);
+      expect(action('新建'), findsOneWidget);
+    });
+
+    testWidgets('展开区内滚动不收起，点收起带缓动，再展开从顶部开始', (tester) async {
+      installSources(48);
+      await pumpPage(tester);
+      final low = sectionHeight(tester);
+      await toggle(tester);
+      final high = sectionHeight(tester);
+      final top = find.text('测试源0').hitTestable();
+      expect(top, findsOneWidget);
+      await tester.drag(section, const Offset(0, -250));
+      await settlePanel(tester);
+      expect(top, findsNothing, reason: '列表应当滚动到中间位置');
+      expect(expandedList, findsOneWidget);
+      await tester.tap(action('收起'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 90));
+      expect(sectionHeight(tester), inExclusiveRange(low, high));
+      await settlePanel(tester);
+      expect(sectionHeight(tester), low);
+      expect(top, findsOneWidget);
+      await toggle(tester);
+      expect(top, findsOneWidget);
+    });
+
+    testWidgets('点排序同步闪烁并显示提示，收起再展开不重播', (tester) async {
+      installSources();
+      await pumpPage(tester);
+      await toggle(tester);
+      final list = tester.widget<NetworkSourcesReorderList>(expandedList);
+      expect(list.flashToken, 0);
+      expect(list.onReorder, isNotNull);
+      await tester.tap(action('排序'));
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 500));
+      expect(tester.widget<NetworkSourcesReorderList>(expandedList).flashToken, 1);
+      expect(find.byKey(kNetworkSourcesFlashSurfaceKey), findsWidgets);
+      expect(hint, findsOneWidget);
+      await toggle(tester);
+      await toggle(tester);
+      expect(hint, findsNothing);
+      expect(find.byKey(kNetworkSourcesFlashSurfaceKey), findsNothing);
+    });
+
+    testWidgets('第一次系统返回收起，第二次才退出收藏页', (tester) async {
+      installSources(3);
+      _size(tester, const Size(420, 780));
+      await tester.pumpWidget(MaterialApp(
+        initialRoute: '/favorites',
+        routes: {
+          '/': (_) => const Scaffold(body: Text('返回目标')),
+          '/favorites': (_) => const Scaffold(body: MainFavoritesPage()),
+        },
+      ));
+      await settlePanel(tester);
+      await toggle(tester);
+      expect(expandedList, findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await settlePanel(tester);
+      expect(action('新建'), findsOneWidget);
+      expect(expandedList, findsNothing);
+      await tester.binding.handlePopRoute();
+      await settlePanel(tester);
+      expect(find.byType(MainFavoritesPage), findsNothing);
+      expect(find.text('返回目标'), findsOneWidget);
+    });
   });
 
   testWidgets('闪烁指引：token +1 → 2400 ms 两个波峰，2.4s 后自动消失，且不改布局',
@@ -693,7 +1008,7 @@ void main() {
   // 显示，所以说平时是折叠的状态"。
   //
   // ⚠️ 是 **3 行不是 3 个源**：手机两列 ⇒ 6 个，平板四列 ⇒ 12 个。
-  // 这一组既是"行为"用例也是"口径"用例：高度与 `itemCount` 一旦各算一份，
+  // 这一组既是"行为"用例也是"口径"用例：高度与可见条数 一旦各算一份，
   // 表现就是最后一行被裁掉一半 —— 只在某些屏宽下出现，最难靠肉眼发现。
   // ══════════════════════════════════════════════════════════════════════════
   group('收起态只显示 3 行', () {
@@ -703,29 +1018,17 @@ void main() {
     double expectedCollapsedHeight(int rows) =>
         rows == 0 ? 8 : rows * 48 + (rows - 1) * 6 + 8;
 
-    /// 收起态区域高度。
-    double sectionHeight(WidgetTester tester) => tester
-        .getSize(find.byKey(const ValueKey('network-sources-section')))
-        .height;
-
-    /// 折叠态栅格的 `physics`（必须是 `NeverScrollableScrollPhysics`）。
     ScrollPhysics gridPhysics(WidgetTester tester) {
       final grid = tester.widget<GridView>(find.descendant(
-        of: find.byKey(const ValueKey('network-sources-collapsed')),
+        of: section,
         matching: find.byType(GridView),
       ));
       return grid.physics!;
     }
 
-    /// 折叠态栅格实际渲染的条目数（= 实现里传的 `itemCount`）。
-    int renderedCount(WidgetTester tester) {
-      final grid = tester.widget<GridView>(find.descendant(
-        of: find.byKey(const ValueKey('network-sources-collapsed')),
-        matching: find.byType(GridView),
-      ));
-      return (grid.childrenDelegate as SliverChildBuilderDelegate)
-          .childCount!;
-    }
+    // 同一列表可预构建视口外的行。实际命中测试必须严格限于前三行，
+    // 否则会从操作区误点到本应藏在裁剪区外的源。
+    int visibleCount() => find.byType(NetworkSourceRow).hitTestable().evaluate().length;
 
     testWidgets('源数 4、两列（420 dp）：全部 4 个都显示，高度按 2 行算、无裁切',
         (tester) async {
@@ -734,7 +1037,7 @@ void main() {
 
       // 420 - 12×2 = 396 dp 可用；`maxCrossAxisExtent: 320` ⇒ 2 列。
       // 4 个源 / 2 列 = 2 行，够 3 行的余量 ⇒ 不截断。
-      expect(renderedCount(tester), 4, reason: '源不足 3 行时必须全显示');
+      expect(visibleCount(), 4, reason: '源不足 3 行时必须全显示');
       expect(sectionHeight(tester), expectedCollapsedHeight(2),
           reason: '不足 3 行时高度按实际行数算，不能按 3 行留空');
       for (var i = 0; i < 4; i++) {
@@ -754,21 +1057,21 @@ void main() {
       installSources(18);
       await pumpPage(tester);
 
-      expect(renderedCount(tester), 6, reason: '18 个源两列时收起态只渲染前 6 个');
+      expect(visibleCount(), 6, reason: '18 个源两列时收起态只显示前 6 个');
       expect(sectionHeight(tester), expectedCollapsedHeight(3),
           reason: '高度必须是 3 行 = 3×48 + 2×6 + 8 = 164');
       expect(sectionHeight(tester), 164);
 
-      // 前 6 个在树里，后 12 个不在（不是被裁，是根本没构建）。
+      // 前三行内每个源都能点，第四行起一个也点不到。
       for (var i = 0; i < 6; i++) {
-        expect(find.text('测试源$i'), findsOneWidget, reason: '前 3 行内的第 $i 个必须可见');
+        expect(find.text('测试源$i').hitTestable(), findsOneWidget, reason: '前 3 行内的第 $i 个必须可见');
       }
       for (var i = 6; i < 18; i++) {
-        expect(find.text('测试源$i'), findsNothing,
+        expect(find.text('测试源$i').hitTestable(), findsNothing,
             reason: '第 $i 个（第 4 行起）收起态不该出现，要等展开');
       }
 
-      // 第 3 行的两项也完整在区域内 —— 这就是"高度与 itemCount 同口径"的验收。
+      // 第 3 行的两项也完整在区域内 —— 这就是"高度与可见条数 同口径"的验收。
       final section = tester
           .getRect(find.byKey(const ValueKey('network-sources-section')));
       for (final title in ['测试源4', '测试源5']) {
@@ -782,7 +1085,7 @@ void main() {
     testWidgets('源数 18、两列：展开后显示全部 18 个', (tester) async {
       installSources(18);
       await pumpPage(tester);
-      expect(renderedCount(tester), 6, reason: '收起态先确认只有 6 个');
+      expect(visibleCount(), 6, reason: '收起态先确认只有 6 个');
 
       await toggle(tester);
 
@@ -806,12 +1109,15 @@ void main() {
       expect(gridPhysics(tester), isA<NeverScrollableScrollPhysics>(),
           reason: '收起态三行不许滚（只有展开态才滚）');
 
-      // 滚动一下也不该有任何位移（不只是配置对，行为也得对）。
+      // 轻微上滑会带动面板，但不应滚动内部网格，松手后面板回弹。
       final before = tester.getRect(find.text('测试源0'));
-      await tester.drag(
-          find.byKey(const ValueKey('network-sources-collapsed')),
-          const Offset(0, -200));
-      await tester.pump();
+      await tester.drag(section, const Offset(0, -32));
+      await settlePanel(tester);
+      expect(expandedList, findsNothing);
+      expect(sectionHeight(tester), expectedCollapsedHeight(3));
+      final grid = tester.widget<GridView>(
+          find.descendant(of: section, matching: find.byType(GridView)));
+      expect(grid.controller!.offset, 0);
       expect(tester.getRect(find.text('测试源0')), before,
           reason: '收起态拖动不得滚动内容');
       expect(tester.takeException(), isNull);
@@ -824,7 +1130,7 @@ void main() {
       // 1400 - 12×2 = 1376 dp；`ceil(1376 / (320 + 12))` = ceil(4.14) = **5 列**。
       // ⚠️ 这条钉住"不给列数设人为上限"：曾有 `clamp(1, 4)` 把这里算成 4 列，
       // 而栅格真排 5 列 ⇒ 高度与排布又不同口径。
-      expect(renderedCount(tester), 15, reason: '5 列 × 3 行 = 15 个');
+      expect(visibleCount(), 15, reason: '5 列 × 3 行 = 15 个');
       expect(sectionHeight(tester), expectedCollapsedHeight(3));
 
       // 第 1..5 个同一行，第 6 个换行回到第 1 列。
@@ -851,11 +1157,11 @@ void main() {
       // ⚠️ 这条是上面那个口径 bug 的回归护栏：`ceil(976 / 332)` = 3 列
       // （分母含 12 的列间距）。旧写法 `ceil(976 / 320)` = 4 列 ⇒ 会显示 12 个、
       // 但栅格实际只排 3 列 ⇒ 高度少算一行、第 4 行被裁一半。
-      expect(renderedCount(tester), 9, reason: '3 列 × 3 行 = 9 个');
+      expect(visibleCount(), 9, reason: '3 列 × 3 行 = 9 个');
       expect(sectionHeight(tester), expectedCollapsedHeight(3),
           reason: '高度 3 行；若按 4 列算会错成"3 行 = 12 个但只排得下 9 个"');
       expect(find.text('测试源8'), findsOneWidget, reason: '最后一个可见的是第 3 行第 3 列');
-      expect(find.text('测试源9'), findsNothing, reason: '第 10 个属于第 4 行，收起态不构建');
+      expect(find.text('测试源9').hitTestable(), findsNothing, reason: '第 10 个属于第 4 行，收起态不可见');
 
       // 真机量出的列 x（58 / 387.3 / 716.7）证明是 3 列。
       final r0 = tester.getRect(find.text('测试源0'));

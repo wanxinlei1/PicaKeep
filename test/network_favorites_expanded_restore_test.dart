@@ -108,7 +108,10 @@ void main() {
   }
 
   final fab = find.byKey(networkSourcesToggleFabKey);
-  final expandedList = find.byType(NetworkSourcesReorderList);
+  // 130：折叠时同一列表仍在，进源期间也按 expanded 判定。
+  final expandedList = find.byWidgetPredicate(
+    (widget) => widget is NetworkSourcesReorderList && widget.expanded,
+  );
 
   /// 渲染真页面（结构同 `network_sources_expand_collapse_test.dart`）。
   Future<void> pumpPage(WidgetTester tester) async {
@@ -156,7 +159,7 @@ void main() {
         reason: '进入源期间网络区必须仍按 §4 P0 自动收起（不让展开区占满屏）');
   }
 
-  /// 在**折叠态**点进指定源：折叠态里 `_NetworkSourceTile` 没有 key，用文案点。
+  /// 在折叠态直接按文案点源，验证同一列表的点击路径。
   /// 返回后调用方按需再做断言。
   Future<void> enterSourceCollapsed(WidgetTester tester, String title) async {
     final tile = find.text(title);
@@ -342,7 +345,8 @@ void main() {
     // 卸载整棵树：State 被 dispose。会话 `_FavoritesPageSession` 仍在内存里。
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
-    expect(expandedList, findsNothing, reason: '卸载后页面不在树里');
+    expect(find.byType(NetworkSourcesReorderList), findsNothing,
+        reason: '卸载后页面不在树里');
 
     // 重新挂载新页面（等价于页面被重建/切 tab 回来）：第一帧就应还原展开态，
     // 不能悄悄退回默认折叠。

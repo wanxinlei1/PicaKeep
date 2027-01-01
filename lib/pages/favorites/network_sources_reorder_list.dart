@@ -1,19 +1,7 @@
-/// 收藏页「网络」源区的展开态列表（81 号计划）。
+/// 收藏页「网络」源区（81、130 号计划）。
 ///
-/// ## 为什么单独成文件
-///
-/// 展开态那一块要同时做三件与折叠态不同的事：**铺满可用高度并自己滚**、
-/// **两列栅格保持原样但可长按拖动排序**、**「排序」按钮触发的整列闪烁指引**。
-/// 三者都是"状态 + 手势 + 动画"，塞进已有 3600 行的 `main_favorites_page.dart`
-/// 只会让那个文件更难读，所以单独列出（与 `network_sources_toggle_fab.dart`
-/// 同一理由）。
-///
-/// ## 两列栅格：外观与折叠态**逐项一致**
-///
-/// 用户 2026-12-08 明确："这个的话**现在什么样就什么样**，直接就可以长按来拖拽
-/// 排序"。所以这里的 `SliverGridDelegateWithMaxCrossAxisExtent`（320 / 48 / 6 / 12）
-/// 与折叠态 `_buildFoldersDrawer` 里那段**必须保持同值**，改动时两边一起改
-/// （`network_sources_reorder_test.dart` 会直接量行列位置）。
+/// 两态共享同一个可排序网格。父级驱动视口高度，这里只切换滚动和排序权限。
+/// 栅格与抽屉按同一组常量计算列数、行高与间距，避免折叠后漏出第四行。
 ///
 /// ## 拖动排序：`ReorderableBuilder`，不是 `ReorderableListView`
 ///
@@ -45,14 +33,13 @@ import 'package:flutter_reorderable_grid_view/widgets/reorderable_builder.dart';
 import 'package:picakeep/components/operation_queue_feedback/operation_queue_highlight.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 
-/// 展开态栅格的格子高度（与折叠态 `mainAxisExtent: 48` 一致）。
+/// 抽屉的折叠高度与实际网格共用这组尺寸。
 const double kNetworkSourcesGridMainAxisExtent = 48;
-
-/// 展开态栅格的列宽上限（与折叠态的 `maxCrossAxisExtent: 320` 一致）。
 const double kNetworkSourcesGridMaxCrossAxisExtent = 320;
-
-/// 展开态列表左右内边距（与折叠态 `SliverPadding(fromLTRB(12, ...))` 一致）。
 const double kNetworkSourcesListHorizontalPadding = 12;
+const double kNetworkSourcesGridMainAxisSpacing = 6;
+const double kNetworkSourcesGridCrossAxisSpacing = 12;
+const double kNetworkSourcesCollapsedBottomPadding = 8;
 
 /// 展开态列表**底部**留白。
 ///
@@ -68,7 +55,7 @@ const Key kNetworkSourcesListHeaderKey = Key('network-sources-list-header');
 /// 闪烁叠层的绘制面 Key（供闪烁用例断言"确实闪了且不改变布局"）。
 const Key kNetworkSourcesFlashSurfaceKey = Key('network-sources-flash-surface');
 
-/// 展开态的网络源列表。
+/// 收藏页的网络源列表。
 ///
 /// - [sources] 是**当前显示顺序**；拖动后经 [onReorder] 回传新顺序，由页面负责
 ///   写 `pageOrder['favorites']`（写入口见页面 `_saveNetworkSourceOrder`）。
@@ -81,9 +68,17 @@ class NetworkSourcesReorderList extends StatefulWidget {
     required this.onReorder,
     required this.onOpenSource,
     required this.flashToken,
+    this.expanded = true,
+    this.dragging = false,
   });
 
   final List<ComicSource> sources;
+
+  /// 当前已确认的展开状态。拖动中途松手回弹时保持原值。
+  final bool expanded;
+
+  /// 正在拖动抽屉高度。此时暂停内部的惯性滚动和长按排序。
+  final bool dragging;
 
   /// 拖动松手后回调**新的 key 顺序**。
   final ValueChanged<List<String>> onReorder;
@@ -105,7 +100,9 @@ class _NetworkSourcesReorderListState extends State<NetworkSourcesReorderList>
   /// ⚠️ **不能**用抽屉那条 `_foldersScrollController`：展开态时列表外层的
   /// `CustomScrollView` 也被同一条控制器驱动，两个 `ScrollPosition` 抢一个
   /// 控制器会抛 "ScrollController attached to multiple scroll views"。
-  final _scrollController = ScrollController();
+  final _scrollController = ScrollController(keepScrollOffset: false);
+
+  bool get _canReorder => widget.expanded && !widget.dragging;
 
   /// 闪烁指引的播放器。
   ///
@@ -114,15 +111,6 @@ class _NetworkSourcesReorderListState extends State<NetworkSourcesReorderList>
   /// 直接停在 0（不闪），与 `OperationQueueItemHighlight` 同一口径。
   late final AnimationController _flash;
 
-  /// 已经消费（播过）的闪烁 token。
-  ///
-  /// 为什么需要它：收起态用的是静态栅格、展开态才是本列表，**两态切换会
-  /// 销毁/重建本 State**。如果 `initState` 只看 `widget.flashToken > 0` 就起播，
-  /// 那么用户点过一次「排序」之后，**每次重新展开都会再闪一遍**
-  /// （用户 2026-12-08：「展开一次就又重新闪一下」）。
-  /// 只有 token **相对上次消费值发生变化**，才代表用户又点了一次「排序」。
-  late int _consumedFlashToken;
-
   @override
   void initState() {
     super.initState();
@@ -130,17 +118,41 @@ class _NetworkSourcesReorderListState extends State<NetworkSourcesReorderList>
       vsync: this,
       duration: kOperationQueueFlashDuration,
     );
-    // 首次挂载**不补播**：把当前 token 记为已消费。
-    _consumedFlashToken = widget.flashToken;
   }
 
   @override
   void didUpdateWidget(covariant NetworkSourcesReorderList oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.flashToken != _consumedFlashToken && widget.flashToken > 0) {
-      _consumedFlashToken = widget.flashToken;
+    if (oldWidget.expanded && !widget.expanded) {
+      _flash.reset();
+      _stopScrolling(returnToTop: true);
+    } else if (widget.dragging && !oldWidget.dragging) {
+      _stopScrolling(returnToTop: false);
+    }
+    // 只响应新的排序提示。关闭再打开、进源再回来都不能重播旧提示。
+    if (widget.expanded &&
+        widget.flashToken > 0 &&
+        widget.flashToken != oldWidget.flashToken) {
       _startFlash();
     }
+  }
+
+  void _stopScrolling({required bool returnToTop}) {
+    // physics 切换会更换 ScrollPosition，布局完再取新位置。跟手期间保留
+    // 当前偏移以便随时反悔，只有真正收起才回到第一行。
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted || !_scrollController.hasClients) return;
+      if (returnToTop ? widget.expanded : !widget.dragging) return;
+      final position = _scrollController.position;
+      if (returnToTop) {
+        position.jumpTo(position.minScrollExtent);
+      } else if (position.isScrollingNotifier.value) {
+        position.jumpTo(position.pixels.clamp(
+          position.minScrollExtent,
+          position.maxScrollExtent,
+        ));
+      }
+    });
   }
 
   void _startFlash() {
@@ -157,6 +169,7 @@ class _NetworkSourcesReorderListState extends State<NetworkSourcesReorderList>
   }
 
   void _handleReorder(ReorderedListFunction reorderFunc) {
+    if (!_canReorder) return;
     widget.onReorder(reorderFunc(List<String>.of(
       widget.sources.map((source) => source.key),
     )) as List<String>);
@@ -226,57 +239,51 @@ class _NetworkSourcesReorderListState extends State<NetworkSourcesReorderList>
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        // 标题「网络」**由外层抽屉的 sliver 统一渲染**（`main_favorites_page.dart`
-        // 的 `_buildFoldersDrawer`），这里不再重复画一个 —— 否则展开态会出现
-        // 两个「网络」标题叠在一起。
-        // ── 可拖动两列栅格 ────────────────────────────────────────────────
-        //
-        // `Expanded` 让栅格吃掉剩余高度并**自己滚**：展开态铺满中间区域，
-        // 不把高度需求交给外层 sliver（外层那条 `CustomScrollView` 在展开态
-        // 只有本段内容，滚起来是"列表自己在滚"）。
-        Expanded(
-          child: ReorderableBuilder(
-            // ⚠️ 稳定的 `key` 是**必需的**，不是保险：页面里抽屉每次 `setState`
-            // （闪烁 token、切组、加载态）都会重建这棵子树；没有 key 时
-            // `ReorderableBuilder` 会按位置重新 `initState`，条目实体的
-            // `isBuildingOffset` 回到 true ⇒ 条目被 `Visibility` 藏起来
-            // （实测长按后 `hitTestable` 为 0），松手时 `originalOrderId = -1`
-            // 直接抛 `RangeError`。加上 key 后同一个 State 被复用、实体只初始化
-            // 一次，长按拖动才能稳定工作。
-            key: const ValueKey('network-sources-reorderable'),
-            scrollController: _scrollController,
-            // 150 ms 与收藏夹/分组排序页同值：既要"一按就知道在拖"，
-            // 又要给轻点进入源留出足够的判定时间。
-            longPressDelay: const Duration(milliseconds: 150),
-            onReorder: _handleReorder,
-            dragChildBoxDecoration: BoxDecoration(
-              borderRadius: BorderRadius.circular(10),
-              color: theme.colorScheme.surfaceContainerHighest,
-            ),
-            builder: (children) => GridView(
-              controller: _scrollController,
-              padding: const EdgeInsets.fromLTRB(
-                kNetworkSourcesListHorizontalPadding,
-                0,
-                kNetworkSourcesListHorizontalPadding,
-                kNetworkSourcesListBottomPadding,
-              ),
-              // ⚠️ 与折叠态 `_buildFoldersDrawer` 的 SliverGrid 同值，别单独改。
-              gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
-                maxCrossAxisExtent: kNetworkSourcesGridMaxCrossAxisExtent,
-                mainAxisExtent: kNetworkSourcesGridMainAxisExtent,
-                mainAxisSpacing: 6,
-                crossAxisSpacing: 12,
-              ),
-              children: children,
-            ),
-            children: _buildChildren(),
-          ),
+    // 留白放在视口外。若把 8dp 放进网格，行间距只有 6dp，第四行就会
+    // 露出可点击的 2dp。展开后从滚动内容底部扣回 8dp，总留白不变。
+    return Padding(
+      padding:
+          const EdgeInsets.only(bottom: kNetworkSourcesCollapsedBottomPadding),
+      child: ReorderableBuilder(
+        // ⚠️ 稳定的 `key` 是**必需的**，不是保险：页面里抽屉每次 `setState`
+        // （闪烁 token、切组、加载态）都会重建这棵子树；没有 key 时
+        // `ReorderableBuilder` 会按位置重新 `initState`，条目实体的
+        // `isBuildingOffset` 回到 true ⇒ 条目被 `Visibility` 藏起来
+        // （实测长按后 `hitTestable` 为 0），松手时 `originalOrderId = -1`
+        // 直接抛 `RangeError`。加上 key 后同一个 State 被复用、实体只初始化
+        // 一次，长按拖动才能稳定工作。
+        key: const ValueKey('network-sources-reorderable'),
+        scrollController: _scrollController,
+        enableDraggable: _canReorder,
+        enableScrollingWhileDragging: _canReorder,
+        // 150 ms 与收藏夹/分组排序页同值：既要"一按就知道在拖"，
+        // 又要给轻点进入源留出足够的判定时间。
+        longPressDelay: const Duration(milliseconds: 150),
+        onReorder: _handleReorder,
+        dragChildBoxDecoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(10),
+          color: theme.colorScheme.surfaceContainerHighest,
         ),
-      ],
+        builder: (children) => GridView(
+          controller: _scrollController,
+          physics: _canReorder ? null : const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(
+            kNetworkSourcesListHorizontalPadding,
+            0,
+            kNetworkSourcesListHorizontalPadding,
+            kNetworkSourcesListBottomPadding -
+                kNetworkSourcesCollapsedBottomPadding,
+          ),
+          gridDelegate: const SliverGridDelegateWithMaxCrossAxisExtent(
+            maxCrossAxisExtent: kNetworkSourcesGridMaxCrossAxisExtent,
+            mainAxisExtent: kNetworkSourcesGridMainAxisExtent,
+            mainAxisSpacing: kNetworkSourcesGridMainAxisSpacing,
+            crossAxisSpacing: kNetworkSourcesGridCrossAxisSpacing,
+          ),
+          children: children,
+        ),
+        children: _buildChildren(),
+      ),
     );
   }
 }
@@ -351,7 +358,7 @@ class _NetworkSourceFlash extends StatelessWidget {
 /// **公开**（不带下划线）供测试单独渲染：点击区域与文字省略规则要能被量到，
 /// 而这些在整页用例里会被抽屉/滚动挡住（与 `FavoritesActionRow` 公开同一理由）。
 ///
-/// 外观与折叠态 `_NetworkSourceTile` 保持一致（水平 12 内边距、圆角 10、
+/// 展开和折叠使用同一行（水平 12 内边距、圆角 10、
 /// 云图标 24 + 间距 10、标题 15 号单行省略、右箭头 20）。
 class NetworkSourceRow extends StatelessWidget {
   const NetworkSourceRow({
@@ -388,7 +395,6 @@ class NetworkSourceRow extends StatelessWidget {
                   title,
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  // ⚠️ 折叠态那一格用的是裸 `TextStyle(fontSize: 15)`；这里按规范
                   // 从主题派生（裸样式会丢 `fontFamily`，中文在某些机型上变豆腐块）。
                   style: theme.textTheme.bodyMedium?.copyWith(fontSize: 15),
                 ),

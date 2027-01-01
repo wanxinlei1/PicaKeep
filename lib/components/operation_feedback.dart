@@ -3,7 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'favorite_fill_glyph.dart';
 
-enum OperationFeedbackKind { favorite, localFavorite, download, tag, exit }
+enum OperationFeedbackKind { favorite, localFavorite, download, tag, exit, hint }
 
 enum OperationFeedbackStatus { waiting, success, existing, partial, failed }
 
@@ -330,6 +330,7 @@ class _FeedbackHost {
           filled: Icons.bookmark
         ),
       OperationFeedbackKind.tag => (empty: Icons.label_outline, filled: null),
+      OperationFeedbackKind.hint => (empty: Icons.swap_vert, filled: null),
       OperationFeedbackKind.exit => (empty: Icons.exit_to_app, filled: null),
     };
   }
