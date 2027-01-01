@@ -430,10 +430,34 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
 
   // 拖动时只改变几何进度，松手才写会话，取消或反向拖回不改变状态。
   late final AnimationController _panel;
-  static const _travel = 164.0;
-  // 网络区上滑 60dp 展开，完整行程仍为三行。操作行上滑收起保持半程判定。
-  static const _openDistance = 60.0;
+
+  /// 完整行程（dp）：手指滑满这么多，面板从收起走到展开。
+  ///
+  /// 2027-01-01 真机反馈「不跟手」后，从固定 164dp（≈ 收起态三行高，会把
+  /// 374dp 的高度差放大 2.36 倍）改成 **1:1**：由 `_NetworkSourcesSection`
+  /// 在布局时回填 `full − collapsed`（展开/收起的高度差全长）。手指走多少
+  /// 面板边界就走多少，手和边界对得上。
+  double _panelTravel = 164.0;
+
+  // 收起态（上滑 / 顶部下拉都算）上「生效位移」到 40dp 就算跨过展开阈值；
+  // DragStartBehavior.start 会先吃掉设备阈值那 8~18dp。
+  // 旧口径 60dp 是 down 行为下含阈值补发的总位移；改 start 后若仍取 60dp，
+  // 从顶栏 / 网络标题起手时上方空间不够（距屏幕顶只剩 ~24–80dp），所以按
+  // 生效位移重标定为 40dp（8dp 设备约手指 48dp，默认 18dp 阈值约 58dp）。
+  static const _openDistance = 40.0;
+
+  /// 松手弹性收尾的过冲上限（占全程的比例）。`easeOutBack` 会越过目标再回落，
+  /// `_panel` 的 bounds 必须放宽 ±6% 才吃得到；拖动跟手期间仍 clamp 回 0..1。
+  /// 6% × 全程（约 366dp）≈ 22dp，`_NetworkSourcesSection` 外层有 ClipRect，
+  /// 不会溢到屏幕上。
+  static const _panelOvershoot = 0.06;
   double? _dragOrigin;
+
+  /// 本次拖动把手指位移换算成进度轴的符号（见 [_panelAxis]）。
+  double _panelAxisSign = -1;
+
+  /// 本次拖动按下点的全局 y：[_startPanelDrag] 据此判起手方向（上滑 / 下拉）。
+  double _panelDownY = 0;
 
   void _alignDrawer() {
     if (_foldersScrollController.hasClients) {
@@ -444,7 +468,11 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
     }
   }
 
-  void _setNetworkSourcesExpanded(bool expanded, {int milliseconds = 320}) {
+  void _setNetworkSourcesExpanded(
+    bool expanded, {
+    int milliseconds = 320,
+    Curve curve = Curves.easeOutCubic,
+  }) {
     _dragOrigin = null;
     _networkSourcesExpanded = expanded;
     _FavoritesPageSession.networkSourcesExpanded = expanded;
@@ -454,40 +482,71 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
       duration: MediaQuery.disableAnimationsOf(context)
           ? Duration.zero
           : Duration(milliseconds: milliseconds),
-      curve: Curves.easeOutCubic,
+      curve: curve,
     );
   }
 
-  // 两处都向上起手。网络区上滑增加展开进度，操作行上滑减少进度。
-  // 拖动结束才切换开合状态，反向拖回及松手甩速始终沿用起手时的方向。
-  double _panelAxis(double dy) => _networkSourcesExpanded ? dy : -dy;
+  /// 进度轴：值 =（轴坐标 − 起手原点）/ 行程。
+  ///
+  /// 展开态（上滑收起）与收起态下拉都是手指往下（dy 增大）进度增大；
+  /// 收起态上滑是手指往上（dy 减小）进度增大，取负。起手方向在
+  /// [_startPanelDrag] 里按 down → accept 的位移确定，拖动全程不变。
+  /// 拖动结束才切换开合状态，反向拖回及松手甩速始终沿用起手时的方向。
+  double _panelAxis(double dy) => _panelAxisSign * dy;
+
+  void _handlePanelDragDown(DragDownDetails details) {
+    _panelDownY = details.globalPosition.dy;
+  }
+
+  /// 收起态下拉只有外层收藏夹列表在顶部时才算「展开」；滚到中间时下拉仍归
+  /// 外层滚动，网络区不抢手势（见 [_PanelDrag.hasSufficientGlobalDistanceToAccept]）。
+  bool _canPullDownFromTop() {
+    if (!_foldersScrollController.hasClients) return true;
+    final position = _foldersScrollController.position;
+    return position.pixels <= position.minScrollExtent + 0.5;
+  }
 
   void _startPanelDrag(DragStartDetails details) {
     _alignDrawer();
     _panel.stop();
+    // DragStartBehavior.start：onStart 的 globalPosition 是 accept 时刻的位置。
+    // 收起态下拉（手指往下）与展开态上滑（轴取负）都是进度增大的方向。
+    final pulledDown = details.globalPosition.dy > _panelDownY;
+    _panelAxisSign = _networkSourcesExpanded || pulledDown ? 1 : -1;
     setState(() {
-      _dragOrigin = _panelAxis(details.globalPosition.dy) - _panel.value * _travel;
+      _dragOrigin =
+          _panelAxis(details.globalPosition.dy) - _panel.value * _panelTravel;
     });
   }
 
   void _updatePanelDrag(DragUpdateDetails details) {
     final origin = _dragOrigin;
     if (origin == null) return;
-    _panel.value = (_panelAxis(details.globalPosition.dy) - origin) / _travel;
+    final next = (_panelAxis(details.globalPosition.dy) - origin) / _panelTravel;
+    // 过冲只留给松手后的弹性收尾；跟手期间进度不越过 0..1。
+    _panel.value = next.clamp(0.0, 1.0);
   }
 
   void _finishPanelDrag([DragEndDetails? details]) {
     if (_dragOrigin == null) return;
     final velocity = _panelAxis(details?.primaryVelocity ?? 0);
     final fraction = _panel.value;
-    final threshold = _networkSourcesExpanded ? 0.5 : _openDistance / _travel;
+    final threshold = _networkSourcesExpanded
+        ? 0.5
+        // 1:1 后行程就是「展开 − 收起」的高度差；矮窗/小屏下它可能短于
+        // 40dp，`_openDistance / _panelTravel` 会 >1（`fraction >= threshold`
+        // 永远不成立，只能靠甩速）。封顶 1.0：拖满仍算展开。
+        : math.min(_openDistance / _panelTravel, 1.0);
     final target = details == null
         ? _networkSourcesExpanded
         : fraction == 0 || fraction == 1 || velocity.abs() < 700
             ? fraction >= threshold
             : velocity > 0;
+    // 松手后的收尾（吸附 / 弹回 / 甩）统一 320ms / easeOutBack：末端轻微过冲
+    // 再回落，不再用 160/210ms 的 easeOutCubic「赶着结束」；点击的 320ms
+    // easeOutCubic 是用户认可的基准，不改。
     setState(() => _setNetworkSourcesExpanded(target,
-        milliseconds: velocity.abs() >= 700 ? 160 : 210));
+        milliseconds: 320, curve: Curves.easeOutBack));
   }
 
   // 没有网络源或处于远程/内容视图时，不拦截原来的滚动与返回。
@@ -497,7 +556,8 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
   Widget _dragRegion(String name, Widget child, {bool collapse = false}) {
     final enabled = _canExpandSources && _networkSourcesExpanded == collapse;
     // RawGestureDetector 不会自动给自定义识别器传入设备阈值。与外层
-    // Scrollable 使用同一设置，避免小步上滑先被整页滚动接走。
+    // Scrollable 使用同一设置，避免小步上滑先被整页滚动接走；也让收起态
+    // 「外层在顶部时下拉展开」与外层用同一个阈值竞争。
     final settings = MediaQuery.maybeGestureSettingsOf(context);
     return RawGestureDetector(
       key: ValueKey('network-sources-$name'),
@@ -511,7 +571,15 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
                 ..gestureSettings = settings
                 // 顶栏可能只有这一个识别器，轻触时不要直接触发回顶。
                 ..onlyAcceptDragOnThreshold = true
-                ..dragStartBehavior = DragStartBehavior.down
+                // 收起态还接受「外层在顶部时向下拉」展开；展开态操作行只接上滑。
+                ..allowDownward = !collapse
+                ..canPullDownFromTop = _canPullDownFromTop
+                ..onDown = _handlePanelDragDown
+                // 保持默认的 DragStartBehavior.start：onStart 的 globalPosition
+                // 是 accept 时刻的位置，且不会补发 accept 前累积的位移。若改回
+                // down，accept 那一帧会把阈值前的 ~18dp 位移一次补进进度
+                // （_dragOrigin 记的是按下位置）⇒ 高度一帧掉约 45dp，手指先
+                // 没反应、再跳一大段——真机反馈的「不跟手」就是它。
                 ..onStart = _startPanelDrag
                 ..onUpdate = _updatePanelDrag
                 ..onEnd = _finishPanelDrag
@@ -642,8 +710,15 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
     // 天然还在；万一页面被重建，也从会话还原，避免用户离开时是展开、回来变成
     // 折叠。会话值只由用户动作/进源收起写入，见 `_setNetworkSourcesExpanded`。
     _networkSourcesExpanded = _FavoritesPageSession.networkSourcesExpanded;
+    // bounds 放宽 ±6% 让松手后的 easeOutBack 能真的过冲再回落（0..1 会把过冲
+    // clamp 掉）；拖动跟手期间由 `_updatePanelDrag` clamp 回 0..1，点击的
+    // easeOutCubic 也不越界。
     _panel = AnimationController(
-        vsync: this, value: _networkSourcesExpanded ? 1 : 0);
+      vsync: this,
+      value: _networkSourcesExpanded ? 1 : 0,
+      lowerBound: -_panelOvershoot,
+      upperBound: 1 + _panelOvershoot,
+    );
     // 夹列表页的初始开合直接问 `_drawerVisible`：本地恒展开、远程按
     // `_foldersExpanded`（首帧仍是它的初始值 true），与后续构建同一判据。
     _foldersExpanded = _currentFolder != null
@@ -2592,6 +2667,7 @@ class _MainFavoritesPageState extends State<MainFavoritesPage> with SingleTicker
                           expandedHeight: height - _kNetworkSourcesExpandedReserved,
                           onReorder: (keys) => unawaited(_saveNetworkSourceOrder(keys)),
                           onTapSource: _openNetworkSource,
+                          onTravel: (travel) => _panelTravel = travel,
                         ),
                       ],
                     )),
@@ -4290,13 +4366,24 @@ class _FavoriteGroupsReorderPageState
   }
 }
 
-/// 仅在启用的区域接管上滑。向下起手时，外层收藏夹列表仍可滚回顶部。
+/// 仅在启用的区域接管上滑；收起态还可在「外层在顶部」时下拉展开。
+/// 滚到中间时向下起手仍归外层收藏夹列表滚动。
 /// 一旦已接手，反向滑动仍更新进度，不把手势交回外层。
 class _PanelDrag extends VerticalDragGestureRecognizer {
+  /// 收起态允许「顶部下拉展开」；展开态操作行只接上滑，恒为 false。
+  bool allowDownward = false;
+
+  /// 外层收藏夹列表此刻是否在顶部（只有这时下拉才算展开）。
+  bool Function()? canPullDownFromTop;
+
   @override
   bool hasSufficientGlobalDistanceToAccept(
       PointerDeviceKind kind, double? touchSlop) {
-    return -globalDistanceMoved > computeHitSlop(kind, gestureSettings);
+    final slop = computeHitSlop(kind, gestureSettings);
+    if (-globalDistanceMoved > slop) return true;
+    return allowDownward &&
+        globalDistanceMoved > slop &&
+        (canPullDownFromTop?.call() ?? false);
   }
 }
 
@@ -4311,6 +4398,7 @@ class _NetworkSourcesSection extends StatelessWidget {
     required this.expandedHeight,
     required this.onReorder,
     required this.onTapSource,
+    this.onTravel,
   });
 
   final bool expanded;
@@ -4323,6 +4411,10 @@ class _NetworkSourcesSection extends StatelessWidget {
   final double expandedHeight;
   final void Function(List<String>) onReorder;
   final void Function(ComicSource) onTapSource;
+
+  /// 布局时回填「展开 − 收起」的高度差（dp），供拖动按 1:1 换算进度。
+  /// 只在 build 里赋值，不调 setState。
+  final ValueChanged<double>? onTravel;
 
   /// 收起态最多显示的**行数**（用户 2026-12-11："平时就显示前三行"）。
   ///
@@ -4397,6 +4489,8 @@ class _NetworkSourcesSection extends StatelessWidget {
     return LayoutBuilder(builder: (context, constraints) {
       final collapsed = _collapsedHeight(constraints.maxWidth, sources.length);
       final full = math.max(0.0, expandedHeight);
+      final travel = full - collapsed;
+      if (travel > 1) onTravel?.call(travel);
       return AnimatedBuilder(
         animation: progress,
         builder: (context, child) => SizedBox(

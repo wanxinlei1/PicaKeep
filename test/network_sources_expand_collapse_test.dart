@@ -397,6 +397,11 @@ void main() {
     // 触摸阈值是物理像素，DPR 3 的 24px 对应 Android 上的 8dp。
     // 无组库时下方只有加载占位，父级限高保证外层真的可以滚动，
     // 让真实 Scrollable 与网络区竞争手势（长收藏夹列表走同一条路径）。
+    //
+    // 高度 410 而不是更矮的 390：1:1 跟手后行程 = 展开 − 收起的高度差，
+    // 390 时它只剩 32dp、短于 40dp 展开阈值（必须拖满/封顶才展开，测不出
+    // 「过半」语义）；410 时行程 52dp（high=216），且外层仍可滚
+    // （maxScrollExtent=26dp > 16）。
     Future<ScrollableState> pumpAndroid(WidgetTester tester) async {
       installSources(30);
       _size(tester, const Size(360, 720), dpr: 3);
@@ -407,7 +412,7 @@ void main() {
         home: Scaffold(
           // 顶栏中心距屏幕顶边 80dp，可完整上滑 64dp。
           appBar: AppBar(),
-          body: const SizedBox(height: 390, child: MainFavoritesPage()),
+          body: const SizedBox(height: 410, child: MainFavoritesPage()),
         ),
       ));
       await settlePanel(tester);
@@ -421,27 +426,39 @@ void main() {
 
     // tester.drag 的首步可能同时越过 8dp 和 Flutter 默认的 18dp，
     // 无法暴露外层先认领触摸。逐帧移动 4dp，12dp 时应已跟手。
+    // 拖动跟手从 accept 时刻起算（DragStartBehavior.start）：accept 那一帧不
+    // 补发位移，下一帧才第一次看到高度变化。阈值前的位移不计入进度，展开阈值
+    // 40dp 是「accept 之后」的生效距离。设备阈值有两套：pumpAndroid 设了
+    // 8dp，pumpPage 是默认 18dp——按实测 slop 推算 accept 的帧。
     Future<double> slide(WidgetTester tester, Offset start, int dy,
-        {bool movesPanel = true}) async {
+        {bool movesPanel = true,
+        PointerDeviceKind kind = PointerDeviceKind.touch}) async {
       expect(start.dy + dy, greaterThan(0), reason: '整段触摸要留在屏幕内');
-      final closing = expandedList.evaluate().isNotEmpty;
       final touch =
-          await tester.startGesture(start, kind: PointerDeviceKind.touch);
+          await tester.startGesture(start, kind: kind);
       const frame = Duration(milliseconds: 10);
       final frames = dy.abs() ~/ 4;
       final before = sectionHeight(tester);
+      // 设备没设 touchSlop 时用 Flutter 的默认值 18dp（kTouchSlop）。
+      final slop =
+          MediaQuery.gestureSettingsOf(tester.element(section)).touchSlop ??
+              18.0;
+      final acceptAt = slop ~/ 4 + 1;
+      var firstMove = -1;
       for (var i = 1; i <= frames; i++) {
         await touch.moveBy(Offset(0, dy.sign * 4.0), timeStamp: frame * i);
         await tester.pump(frame);
-        if (i == 3) {
-          final expected = !movesPanel
-              ? equals(before)
-              : closing
-                  ? lessThan(before)
-                  : greaterThan(before);
-          expect(sectionHeight(tester), expected,
-              reason: '越过设备阈值时就应判定手势归属，松手前检查高度');
+        final height = sectionHeight(tester);
+        if (movesPanel) {
+          if (firstMove < 0 && height != before) firstMove = i;
+        } else {
+          expect(height, before, reason: '整段手势都不应带动面板高度');
         }
+      }
+      if (movesPanel) {
+        expect(firstMove, acceptAt + 1,
+            reason: '每帧 4dp、设备阈值 $slop dp：第 $acceptAt 帧 accept 且不补发'
+                '位移，第 ${acceptAt + 1} 帧才应开始跟手；实测首动帧 $firstMove');
       }
       final moving = sectionHeight(tester);
       await touch.up(timeStamp: frame * (frames + 1));
@@ -469,15 +486,18 @@ void main() {
           '列间隙' => tester.getCenter(section),
           _ => tester.getCenter(find.text(origin).hitTestable()),
         };
-        // 普通短滑 64dp / 160ms，低于快速甩动速度；部分起点走长上滑。
-        final opening = await slide(tester, start, origin == '测试源3' ? -104 : -64);
+        // 普通短滑 56dp / 140ms，低于快速甩动速度。1:1 行程 52dp：56dp 里
+        // accept 前 12dp 被吃掉 → 生效 44dp（0.846），未顶到 1.0，松手前能验到
+        // 「已在中间、未到顶」。
+        final opening = await slide(tester, start, -56);
         final high = sectionHeight(tester);
         expect(opening, inExclusiveRange(low, high));
         expect(expandedList, findsOneWidget);
         expect(outer.position.pixels, outer.position.minScrollExtent);
         expect(find.text('测试源6').hitTestable(), findsOneWidget);
+        // 上滑 56dp：accept 前 12dp 不算，生效 44dp → 进度 1−44/52=0.154 < 0.5。
         final closing =
-            await slide(tester, tester.getCenter(action('排序')), -104);
+            await slide(tester, tester.getCenter(action('排序')), -56);
         expect(closing, inExclusiveRange(low, high));
         expect(sectionHeight(tester), low);
         expect(expandedList, findsNothing);
@@ -507,16 +527,40 @@ void main() {
       expect(outer.position.pixels, outer.position.minScrollExtent);
     });
 
-    testWidgets('Android 8dp：顶栏和网络标题下滑不展开', (tester) async {
+    testWidgets('Android 8dp：外层在顶部时，从顶栏 / 网络标题 / 网络源下拉都跟手展开',
+        (tester) async {
       await pumpAndroid(tester);
       final low = sectionHeight(tester);
-      for (final origin in [header, find.text('网络')]) {
-        final moving = await slide(tester, tester.getCenter(origin), 96,
-            movesPanel: false);
-        expect(moving, low);
-        expect(sectionHeight(tester), low);
+      for (final origin in [header, find.text('网络'), find.text('测试源4')]) {
+        // 下拉 56dp：accept 前 12dp 不算，生效 44dp → 0.846 > 40/52≈0.769。
+        final opening = await slide(tester, tester.getCenter(origin), 56);
+        final high = sectionHeight(tester);
+        expect(opening, inExclusiveRange(low, high),
+            reason: '顶部下拉越过阈值就应跟手变高，松手前检查');
+        expect(expandedList, findsOneWidget, reason: '顶部下拉 56dp 应展开');
+        expect(find.text('测试源6').hitTestable(), findsOneWidget);
+        // 用操作行上滑收起来复位，再测下一个起点。
+        await slide(tester, tester.getCenter(action('排序')), -56);
         expect(expandedList, findsNothing);
+        expect(sectionHeight(tester), low);
       }
+    });
+
+    testWidgets('Android 8dp：外层滚到中间时，从网络源下拉只滚回顶部、不展开',
+        (tester) async {
+      final outer = await pumpAndroid(tester);
+      final low = sectionHeight(tester);
+      // 先滚到中间（不是顶部）：此时下拉应归外层滚动，网络区不抢手势。
+      outer.position.jumpTo(outer.position.maxScrollExtent);
+      await tester.pump();
+      expect(outer.position.pixels, greaterThan(0));
+      final down = await slide(tester, tester.getCenter(find.text('测试源4')), 96,
+          movesPanel: false);
+      expect(down, low, reason: '下拉滚动期间面板高度不得变化');
+      expect(sectionHeight(tester), low);
+      expect(expandedList, findsNothing, reason: '滚到中间时下拉只滚动，不展开');
+      expect(outer.position.pixels, outer.position.minScrollExtent,
+          reason: '下拉应先正常滚回顶部');
     });
 
     testWidgets('无网络源时没有展开入口，保留新建收藏夹', (tester) async {
@@ -542,7 +586,11 @@ void main() {
       ];
       const labels = ['收起', '搜索', '排序', '更新信息', '档位'];
       for (var i = 0; i < starts.length; i++) {
-        await tester.drag(starts[i], const Offset(0, -64));
+        // 逐帧 4dp 上滑 72dp：默认 18dp 阈值下 accept 前 20dp 不计进度
+        // （DragStartBehavior.start），生效 52dp 越过 40dp 展开阈值。
+        // 单次大位移的 tester.drag 在 accept 后没有下一帧 move，进度不会变——
+        // 真机触摸是逐帧的，这里用 slide 模拟。
+        await slide(tester, tester.getCenter(starts[i]), -72);
         await settlePanel(tester);
         expect(expandedList, findsOneWidget, reason: '从起点 $i 上滑应展开');
         expect(find.text('测试源7').hitTestable(), findsOneWidget);
@@ -550,7 +598,8 @@ void main() {
         expect(row.actions.map((a) => a.label), labels);
         expect(row.actions.map((a) => a.enabled), [true, false, true, false, false]);
         expect(row.actions.first.icon, Icons.keyboard_arrow_up);
-        await tester.drag(action(labels[i]), const Offset(0, -130));
+        // 上滑 230dp：accept 前 20dp 不算，生效 210dp → 1−210/366=0.426 < 0.5。
+        await slide(tester, tester.getCenter(action(labels[i])), -230);
         await settlePanel(tester);
         expect(action('新建'), findsOneWidget, reason: '从「${labels[i]}」上滑应收起');
         expect(tester.widget<NetworkSourcesReorderList>(sourceList).flashToken, 0,
@@ -572,35 +621,117 @@ void main() {
       expect(expandedList, findsOneWidget, reason: '顶栏点击不应收起网络区');
       final gap = Offset.lerp(tester.getCenter(action('搜索')),
           tester.getCenter(action('排序')), 0.5)!;
-      await tester.dragFrom(gap, const Offset(0, -140));
+      // 1:1 下要过半才算收起：上滑 240dp → 生效 220dp → 1−220/422=0.479 < 0.5。
+      await slide(tester, gap, -240);
       await settlePanel(tester);
       expect(action('新建'), findsOneWidget);
     });
 
-    testWidgets('网络源上滑跟手按比例放大，停在中间保持不动，下拉回起点不切换', (tester) async {
+    testWidgets('网络源上滑 1:1 跟手，停在中间保持不动，下拉回起点不切换', (tester) async {
       installSources(8);
       await pumpPage(tester);
       final low = sectionHeight(tester);
       await toggle(tester);
       final high = sectionHeight(tester);
+      expect(high - low, 422,
+          reason: '1:1 的行程 = 展开 − 收起的高度差（420×780 无 AppBar：586−164=422dp）');
       await toggle(tester);
       final drag = await tester.startGesture(tester.getCenter(find.text('测试源4')));
-      await drag.moveBy(const Offset(0, -55));
-      await tester.pump();
+      // 逐帧 4dp 上滑 19 步（76dp）：默认 18dp 阈值下第 5 步（20dp）accept，
+      // 之后 56dp 生效。1:1：手指走 56dp，高度就涨 56dp（不再乘行程比）。
+      for (var i = 1; i <= 19; i++) {
+        await drag.moveBy(const Offset(0, -4),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
       final mid = sectionHeight(tester);
-      expect(mid, closeTo(low + (high - low) / 3, 8));
+      expect(mid, closeTo(low + 56, 0.5),
+          reason: '1:1：生效 56dp 应让高度从 $low 涨到 ${low + 56}，实测 $mid');
       await tester.pump(const Duration(milliseconds: 600));
       expect(sectionHeight(tester), mid);
       await drag.moveBy(const Offset(0, -70));
       await tester.pump();
-      expect(sectionHeight(tester), greaterThan((high + low) / 2));
-      await drag.moveBy(const Offset(0, 125));
+      // 累计生效 126dp（76 + 70 − 20 阈值）：高度 = low + 126。
+      expect(sectionHeight(tester), closeTo(low + 126, 1));
+      // 往下拖过起手点 4dp：进度 clamp 回 0（跟手期间不越界到过冲区）。
+      await drag.moveBy(const Offset(0, 150));
       await tester.pump();
       expect(sectionHeight(tester), closeTo(low, 1));
       await drag.up();
       await settlePanel(tester);
       expect(action('新建'), findsOneWidget);
       expect(sectionHeight(tester), low);
+      expect(savedOrders, isEmpty);
+    });
+
+    testWidgets('展开态操作行逐帧上滑：accept 帧不跳段，之后每 4dp 跟 4dp（1:1）',
+        (tester) async {
+      installSources();
+      await pumpPage(tester, withAppBar: true);
+      await toggle(tester);
+      final high = sectionHeight(tester);
+      await toggle(tester);
+      final low = sectionHeight(tester);
+      await toggle(tester);
+      expect(sectionHeight(tester), high, reason: '从展开态开始逐帧上滑');
+
+      // 每步 4dp：默认触摸阈值 18dp，第 5 步（20dp）才 accept。旧实现
+      // dragStartBehavior=down 会在 accept 那一帧补发一次 onUpdate，把 accept
+      // 前攒的 20dp 一次算进进度 ⇒ 高度一帧掉约 45dp，观感就是「先不动、再
+      // 啪地掉一大段」。start 行为不补发，accept 后手指每走 4dp、高度降 4dp
+      // （1:1，行程 = 366dp = 展开 − 收起）。
+      const step = 4.0;
+      const expectedStep = step; // 1:1：4dp 手指 = 4dp 高度
+      final touch = await tester.startGesture(tester.getCenter(action('搜索')),
+          kind: PointerDeviceKind.touch);
+      final heights = <double>[sectionHeight(tester)];
+      for (var i = 1; i <= 12; i++) {
+        await touch.moveBy(const Offset(0, -step),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+        heights.add(sectionHeight(tester));
+      }
+      final drops = <double>[
+        for (var i = 1; i < heights.length; i++) heights[i - 1] - heights[i],
+      ];
+      final shown = drops.map((d) => d.toStringAsFixed(1)).toList();
+      expect(drops.every((d) => d <= expectedStep * 1.5), isTrue,
+          reason: '每 4dp 应只降约 ${expectedStep.toStringAsFixed(1)}dp，'
+              '不得一帧掉一大段；实测逐帧下降 $shown（high=$high, low=$low）');
+
+      // accept 之后必须「每帧都按 1:1 走」：第一帧有位移后，后续每帧都应接近
+      // expectedStep，不能某帧大、某帧 0（感观上就是忽快忽慢）。
+      final firstMove = drops.indexWhere((d) => d > 1);
+      expect(firstMove, isNonNegative, reason: '上滑过阈值后必须开始跟手：$shown');
+      for (var i = firstMove; i < drops.length; i++) {
+        expect(drops[i], closeTo(expectedStep, 1.5),
+            reason: '第 ${i + 1} 帧下降 ${drops[i].toStringAsFixed(1)}dp，'
+                '应约 ${expectedStep.toStringAsFixed(1)}dp；逐帧 $shown');
+      }
+
+      // 12 步 = 48dp：accept 后生效 32dp，远没到半程 183dp、速度也不足
+      // （400dp/s < 700）→ 松手弹回展开。
+      await touch.up(timeStamp: const Duration(milliseconds: 130));
+      await settlePanel(tester);
+      expect(sectionHeight(tester), high, reason: '未过半且无甩速应回弹到展开态');
+      expect(expandedList, findsOneWidget);
+
+      // 再逐帧拖过一半：56 步 = 224dp，accept 后走了 204dp > 183dp（0.5×366）
+      // → 松手收起。
+      final close = await tester.startGesture(tester.getCenter(action('搜索')),
+          kind: PointerDeviceKind.touch);
+      for (var i = 1; i <= 56; i++) {
+        await close.moveBy(const Offset(0, -step),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(sectionHeight(tester), lessThan((high + low) / 2),
+          reason: '慢慢拖过一半时高度应已低于中位');
+      await close.up(timeStamp: const Duration(milliseconds: 290));
+      await settlePanel(tester);
+      expect(sectionHeight(tester), low, reason: '拖过一半松手应吸附到收起');
+      expect(expandedList, findsNothing);
+      expect(action('新建'), findsOneWidget);
       expect(savedOrders, isEmpty);
     });
 
@@ -616,16 +747,86 @@ void main() {
       expect(expandedList, findsOneWidget);
       final high = sectionHeight(tester);
       final drag = await tester.startGesture(tester.getCenter(action('搜索')));
-      await drag.moveBy(const Offset(0, -50));
-      await tester.pump();
+      // 逐帧 10×5dp = 50dp：accept 20dp，生效 30dp → 半程以下、速度 500dp/s 也不足。
+      for (var i = 1; i <= 10; i++) {
+        await drag.moveBy(const Offset(0, -5),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
       expect(sectionHeight(tester), inExclusiveRange(low, high));
-      await drag.up();
+      await drag.up(timeStamp: const Duration(milliseconds: 110));
       await settlePanel(tester);
       expect(sectionHeight(tester), high, reason: '上滑未到一半也没有速度，应弹回');
       await tester.fling(action('排序'), const Offset(0, -48), 1400);
       await settlePanel(tester);
       expect(sectionHeight(tester), low);
       expect(hint, findsNothing);
+    });
+
+    testWidgets('滑动松手后的收尾有弹性：320ms easeOutBack 过冲后回落',
+        (tester) async {
+      installSources();
+      await pumpPage(tester, withAppBar: true);
+      await toggle(tester);
+      final high = sectionHeight(tester);
+      await toggle(tester);
+      final low = sectionHeight(tester);
+      await toggle(tester);
+
+      // 慢慢上滑越过半程：56 步 = 224dp，默认 18dp 阈值下 accept 20dp 后生效
+      // 204dp → 进度 1−204/366=0.443，松手 → 吸附收起；收尾 320ms easeOutBack
+      // 会压到 low 以下（过冲）再回落。
+      final close = await tester.startGesture(tester.getCenter(action('搜索')));
+      for (var i = 1; i <= 56; i++) {
+        await close.moveBy(const Offset(0, -4),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(sectionHeight(tester), lessThan((high + low) / 2),
+          reason: '拖过一半后高度应低于中位');
+      await close.up(timeStamp: const Duration(milliseconds: 570));
+      final closing = <double>[];
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        closing.add(sectionHeight(tester));
+      }
+      final lowest = closing.reduce((a, b) => a < b ? a : b);
+      expect(lowest, lessThan(low - 4),
+          reason: '收起收尾应过冲（低于 low=$low）再回落，实测最低 $lowest：'
+              '${closing.map((h) => h.toStringAsFixed(1)).toList()}');
+      expect(sectionHeight(tester), low, reason: '320ms 后落回收起高度');
+      expect(expandedList, findsNothing);
+
+      // 收起后操作行退出拖拽区（收起态操作行不接管），点悬浮按钮重新展开，
+      // 再测回弹方向。
+      await toggle(tester);
+      expect(sectionHeight(tester), high);
+
+      // 展开态回弹方向同理：40 步 = 160dp，accept 20dp 后生效 140dp → 进度
+      // 1−140/366=0.617 ≥ 0.5（没拖过一半），慢拖 400dp/s 也无甩速 → 按半程
+      // 判定弹回展开（高度 530−140=390，高于中位 347）；easeOutBack 会越过
+      // high 再回落。
+      final bounce = await tester.startGesture(tester.getCenter(action('搜索')));
+      for (var i = 1; i <= 40; i++) {
+        await bounce.moveBy(const Offset(0, -4),
+            timeStamp: Duration(milliseconds: 10 * i));
+        await tester.pump(const Duration(milliseconds: 10));
+      }
+      expect(sectionHeight(tester), greaterThan((high + low) / 2),
+          reason: '未拖过一半：进度 0.617 ≥ 0.5，高度 164+0.617×366=390 > 中位 347');
+      await bounce.up(timeStamp: const Duration(milliseconds: 410));
+      final bouncing = <double>[];
+      for (var i = 0; i < 24; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        bouncing.add(sectionHeight(tester));
+      }
+      final highest = bouncing.reduce((a, b) => a > b ? a : b);
+      expect(highest, greaterThan(high + 4),
+          reason: '回弹收尾应过冲（高于 high=$high）再回落，实测最高 $highest：'
+              '${bouncing.map((h) => h.toStringAsFixed(1)).toList()}');
+      expect(sectionHeight(tester), high, reason: '320ms 后落回展开高度');
+      expect(expandedList, findsOneWidget);
+      expect(tester.takeException(), isNull, reason: '过冲不得溢出布局报错');
     });
 
     testWidgets('只有三个源时，桌面鼠标仍可上滑展开、从操作行上滑收起', (tester) async {
@@ -637,7 +838,9 @@ void main() {
       await settlePanel(tester);
       expect(sectionHeight(tester), greaterThan(low));
       expect(expandedList, findsOneWidget);
-      await tester.drag(action('排序'), const Offset(0, -130),
+      // 鼠标 drag 的 20dp 预备位移被 accept 吃掉：-260 → 生效 240dp →
+      // 1−240/422=0.431 < 0.5，过半才收起（1:1 下要比原 -130 拖得更远）。
+      await tester.drag(action('排序'), const Offset(0, -260),
           kind: PointerDeviceKind.mouse);
       await settlePanel(tester);
       expect(sectionHeight(tester), low);
@@ -1242,4 +1445,3 @@ void main() {
     });
   });
 }
-
