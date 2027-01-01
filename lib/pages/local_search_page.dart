@@ -140,7 +140,10 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
   }
 
   void _onCoverSourcesChanged() {
+    // 定位目标页可能覆盖在当前搜索页上方；多选期间保留结果快照与勾选，
+    // 避免底层数据/服务广播清空多选并卸载定位会话。
     if (!mounted ||
+        _selecting ||
         _editing ||
         _searchController.lastSubmittedKeyword == null) {
       return;

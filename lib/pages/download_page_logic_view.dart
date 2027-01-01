@@ -271,6 +271,10 @@ extension DownloadPageLogicView on DownloadPageLogic {
       _searchController.reset();
       keyword = '';
       find();
+      if (_pendingRefreshAfterSelection) {
+        _pendingRefreshAfterSelection = false;
+        unawaited(_refreshFromNotifier());
+      }
     }
     update();
   }

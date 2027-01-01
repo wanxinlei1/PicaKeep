@@ -29,6 +29,11 @@ extension DownloadPageLogicLoading on DownloadPageLogic {
     if (_isRefreshingFromLocalData || _isDeletingItems) {
       return;
     }
+    // 搜索多选/定位期间延后刷新，避免底层数据广播清空勾选并卸载定位器。
+    if (searchMode && selecting) {
+      _pendingRefreshAfterSelection = true;
+      return;
+    }
     _isRefreshingFromLocalData = true;
     try {
       loading = true;

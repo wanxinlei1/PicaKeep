@@ -446,27 +446,33 @@ class _PickerState extends State<_Picker> {
                 : _folders
                     ? _folderGrid()
                     : _works(),
-        floatingActionButton: MediaQuery.viewInsetsOf(context).bottom > 0
-            ? null
-            : Column(
-                mainAxisSize: MainAxisSize.min,
-                crossAxisAlignment: CrossAxisAlignment.end,
-                children: [
-                    if (filter.isNotEmpty)
-                      SearchLocationLauncher(
-                          results: filter, favoriteFolder: _folder),
-                    LibrarySourceSwitcher<_Source>(
-                      values: _Source.values,
-                      current: _source,
-                      label: (s) => s.label,
-                      icon: (s) => s.icon,
-                      total: count,
-                      count: (s) =>
-                          _selected.values.where((x) => x.source == s).length,
-                      bottomPadding: 0,
-                      onChanged: _navigate,
-                    ),
-                  ]),
+        floatingActionButton: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.end,
+            children: [
+              if (filter.isNotEmpty)
+                Padding(
+                  padding:
+                      const EdgeInsets.only(right: illustViewSwitcherEdgeInset),
+                  child: SearchLocationLauncher(
+                      results: filter, favoriteFolder: _folder),
+                ),
+              Visibility(
+                visible: MediaQuery.viewInsetsOf(context).bottom == 0,
+                maintainState: true,
+                child: LibrarySourceSwitcher<_Source>(
+                  values: _Source.values,
+                  current: _source,
+                  label: (s) => s.label,
+                  icon: (s) => s.icon,
+                  total: count,
+                  count: (s) =>
+                      _selected.values.where((x) => x.source == s).length,
+                  bottomPadding: 0,
+                  onChanged: _navigate,
+                ),
+              ),
+            ]),
         bottomNavigationBar: SafeArea(
           minimum: const EdgeInsets.all(12),
           child: FilledButton(

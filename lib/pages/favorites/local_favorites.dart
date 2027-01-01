@@ -2828,9 +2828,24 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     _scheduleLocation();
   }
 
+  bool _matchesLocationTarget(FavoriteItem item, SearchLocationTarget target) {
+    if (item.target != target.target || target.typeKey == null) return false;
+    return ComicSourceTypeRegistry.canonicalIdentityOf(
+          SourceTypeDomain.favorite,
+          item.type.key,
+        ) ==
+        ComicSourceTypeRegistry.canonicalIdentityOf(
+          SourceTypeDomain.favorite,
+          target.typeKey!,
+        );
+  }
+
   void _scheduleLocation() {
     final session = widget.location;
-    if (_loading || session == null || !session.busy ||
+    if (_loading ||
+        _selecting ||
+        session == null ||
+        !session.busy ||
         session.serial == _locationSerial) {
       return;
     }
@@ -2842,13 +2857,16 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   }
 
   Future<void> _revealLocation(SearchLocationSession session, int serial) async {
-    bool current() => mounted && identical(widget.location, session) &&
-        session.busy && session.serial == serial;
+    bool current() =>
+        mounted &&
+        !_selecting &&
+        identical(widget.location, session) &&
+        session.busy &&
+        session.serial == serial;
     if (!current()) return;
     final target = session.current;
     final comics = _displayComics;
-    final index = comics.indexWhere((item) =>
-        item.type.key == target.typeKey && item.target == target.target);
+    final index = comics.indexWhere((item) => _matchesLocationTarget(item, target));
     if (index < 0) {
       session.complete(serial, missing: true);
       return;
@@ -2856,12 +2874,13 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
 
     final key = _locationKey(comics[index]);
     final metrics = _localFavoriteGridDelegate().resolveMetrics(_gridCrossAxisExtent);
+    final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final revealed = await revealLazyItem(
       controller: _scrollController,
       index: index,
       itemCount: comics.length,
       exactOffset: 4.0 + (index ~/ metrics.crossAxisCount) * metrics.mainAxisStride,
-      duration: MediaQuery.disableAnimationsOf(context)
+      duration: reducedMotion
           ? Duration.zero
           : const Duration(milliseconds: 220),
       targetKey: key,
@@ -2869,12 +2888,11 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
       contextOf: () => _locationKeys.contextFor(key),
     );
     if (!current()) return;
-    if (!revealed || !_locationKeys.isBuilt(key)) {
-      session.complete(serial, missing: true);
-      return;
+    if (revealed && _locationKeys.isBuilt(key) && !reducedMotion) {
+      _locationHighlight.flash(key);
     }
-    _locationHighlight.flash(key);
-    session.complete(serial);
+    // 只有条目确实不在列表中（index < 0）才视为失效移除；手势打断滚动只结束 busy。
+    session.complete(serial, missing: false);
   }
 
   String _locationKey(FavoriteItem item) =>
@@ -2882,9 +2900,10 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
 
   Widget _highlightTarget(FavoriteItem item, Widget child) {
     final session = widget.location;
-    if (session == null || session.length == 0 ||
-        item.type.key != session.current.typeKey ||
-        item.target != session.current.target) {
+    if (session == null ||
+        session.length == 0 ||
+        session.index < 0 ||
+        !_matchesLocationTarget(item, session.current)) {
       return child;
     }
     final key = _locationKey(item);
@@ -2975,29 +2994,38 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
 
   Future<void> _loadComics() async {
     final request = ++_loadRequest;
-    await _favManager.init();
-    final localLibraryManager = LocalLibraryManager();
-    if (await localLibraryManager.shouldUseDirectCurrentDownloadManager()) {
-      await DownloadManager().init();
-    }
-    await localLibraryManager.ensureLoaded();
-    final comics = _favManager.getAllComics(widget.folderName);
-    final readingHistoryById = await _loadFavoriteReadingHistory(comics);
-    // 初次加载同时等排序偏好，避免刚定位完又被异步排序把目标挪走。
-    final initialSort = await _initialSort;
-    if (!mounted || request != _loadRequest) return;
-    LocalFavoriteTile.clearDisplayCaches();
-    setState(() {
-      if (_loading && _sort == LocalFavoritesSort.defaultOrder) _sort = initialSort;
-      _comics = comics;
-      _readingHistoryById = readingHistoryById;
-      _loading = false;
-      if (_selecting) {
-        _selected.clear();
-        _selecting = false;
+    try {
+      await _favManager.init();
+      final localLibraryManager = LocalLibraryManager();
+      if (await localLibraryManager.shouldUseDirectCurrentDownloadManager()) {
+        await DownloadManager().init();
       }
-    });
-    _scheduleLocation();
+      await localLibraryManager.ensureLoaded();
+      final comics = _favManager.getAllComics(widget.folderName);
+      final readingHistoryById = await _loadFavoriteReadingHistory(comics);
+      // 初次加载同时等排序偏好，避免刚定位完又被异步排序把目标挪走。
+      final initialSort = await _initialSort;
+      if (!mounted || request != _loadRequest) return;
+      LocalFavoriteTile.clearDisplayCaches();
+      setState(() {
+        if (_loading && _sort == LocalFavoritesSort.defaultOrder) _sort = initialSort;
+        _comics = comics;
+        _readingHistoryById = readingHistoryById;
+        _loading = false;
+        if (_selecting) {
+          _selected.clear();
+          _selecting = false;
+        }
+      });
+      _scheduleLocation();
+    } catch (_) {
+      if (!mounted || request != _loadRequest) return;
+      setState(() => _loading = false);
+      final session = widget.location;
+      if (session != null && session.busy) {
+        session.complete(session.serial, missing: false);
+      }
+    }
   }
 
   int get _selectedNum => _selected.length;
@@ -3182,17 +3210,18 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
             ),
         ],
       ),
-      floatingActionButton: _comics.isNotEmpty
+      floatingActionButton: (_comics.isNotEmpty || (!_selecting && widget.location != null))
           ? Column(
               mainAxisSize: MainAxisSize.min,
               children: [
                 if (!_selecting && widget.location != null)
                   SearchLocationNavigation(session: widget.location!),
-                FloatingActionButton.small(
-                  heroTag: 'fav_select',
-                  onPressed: _toggleSelectMode,
-                  child: Icon(_selecting ? Icons.close : Icons.checklist),
-                ),
+                if (_comics.isNotEmpty)
+                  FloatingActionButton.small(
+                    heroTag: widget.location == null ? 'fav_select' : null,
+                    onPressed: _toggleSelectMode,
+                    child: Icon(_selecting ? Icons.close : Icons.checklist),
+                  ),
               ],
             )
           : null,
@@ -3233,7 +3262,8 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                             controller: _scrollController,
                             physics: const ClampingScrollPhysics(),
                             padding: EdgeInsets.only(
-                              bottom: (widget.location?.length ?? 0) > 1 ? 220 : 80,
+                              bottom: ((widget.location?.length ?? 0) > 1 ? 220 : 80) +
+                                  MediaQuery.paddingOf(context).bottom,
                               left: 4,
                               right: 4,
                               top: 4,

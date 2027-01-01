@@ -647,6 +647,7 @@ class DownloadPageLogic extends StateController {
   int _favoriteBindingGeneration = 0;
   int _favoriteLoadsInProgress = 0;
   bool _isRefreshingFromLocalData = false;
+  bool _pendingRefreshAfterSelection = false;
   bool _isDeletingItems = false;
   int _deleteProgressCurrent = 0;
   int _deleteProgressTotal = 0;
@@ -677,6 +678,10 @@ class DownloadPageLogic extends StateController {
       selected[i] = false;
     }
     update();
+    if (_pendingRefreshAfterSelection) {
+      _pendingRefreshAfterSelection = false;
+      unawaited(_refreshFromNotifier());
+    }
   }
 
   @override
@@ -1535,7 +1540,7 @@ class _DownloadPageState extends State<DownloadPage>
   /// 「添加至本地收藏」FAB；两个 FAB 必须给不同的 `heroTag`，否则同屏 Hero 冲突。
   Widget _buildFAB(BuildContext context, DownloadPageLogic logic) {
     final deleteOrSelectFab = FloatingActionButton(
-      heroTag: 'download-delete-fab',
+      heroTag: widget.location == null ? 'download-delete-fab' : null,
       enableFeedback: true,
       onPressed: logic.isDeleteOperationRunning
           ? null

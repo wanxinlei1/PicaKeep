@@ -1,5 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/foundation/download_model.dart';
+import 'package:picakeep/foundation/local_search_data_source.dart';
 import 'package:picakeep/pages/search_location.dart';
 
 void main() {
@@ -32,6 +34,9 @@ void main() {
         home: Scaffold(
             floatingActionButton: SearchLocationNavigation(session: session))));
     expect(find.text('1/2'), findsOneWidget);
+    expect(find.byTooltip('定位上一条'), findsOneWidget);
+    expect(find.byTooltip('定位下一条'), findsOneWidget);
+    expect(find.bySemanticsLabel('第 1 条，共 2 条'), findsOneWidget);
     session.complete(session.serial);
     await tester.pump();
     await tester.tap(find.byIcon(Icons.keyboard_arrow_up));
@@ -52,6 +57,69 @@ void main() {
     expect(find.byIcon(Icons.my_location), findsOneWidget);
     await show(['b', 'a']);
     expect(find.text('—/2'), findsOneWidget);
+    expect(find.bySemanticsLabel('共 2 条待定位'), findsOneWidget);
     expect(find.byIcon(Icons.my_location), findsNothing);
+  });
+
+  testWidgets('129：local_album/local_archive/Pixiv 下载项被排除在已下载定位外',
+      (tester) async {
+    final album = LocalSearchResult(
+      title: '相册',
+      author: '',
+      sourceLabel: '本地',
+      downloadItem: CustomDownloadedItem(
+        downloadedEps: const [1],
+        id: 'local_album::1',
+        name: '相册',
+        subTitle: '',
+        tags: const [],
+        sourceKey: 'local',
+        sourceName: '本地',
+        cover: '',
+        comicId: '1',
+      ),
+    );
+    final archive = LocalSearchResult(
+      title: '归档',
+      author: '',
+      sourceLabel: '本地',
+      downloadItem: CustomDownloadedItem(
+        downloadedEps: const [1],
+        id: 'local_archive::2',
+        name: '归档',
+        subTitle: '',
+        tags: const [],
+        sourceKey: 'local',
+        sourceName: '本地',
+        cover: '',
+        comicId: '2',
+      ),
+    );
+    final pixiv = LocalSearchResult(
+      title: 'Pixiv 插画',
+      author: '',
+      sourceLabel: 'Pixiv',
+      downloadItem: CustomDownloadedItem(
+        downloadedEps: const [1],
+        id: 'pixiv12345',
+        name: 'Pixiv 插画',
+        subTitle: '',
+        tags: const [],
+        sourceKey: 'pixiv',
+        sourceName: 'Pixiv',
+        cover: '',
+        comicId: '12345',
+      ),
+    );
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        floatingActionButton: SearchLocationLauncher(
+          results: [album, archive, pixiv],
+        ),
+      ),
+    ));
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pumpAndSettle();
+    expect(find.text('没有可定位的作品'), findsOneWidget);
   });
 }

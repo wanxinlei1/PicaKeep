@@ -102,6 +102,7 @@ extension _DownloadSearchLocation on _DownloadPageState {
     }
     final found = reached && _locationKeys.isBuilt(id);
     if (found && !reducedMotion) _locationHighlights.flash(id);
-    session.complete(serial, missing: !found);
+    // 只有条目确实不在列表中（index < 0）才视为失效移除；手势打断滚动只结束 busy。
+    session.complete(serial, missing: false);
   }
 }

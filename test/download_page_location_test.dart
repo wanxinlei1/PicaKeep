@@ -6,6 +6,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:image/image.dart' as image;
 import 'package:picakeep/base.dart';
 import 'package:picakeep/components/operation_queue_feedback/operation_queue_highlight.dart';
+import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/state_controller.dart';
 import 'package:picakeep/pages/download_page.dart';
@@ -161,6 +162,113 @@ void main() {
     expect(original.selected[5], isTrue);
     expect(original.selected[2], isTrue);
     expect(scroll.pixels, 480);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：减弱动画下滚动到位不闪烁，且远程根页隐藏定位按钮', (tester) async {
+    final session = SearchLocationSession(const [
+      SearchLocationTarget.download('jm120'),
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      home: MediaQuery(
+        data: const MediaQueryData(disableAnimations: true),
+        child: DownloadPage(location: session),
+      ),
+    ));
+    await tester.pump();
+    seed();
+    await tester.pump();
+    session.step(1);
+    await settleScroll(tester);
+    final card = find.byKey(const ValueKey('download-card-jm120'));
+    expect(card.hitTestable(), findsOneWidget);
+    final highlight = tester.widget<OperationQueueItemHighlight>(
+      find.ancestor(
+        of: card,
+        matching: find.byType(OperationQueueItemHighlight),
+      ),
+    );
+    expect(highlight.controller.activeKey, isNull);
+    session.dispose();
+
+    await tester.pumpWidget(
+        const MaterialApp(home: DownloadPage(remoteRootId: 'r1')));
+    await tester.pump();
+    final remote = seed();
+    remote
+      ..searchMode = true
+      ..keyword = '作品'
+      ..selecting = true
+      ..selectedNum = 1;
+    remote.selected[0] = true;
+    remote.update();
+    await tester.pump();
+    expect(find.byType(SearchLocationLauncher), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：搜索多选期间本地数据广播不清空选择，嵌套定位返回栈隔离外层 n/N',
+      (tester) async {
+    await tester
+        .pumpWidget(const MaterialApp(home: DownloadPage(forceLocal: true)));
+    await tester.pump();
+    final logicA = seed();
+    logicA
+      ..searchMode = true
+      ..keyword = '作品'
+      ..selecting = true
+      ..selectedNum = 2;
+    logicA.selected[2] = true;
+    logicA.selected[5] = true;
+    logicA.update();
+    await tester.pump();
+    App.localDataVersion.value++;
+    await tester.pump();
+    expect(logicA.selectedNum, 2);
+    expect(logicA.selected[2], isTrue);
+    expect(logicA.selected[5], isTrue);
+
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down));
+    await tester.pump();
+    final logicB = seed();
+    expect(logicB, isNot(same(logicA)));
+    await settleScroll(tester);
+    expect(find.text('1/2'), findsOneWidget);
+
+    logicB
+      ..searchMode = true
+      ..keyword = '作品'
+      ..selecting = true
+      ..selectedNum = 2;
+    logicB.selected[10] = true;
+    logicB.selected[12] = true;
+    logicB.update();
+    await tester.pump();
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).last);
+    await tester.pump();
+    final logicC = seed();
+    expect(logicC, isNot(same(logicB)));
+    await settleScroll(tester);
+    expect(find.text('1/2'), findsOneWidget);
+    expect(
+        tester.widget<DownloadPage>(find.byType(DownloadPage)).location!.current.downloadId,
+        'jm10');
+
+    // C → B → A
+    await tester.binding.handlePopRoute();
+    await settleScroll(tester);
+    expect(StateController.find<DownloadPageLogic>(), same(logicB));
+    expect(logicB.keyword, '作品');
+    expect(logicB.selectedNum, 2);
+
+    await tester.binding.handlePopRoute();
+    await settleScroll(tester);
+    expect(StateController.find<DownloadPageLogic>(), same(logicA));
+    expect(logicA.keyword, '作品');
+    expect(logicA.selectedNum, 2);
+    expect(find.text('1/2'), findsOneWidget);
     await tester.pumpWidget(const SizedBox());
     expect(tester.takeException(), isNull);
   });

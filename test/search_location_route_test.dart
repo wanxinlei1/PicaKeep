@@ -13,6 +13,7 @@ import 'package:path/path.dart' as p;
 import 'package:path_provider_platform_interface/path_provider_platform_interface.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/components/comic_tile.dart';
+import 'package:picakeep/components/operation_queue_feedback/operation_queue_highlight.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/local_data_source.dart';
@@ -99,6 +100,7 @@ LocalSearchResult _match(String id, {bool both = false}) => LocalSearchResult(
 Future<void> _openPage(
   WidgetTester tester, {
   required List<LocalSearchResult> results,
+  String? favoriteFolder,
 }) async {
   tester.view.physicalSize = const Size(400, 850);
   tester.view.devicePixelRatio = 1;
@@ -114,7 +116,10 @@ Future<void> _openPage(
       ],
       localizationsDelegates: GlobalMaterialLocalizations.delegates,
       home: LocalSearchPage(
-        searchType: LocalSearchType.all,
+        searchType: favoriteFolder != null
+            ? LocalSearchType.favoritesOnly
+            : LocalSearchType.all,
+        favoriteFolder: favoriteFolder,
         initialKeyword: 'fixture',
         dataSource: _StaticSource(results),
         coverResolver: _NoCoverResolver(),
@@ -353,6 +358,210 @@ void main() {
     expect(find.text('2/2'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
     // 夹页第一次等待真实 I/O 时会启动下载库的异步扫描，释放其 20 秒超时定时器。
+    await tester.pump(const Duration(seconds: 21));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：目标页打开期间广播不清空搜索多选，且失效后安全退栈无空白页', (tester) async {
+    await tester.runAsync(() async {
+      await manager.createFolder('甲');
+      await manager.addComic('甲', _comic('4001'));
+    });
+    await _openPage(tester, results: [_match('4001')]);
+    final tiles = find.byType(DownloadedComicTile);
+    await tester.longPress(tiles.first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.my_location));
+    await ready(tester, '甲');
+    // 广播不应清空栈底搜索页的选择。
+    App.localDataVersion.value++;
+    await tester.pumpAndSettle();
+
+    final session = tester
+        .widget<LocalFavoritesFolder>(find.byType(LocalFavoritesFolder))
+        .location!;
+    await tester.runAsync(() async {
+      await manager.deleteComic('甲', _comic('4001'));
+    });
+    session.step(1);
+    await until(tester, () => find.byType(LocalFavoritesFolder).evaluate().isEmpty,
+        reason: '唯一目标被删除后应安全退栈回搜索页');
+    await tester.pumpAndSettle();
+    expect(find.byType(LocalSearchPage), findsOneWidget);
+    expect(find.text('已选择 1 个项目'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 21));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：Komiic 等价 typeKey 跨夹匹配高亮，空夹仍保留定位导航', (tester) async {
+    await tester.runAsync(() async {
+      await manager.createFolder('空夹');
+      await manager.createFolder('有书');
+      await manager.addComic(
+        '有书',
+        FavoriteItem(
+          target: '9001',
+          name: 'Komiic 作品',
+          coverPath: '',
+          author: '',
+          type: FavoriteType.komiic,
+          tags: const [],
+        ),
+      );
+    });
+    final session = SearchLocationSession([
+      SearchLocationTarget.favorite('空夹', 'Komiic'.hashCode, 'missing'),
+      SearchLocationTarget.favorite('有书', 'Komiic'.hashCode, '9001'),
+      SearchLocationTarget.favorite('空夹', 'Komiic'.hashCode, 'second'),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(disableAnimations: true),
+          child: ListenableBuilder(
+            listenable: session,
+            builder: (context, _) {
+              final folder = session.length > 0 && session.index >= 0
+                  ? session.current.folder!
+                  : '空夹';
+              return LocalFavoritesFolder(
+                key: ValueKey(folder),
+                folderName: folder,
+                location: session,
+              );
+            },
+          ),
+        ),
+      ),
+    );
+    // 先直接进入有书夹验证 legacy hash 命中与减弱动画不闪烁。
+    session.step(1);
+    await until(tester, () => session.length == 2 && !session.busy,
+        reason: '空夹缺失项应跳过并定位到有书夹');
+    await tester.pumpAndSettle();
+    final folder =
+        tester.widget<LocalFavoritesFolder>(find.byType(LocalFavoritesFolder));
+    expect(folder.folderName, '有书');
+    expect(find.byType(SearchLocationNavigation), findsOneWidget);
+    final highlights = tester.widgetList<OperationQueueItemHighlight>(
+      find.byType(OperationQueueItemHighlight),
+    );
+    for (final h in highlights) {
+      expect(h.controller.activeKey, isNull);
+    }
+    session.dispose();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 21));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：空夹本身也显示 SearchLocationNavigation', (tester) async {
+    await tester.runAsync(() async {
+      await manager.createFolder('空夹A');
+      await manager.createFolder('有书B');
+    });
+    final session = SearchLocationSession(const [
+      SearchLocationTarget.favorite('空夹A', 2, 'x1'),
+      SearchLocationTarget.favorite('有书B', 2, 'x2'),
+    ]);
+    await tester.pumpWidget(
+      MaterialApp(
+        home: LocalFavoritesFolder(folderName: '空夹A', location: session),
+      ),
+    );
+    await until(
+      tester,
+      () => find.text('暂无漫画').evaluate().isNotEmpty,
+      reason: '空夹加载完成',
+    );
+    await tester.pumpAndSettle();
+    expect(find.byType(SearchLocationNavigation), findsOneWidget);
+    session.dispose();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 21));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：单夹搜索遇 both 条目时收藏分支只认当前夹', (tester) async {
+    await tester.runAsync(() async {
+      await manager.createFolder('甲');
+      await manager.createFolder('乙');
+      await manager.addComicsToFolders(['甲', '乙'], [_comic('5001')]);
+    });
+    await _openPage(
+      tester,
+      favoriteFolder: '甲',
+      results: [_match('5001', both: true)],
+    );
+    await tester.longPress(find.byType(DownloadedComicTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.my_location));
+    await tester.pumpAndSettle();
+    expect(find.text('已下载列表'), findsOneWidget);
+    expect(find.text('收藏夹列表'), findsOneWidget);
+    await tester.tap(find.text('收藏夹列表'));
+    await ready(tester, '甲');
+    expect(find.text('乙'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 21));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('129：嵌套返回栈 D→C→B→A 保留各层现场且隔离外层 n/N', (tester) async {
+    await tester.runAsync(() async {
+      await manager.createFolder('甲');
+      await manager.createFolder('乙');
+      await manager.addComicsToFolders(['甲'], [_comic('6001'), _comic('6002')]);
+      await manager.addComicsToFolders(['乙'], [_comic('6003')]);
+    });
+    await _openPage(tester, results: [_match('6001'), _match('6002')]);
+    final searchA = tester.state(find.byType(LocalSearchPage));
+    final tilesA = find.byType(DownloadedComicTile);
+    await tester.longPress(tilesA.first);
+    await tester.pump();
+    await tester.tap(tilesA.at(1));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.keyboard_arrow_down).last);
+    await ready(tester, '甲');
+    expect(find.text('1/2'), findsOneWidget);
+
+    // 从目标夹 B 主动打开新的 LocalSearchPage C（通过顶栏搜索按钮）。
+    await tester.tap(find.byIcon(Icons.search));
+    await tester.pumpAndSettle();
+    expect(find.byType(LocalSearchPage), findsOneWidget);
+    final searchC = tester.state(find.byType(LocalSearchPage));
+    expect(searchC, isNot(same(searchA)));
+    await tester.enterText(find.byType(TextField), 'fixture');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await until(
+      tester,
+      () => find.byType(DownloadedComicTile).evaluate().isNotEmpty,
+      reason: '夹内搜索 C 返回结果',
+    );
+    await tester.pumpAndSettle();
+    await tester.longPress(find.byType(DownloadedComicTile).first);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.my_location));
+    await ready(tester, '甲');
+
+    // D → C → B → A
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(LocalSearchPage)), same(searchC));
+    expect(find.text('已选择 1 个项目'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(LocalFavoritesFolder), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.state(find.byType(LocalSearchPage)), same(searchA));
+    expect(find.text('已选择 2 个项目'), findsOneWidget);
+    expect(find.text('1/2'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 21));
     expect(tester.takeException(), isNull);
   });
