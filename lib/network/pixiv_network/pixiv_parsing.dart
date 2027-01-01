@@ -230,8 +230,9 @@ PixivComicInfo parsePixivComicInfo(Map<String, dynamic> body) {
     ),
     tags: _parseTagsWithTranslation(body['tags']),
     originalTags: _originalTags(body['tags']),
-    xRestrict: int.tryParse(body['xRestrict']?.toString() ?? ''),
-    isMasked: _nullableBool(body['isMasked']),
+    xRestrict: int.tryParse(
+        (body['xRestrict'] ?? body['x_restrict'])?.toString() ?? ''),
+    isMasked: _nullableBool(body['isMasked'] ?? body['is_masked']),
     description: stripPixivHtml(rawDescription),
     pageCount: _int(body['pageCount']),
     illustType: _int(body['illustType'], pixivIllustTypeIllust),
@@ -626,8 +627,9 @@ PixivComicBrief? _parseBriefItem(Map<String, dynamic> item) {
     author: _firstNonEmpty(<dynamic>[item['userName'], item['userAccount']]),
     tags: _parseBriefTags(item['tags']),
     originalTags: _originalTags(item['tags']),
-    xRestrict: int.tryParse(item['xRestrict']?.toString() ?? ''),
-    isMasked: _nullableBool(item['isMasked']),
+    xRestrict: int.tryParse(
+        (item['xRestrict'] ?? item['x_restrict'])?.toString() ?? ''),
+    isMasked: _nullableBool(item['isMasked'] ?? item['is_masked']),
     illustType: _int(item['illustType'], pixivIllustTypeIllust),
     pageCount: _int(item['pageCount']),
     // 宽高**缺失必须是 null 而不是 0**（`0` 会算出错误比例甚至除零）。
@@ -912,8 +914,9 @@ List<PixivComicBrief> parsePixivRankingItems(Map<String, dynamic> body) {
         ]),
         tags: _parseBriefTags(map['tags']),
         originalTags: _originalTags(map['tags']),
-        xRestrict: int.tryParse(map['xRestrict']?.toString() ?? ''),
-        isMasked: _nullableBool(map['isMasked']),
+        xRestrict: int.tryParse(
+            (map['xRestrict'] ?? map['x_restrict'])?.toString() ?? ''),
+        isMasked: _nullableBool(map['isMasked'] ?? map['is_masked']),
         illustType: _int(
           map['illust_type'] ?? map['illustType'],
           pixivIllustTypeIllust,

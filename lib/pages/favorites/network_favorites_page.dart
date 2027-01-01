@@ -621,6 +621,9 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
     // 不被误判过期（见 [_isBatchRequestCurrent]）。`finally` 保证关闭/异常/
     // 提前 return 都会复位。
     _localFavoriteOverlayOpen = true;
+    final plaza = PlazaDestination([
+      for (final comic in comics) plazaEntryFromOnline(sourceAtSubmit, comic),
+    ]);
     try {
       outcome = await showLocalFolderCopySheet(
         context,
@@ -630,9 +633,7 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
         multiSelect: true,
         allowCreateFolder: true,
         title: '添加到本地收藏',
-        plaza: PlazaDestination([
-          for (final comic in comics) plazaEntryFromOnline(sourceAtSubmit, comic),
-        ]),
+        plaza: plaza,
       );
     } catch (_) {
       if (mounted) {
@@ -661,9 +662,9 @@ class _NetworkFavoriteWidgetState extends State<NetworkFavoriteWidget> {
         ? null
         : '未收藏 ${skippedReasons.length} 条：${skippedReasons.toSet().join('；')}';
     if (outcome == null) {
-      // 取消（点遮罩 / 返回键 / 下拖）：面板未写库、不改选择态；只有存在被跳过的
-      // 条目时才提示原因（无跳过保持静默）。
-      if (skippedText != null) {
+      // 取消（点遮罩 / 返回键 / 下拖）：面板未写库、不改选择态；转入广场分享
+      // 时并非取消收藏，不弹「已取消收藏」。
+      if (!plaza.confirmed && skippedText != null) {
         _showBatchMessage('已取消收藏；$skippedText',
             status: OperationFeedbackStatus.partial);
       }

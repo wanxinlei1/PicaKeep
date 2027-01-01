@@ -3,13 +3,27 @@ import { check, digest, text, utf8, validateObject } from './common.mjs';
 
 export const ruleVersion = rules.version;
 const denyCn = new RegExp(rules.cn.map(escapePattern).join('|'), 'u');
-const denyEn = new RegExp(`(?:^|[^a-z0-9])(?:${rules.en.map(escapePattern).join('|')})(?:$|[^a-z0-9])`, 'u');
+const denyEn = new RegExp(
+  `(?:^|[^a-z0-9])(?:${rules.en.map(escapePattern).join('|')})(?:$|[0-9]+users入り|[^a-z0-9])`,
+  'u',
+);
+const foldMap = rules.fold || {};
 
 function escapePattern(token) {
   return token.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
-const normalize = (s) => s.normalize('NFKC').toLowerCase().trim();
+function normalize(s) {
+  let out = '';
+  for (const ch of s.normalize('NFKC')) {
+    if (ch === '\u00a0' || ch === '\u3000') out += ' ';
+    else if (ch === '\uff64') out += '、';
+    else if (ch === '﹙') out += '(';
+    else if (ch === '﹚') out += ')';
+    else out += foldMap[ch] ?? ch;
+  }
+  return out.toLowerCase().trim();
+}
 
 // 只读取来源元数据，清单文案、备注和自定义标签不参与判定。
 export function classify(item) {
@@ -47,7 +61,9 @@ function entry(input, publishUserTags, seen) {
   seen.add(identity);
   for (const value of [sourceKey, sourceComicId]) {
     check(
-      !/^(local(?:_work|_download)?(?::|$)|file:|[a-z]:[\\/]|[\\/])/i.test(value),
+      !/^(?:local(?:_work|_download|_album)?(?::|$)|file:|declarative:|js:|content:|archive:|data:|[a-z]:[\\/]|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)/i.test(
+        value,
+      ),
       400,
       'local_entry',
       '本地作品不能公开',

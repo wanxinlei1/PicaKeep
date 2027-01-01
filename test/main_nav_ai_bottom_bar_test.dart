@@ -202,7 +202,7 @@ double _pageBottom(WidgetTester tester) =>
     tester.getRect(find.byKey(_pageBottomKey)).bottom;
 
 void main() {
-  test('128：AI 小导航排除广场，服务信息回传原下标', () {
+  test('128：AI 小导航排除广场，服务信息回传原下标，动态变化后不越界', () {
     final entries = [..._paneItems]..insert(4, PaneItemEntry(
         label: '广场', icon: Icons.public_outlined,
         activeIcon: Icons.public, visibleInAi: false));
@@ -224,6 +224,13 @@ void main() {
     expect(selected, 3);
     compact.onTap(4);
     expect(selected, 5);
+    // 动态移除尾项后复用旧 onTap 不越界且按实时列表映射。
+    entries.removeLast();
+    selected = null;
+    compact.onTap(4);
+    expect(selected, isNull);
+    compact.onTap(3);
+    expect(selected, 3);
   });
 
   testWidgets('128：服务信息停在末位，动态显示广场时不被旧入口数量截断',

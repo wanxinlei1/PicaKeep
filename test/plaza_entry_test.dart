@@ -1,6 +1,8 @@
 import 'dart:convert';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
+import 'package:picakeep/foundation/comic_source_settings.dart';
 import 'package:picakeep/comic_source/declarative/adapter.dart';
 import 'package:picakeep/comic_source/declarative/bindings.dart';
 import 'package:picakeep/comic_source/declarative/definition.dart';
@@ -293,5 +295,81 @@ void main() {
     ]) {
       expect(restore('custom_js_Source', id), isNull, reason: id);
     }
+  });
+
+  test('128 P0：关闭 R18 源可见性开关时，已启用的全年龄来源仍可解析封面与详情', () {
+    final savedSources = [...ComicSource.sources];
+    final savedSettings = [...appdata.settings];
+    appdata.settings[comicSourceSettingsIndex] =
+        jsonEncode({'version': 1, 'r18SourcesVisible': false});
+    final eh = source('ehentai');
+    final pica = source('picacg');
+    ComicSource.sources
+      ..clear()
+      ..addAll([eh, pica]);
+    addTearDown(() {
+      ComicSource.sources
+        ..clear()
+        ..addAll(savedSources);
+      appdata.settings
+        ..clear()
+        ..addAll(savedSettings);
+    });
+    expect(eh.isListed, isFalse);
+    expect(pica.isListed, isFalse);
+    expect(eh.isEnabled, isTrue);
+    expect(pica.isEnabled, isTrue);
+    final ehFav = plazaFavorite({
+      'sourceKey': 'ehentai',
+      'sourceComicId': 'https://e-hentai.org/g/220980/abc123def/',
+      'title': 'EH Non-H',
+    });
+    final picaFav = plazaFavorite({
+      'sourceKey': 'picacg',
+      'sourceComicId': '5822a6e3ad7ede654696e482',
+      'title': 'Pica 無H內容',
+    });
+    expect(ehFav, isNotNull);
+    expect(picaFav, isNotNull);
+
+    // 显式停用后应拒绝解析。
+    appdata.settings[comicSourceSettingsIndex] = jsonEncode({
+      'version': 1,
+      'r18SourcesVisible': false,
+      'enabled': {'ehentai': false},
+    });
+    expect(eh.isEnabled, isFalse);
+    expect(
+        plazaFavorite({
+          'sourceKey': 'ehentai',
+          'sourceComicId': 'https://e-hentai.org/g/220980/abc123def/',
+          'title': 'EH Non-H',
+        }),
+        isNull);
+  });
+
+  test('128：legacy Komiic/Pixiv hash 正确映射，且只读来源字段清洗控制符与长度', () {
+    final komiic = plazaEntryFromFavorite(
+        favorite('Komiic-42', type: 'Komiic'.hashCode));
+    expect(komiic['sourceKey'], 'komiic');
+    final pixiv = plazaEntryFromFavorite(
+        favorite('pixiv42', type: 'pixiv'.hashCode));
+    expect(pixiv['sourceKey'], 'pixiv');
+
+    final dirty = plazaEntryFromOnline(
+      source('picacg'),
+      PicacgComicItemBrief.fromApi({
+        '_id': '99',
+        'title': '标题\n带\t控制符${'x' * 600}',
+        'author': '作者\r\n名',
+        'tags': ['  ', '正常\n标签', '正常 标签'],
+        'categories': ['無H內容\t'],
+      }),
+    );
+    expect((dirty['title'] as String).contains('\n'), isFalse);
+    expect((dirty['title'] as String).runes.length, lessThanOrEqualTo(512));
+    expect((dirty['author'] as String).contains('\r'), isFalse);
+    expect(dirty['sourceTags'], ['正常 标签', '無H內容']);
+    expect(dirty['sourceCategories'], ['無H內容']);
   });
 }

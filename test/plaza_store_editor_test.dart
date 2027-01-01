@@ -83,9 +83,51 @@ void main() {
           'sourceTags': ['R-18G']
         }),
         isFalse);
+    // 128 双端一致语料：繁简/日新字折叠、Pixiv users入り 边界与放行词。
+    expect(
+        rules.eligible(sample('picacg', '2', tags: ['无H内容', '一般'])), isTrue);
+    expect(
+        rules.eligible(sample('picacg', '3', tags: ['無H內容', '猟奇'])), isFalse);
+    expect(
+        rules.eligible(
+            {...p, 'isMasked': false, 'sourceTags': ['BL1000users入り']}),
+        isFalse);
+    expect(
+        rules.eligible(
+            {...p, 'isMasked': false, 'sourceTags': ['NTR100users入り']}),
+        isFalse);
+    expect(
+        rules.eligible({
+          ...sample('ehentai', '2', tags: [
+            'sm64',
+            'bl2',
+            'black',
+            'asmr',
+            'glasses',
+            'maguro',
+            '血液',
+            '百合'
+          ]),
+          'sourceCategories': ['Non-H']
+        }),
+        isTrue);
     for (final k in ['jm', 'nhentai', 'third-party']) {
       expect(rules.eligible(sample(k, '1', tags: ['Non-H', '無H內容'])), isFalse);
     }
+    expect(
+        hasOnlineIdentity({'sourceKey': 'local_album', 'sourceComicId': '1'}),
+        isFalse);
+    expect(
+        hasOnlineIdentity(
+            {'sourceKey': 'jm', 'sourceComicId': 'declarative:inst:1'}),
+        isFalse);
+    expect(
+        hasOnlineIdentity(
+            {'sourceKey': 'jm', 'sourceComicId': 'js:custom_js_a:1'}),
+        isFalse);
+    expect(
+        hasOnlineIdentity({'sourceKey': 'jm', 'sourceComicId': '../secret'}),
+        isFalse);
   });
 
   test('草稿按身份去重，容量上限原子拒绝，本地字段和关闭的备注不传输', () {

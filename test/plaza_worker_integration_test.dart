@@ -89,7 +89,7 @@ void main() {
       await expectLater(
           api.request('/lists/$id',
               method: 'PUT', body: {...lists.first, 'expectedVersion': 0}),
-          throwsA(isA<PlazaError>().having((e) => e.status, 'status', 409)));
+          throwsA(isA<PlazaError>().having((e) => e.status, 'status', 412)));
       await api.request('/auth/logout', method: 'POST');
       api.clear();
       expect(api.signedIn, isFalse);

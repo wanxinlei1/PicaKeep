@@ -80,8 +80,14 @@ export async function setup(t, fetcher = () => assert.fail('unexpected upstream 
   }
   const publish = (body = draft(), as = '1', key = crypto.randomUUID(), status = 200) =>
     call('/lists', { method: 'POST', body, as, headers: { 'Idempotency-Key': key }, status });
-  const put = (id, body, as = '1', status = 200) =>
-    call('/lists/' + id, { method: 'PUT', body: { expectedVersion: 1, ...body }, as, status });
+  const put = (id, body, as = '1', status = 200, key) =>
+    call('/lists/' + id, {
+      method: 'PUT',
+      body: { expectedVersion: 1, ...body },
+      as,
+      headers: key ? { 'Idempotency-Key': key } : {},
+      status,
+    });
   const post = (path, body, as, status = 200) => call(path, { method: 'POST', body, as, status });
   return { db, sqlite, call, publish, put, post, clock, env, signIn };
 }

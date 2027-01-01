@@ -1,7 +1,7 @@
 import { ApiError, check, json, query, readBody } from './common.mjs';
 import { authenticate, me, poll, start } from './auth.mjs';
 import { decide, proposals, publish, recalculate, remove } from './publish.mjs';
-import { author, cacheable, detail, lists } from './read.mjs';
+import { author, cacheable, detail, lists, privateDetail } from './read.mjs';
 import { moderate, notifications, react, readNotifications, report, reports, state } from './social.mjs';
 
 async function route(ctx) {
@@ -33,6 +33,7 @@ async function route(ctx) {
     if (path === '/me/proposals') return proposals(ctx);
     if (path === '/admin/reports') return reports(ctx);
     if ((parts = match(/^\/me\/lists\/([\w-]+)\/state$/))) return state(ctx, parts[1]);
+    if ((parts = match(/^\/me\/lists\/([\w-]+)$/))) return json(await privateDetail(ctx, parts[1]));
   }
   if (req.method === 'DELETE' && (parts = match(/^\/lists\/([\w-]+)$/))) return remove(ctx, parts[1]);
 

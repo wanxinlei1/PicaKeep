@@ -17,9 +17,10 @@ import {
 } from './common.mjs';
 import { classifyList, ruleVersion } from './rating.mjs';
 
-function updateStatements(db, listId, previous, data, now, owner) {
+function updateStatements(db, listId, previous, data, now, owner, { keepUpdatedAt = false } = {}) {
   const { summary, hash, hasArtist, safeArtist, body } = data;
-  const fields = [JSON.stringify(summary), hash, ruleVersion, summary.listType, +hasArtist, +safeArtist, now];
+  const timestamp = previous && keepUpdatedAt ? previous.updated_at : now;
+  const fields = [JSON.stringify(summary), hash, ruleVersion, summary.listType, +hasArtist, +safeArtist, timestamp];
   if (previous) {
     return [
       assertWrite(
@@ -78,11 +79,12 @@ async function prepare(ctx, data, listId, version, approvedBy) {
     };
   }
   const previous = await first(db, 'SELECT * FROM share_lists WHERE id=?', listId);
-  requireFound(previous && previous.status === 'published');
+  requireFound(previous && (previous.status === 'published' || previous.status === 'hidden'));
   const original = JSON.parse(previous.summary);
   const owner = previous.author_id;
   const editor = approvedBy || user.id;
   const collaborative = editor !== owner;
+  requireFound(previous.status === 'published' || !collaborative);
   if (collaborative) {
     requireAccess(
       original.permission !== 'private' &&
@@ -136,6 +138,14 @@ async function prepare(ctx, data, listId, version, approvedBy) {
     };
   }
   const changes = updateStatements(db, listId, previous, data, now);
+  changes.push(
+    query(
+      db,
+      "UPDATE proposals SET status='obsolete',payload='{}' WHERE list_id=? AND status='pending' AND expected_version<=?",
+      listId,
+      previous.version,
+    ),
+  );
   if (collaborative && !approvedBy) {
     changes.push(notification(db, owner, 'update', '公共清单已收到协作修改', listId, now));
   }
@@ -312,6 +322,15 @@ export async function decide(ctx, proposalId, action) {
     const write = await prepare(ctx, data, listId, proposal.expected_version, editor);
     ops.push(...write.changes);
     if (write.charge) ops.push(debit(db, editor, now, write.charge));
+  } else {
+    ops.push(
+      query(
+        db,
+        "DELETE FROM idempotency WHERE user_id=? AND json_extract(result,'$.proposalId')=?",
+        editor,
+        proposalId,
+      ),
+    );
   }
   const message = { withdraw: '协作修改已撤回', approve: '协作修改已通过', reject: '协作修改未通过' }[action];
   ops.push(notification(db, withdraw ? owner : editor, 'update', message, listId, now, proposalId));
@@ -324,7 +343,7 @@ export async function recalculate({ db, user, now }) {
   const stale = await rows(
     db,
     `SELECT l.*,b.body FROM share_lists l JOIN list_bodies b ON l.id=b.list_id
-    WHERE l.rule_version!=? AND l.status!='removed' LIMIT 4`,
+    WHERE l.rule_version!=? AND l.status!='removed' LIMIT 10`,
     ruleVersion,
   );
   for (const row of stale) {
@@ -332,7 +351,7 @@ export async function recalculate({ db, user, now }) {
     await atomic(
       db,
       [
-        ...updateStatements(db, row.id, row, data, now),
+        ...updateStatements(db, row.id, row, data, now, undefined, { keepUpdatedAt: true }),
         query(
           db,
           "UPDATE proposals SET status='obsolete',payload='{}' WHERE list_id=? AND status='pending'",

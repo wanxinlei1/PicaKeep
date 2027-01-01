@@ -233,6 +233,24 @@ void main() {
     test('maxPage 解析不到时返回 null（调用方退回保守判停）', () {
       expect(parsePixivSearchMaxPage(<String, dynamic>{}), isNull);
     });
+
+    test('128：snake_case x_restrict / is_masked 也能保留分级字段', () {
+      final items = parsePixivSearchItems(<String, dynamic>{
+        'illust': <String, dynamic>{
+          'data': <dynamic>[
+            <String, dynamic>{
+              'id': '99',
+              'title': '蛇形字段',
+              'x_restrict': 0,
+              'is_masked': false,
+              'tags': <dynamic>['風景'],
+            },
+          ],
+        },
+      });
+      expect(items.single.xRestrict, 0);
+      expect(items.single.isMasked, isFalse);
+    });
   });
 
   group('Pixiv 榜单解析', () {
@@ -285,6 +303,25 @@ void main() {
       }).single;
       expect(item.isBookmarked, isTrue);
       expect(item.isBookmarkable, isTrue);
+    });
+
+    test('128：榜单下划线 x_restrict / is_masked 也能保留分级字段', () {
+      final item = parsePixivRankingItems(<String, dynamic>{
+        'contents': <dynamic>[
+          <String, dynamic>{
+            'illust_id': '12',
+            'title': '榜单蛇形分级',
+            'url': 'cover',
+            'user_id': '2',
+            'user_name': '作者',
+            'x_restrict': 0,
+            'is_masked': false,
+            'tags': <dynamic>['風景'],
+          },
+        ],
+      }).single;
+      expect(item.xRestrict, 0);
+      expect(item.isMasked, isFalse);
     });
 
     test('异常书签对象不会冒充已收藏状态', () {

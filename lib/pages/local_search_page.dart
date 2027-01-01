@@ -683,6 +683,16 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
           ),
           child: Text('添加至本地收藏'.tl),
         ),
+        PopupMenuItem<void>(
+          key: const ValueKey('local-search-menu-share-plaza'),
+          height: kMinInteractiveDimension,
+          enabled: actions.selected.isNotEmpty,
+          onTap: () => Future<void>.delayed(
+            const Duration(milliseconds: 200),
+            () => _shareSelectedToPlaza(),
+          ),
+          child: Text('分享到广场'.tl),
+        ),
       ],
     );
   }
@@ -855,6 +865,23 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
     if (mounted) {
       showLocalFolderCopyFeedback(context, outcome, verb: '添加');
     }
+  }
+
+  /// 分享到广场：支持纯收藏、纯下载及混合选择（不改变 canAddToLocalFavorites）。
+  Future<void> _shareSelectedToPlaza() async {
+    final selected = _selectionActions.selected;
+    if (selected.isEmpty || !mounted) return;
+    final entries = [
+      for (final result in selected)
+        if (result.favoriteItem != null)
+          plazaEntryFromFavorite(result.favoriteItem!.comic)
+        else if (result.downloadItem != null)
+          plazaEntryFromDownload(result.downloadItem!)
+        else if (result.localItem != null)
+          plazaEntryFromDownload(result.localItem!),
+    ];
+    if (entries.isEmpty) return;
+    await showPlazaDraftPicker(context, PlazaDestination(entries));
   }
 
   /// 收藏卡片封面的 best-effort 路径：managed 本地源用惰性解析，旧下载用

@@ -164,4 +164,66 @@ void main() {
     expect(find.text('登录 GitHub'), findsOneWidget);
     expect(find.text('有新消息'), findsNothing);
   });
+
+  testWidgets('128：管理员可点击隐藏清单查看详情，并可用 feature 仅更新置顶/推荐',
+      (tester) async {
+    api.pages['/admin/reports'] = {
+      'hidden': [
+        {
+          'id': 'h1',
+          'title': '隐藏复核清单',
+          'pinned': false,
+          'recommended': false,
+          'status': 'hidden'
+        },
+      ],
+      'reports': [
+        {
+          'id': 'r1',
+          'listId': 'p1',
+          'title': '公开清单',
+          'reason': '测试置顶',
+          'createdAt': 0,
+        },
+      ],
+    };
+    await show(tester, 'admin');
+    await tap(tester, '隐藏复核清单');
+    expect(opened, ['h1']);
+  });
+
+  testWidgets('128：_moderate 支持 feature 仅更新置顶/推荐（无 reportId）', (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      home: Scaffold(
+        body: Builder(
+          builder: (context) => TextButton(
+            onPressed: () => moderatePlazaListWithApi(context, api, {
+              'id': 'p1',
+              'title': '公开清单',
+              'status': 'published',
+              'pinned': false,
+              'recommended': false,
+            }),
+            child: const Text('打开管理'),
+          ),
+        ),
+      ),
+    ));
+    await tap(tester, '打开管理');
+    expect(find.text('置顶/推荐'), findsOneWidget);
+    await tap(tester, '置顶/推荐');
+    expect(find.text('保存置顶/推荐'), findsOneWidget);
+    await tester.tap(find.text('置顶').last);
+    await tester.pumpAndSettle();
+    await tester.enterText(find.byType(TextField), '首页精选');
+    await tap(tester, '保存置顶/推荐');
+    expect(api.calls.single.$2, '/admin/lists/p1');
+    expect(api.calls.single.$3, {
+      'reason': '首页精选',
+      'action': 'feature',
+      'pinned': true,
+      'recommended': false,
+    });
+    expect(api.invalidated, 1);
+  });
 }

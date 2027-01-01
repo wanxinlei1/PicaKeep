@@ -39,6 +39,8 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
   String section = 'hot', sort = 'latest';
   String? cursor, tag, event, artist, error;
   int request = 0;
+  int _seenRevision = 0;
+  Object? _seenAccount;
   bool loading = false;
   late final ScrollController scroll;
   static const sections = {
@@ -59,6 +61,8 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    _seenRevision = api.revision;
+    _seenAccount = api.user?['id'];
     api.addListener(reload);
     final shelf = widget.shelf;
     scroll = ScrollController(
@@ -108,6 +112,7 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         ModalRoute.of(context)?.isCurrent == true &&
+        TickerMode.of(context) &&
         !loading &&
         lists.length <= 20) {
       load();
@@ -116,6 +121,12 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
 
   void reload() {
     if (!mounted || (widget.tier == "r18" && !plazaAdultEnabled)) return;
+    final account = api.user?['id'];
+    final revisionChanged = api.revision != _seenRevision;
+    final accountChanged = widget.kind != null && account != _seenAccount;
+    if (!revisionChanged && !accountChanged) return;
+    _seenRevision = api.revision;
+    _seenAccount = account;
     lists = [];
     cursor = null;
     load(refresh: true);
@@ -361,6 +372,8 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
                                               children: [
                                             Text(
                                                 [
+                                                  if (d['status'] == 'hidden')
+                                                    '不显示',
                                                   if (d['pinned'] == true) '置顶',
                                                   if (d['recommended'] == true)
                                                     '推荐',

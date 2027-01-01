@@ -7,14 +7,20 @@ test('按来源原始字段分级，负面标签优先，用户标签和客户�
   const cases = [
     ['komiic', { sourceTags: ['gore'] }, true],
     ['picacg', { sourceTags: ['無H內容'], sourceCategories: ['一般'] }, true],
+    ['picacg', { sourceTags: ['无H内容'], sourceCategories: ['一般'] }, true],
     ['picacg', { sourceTags: ['無H內容'], sourceCategories: ['耽美花園'] }, false],
+    ['picacg', { sourceTags: ['無H內容'], sourceCategories: ['猟奇'] }, false],
     ['picacg', { sourceCategories: ['無Ｈ內容'], userTags: ['gore'] }, true],
     ['picacg', { userTags: ['無H內容'], allAgeEligible: true }, false],
     ['ehentai', { sourceCategories: ['Non-H'], sourceTags: ['black|asmr、maguro'] }, true],
+    ['ehentai', { sourceCategories: ['Non-H'], sourceTags: ['sm64|bl2|glasses'] }, true],
+    ['ehentai', { sourceCategories: ['Non-H'], sourceTags: ['血液|blood|百合'] }, true],
     ['ehentai', { sourceTags: ['Non-H'] }, false],
     ['ehentai', { sourceCategories: ['Non-H'], sourceTags: ['male:tentacles'] }, false],
     ['pixiv', { xRestrict: 0, isMasked: false, sourceTags: ['花🌼'] }, true],
     ['pixiv', { xRestrict: 0, isMasked: false, sourceTags: ['風景（Ｒ－１８Ｇ）'] }, false],
+    ['pixiv', { xRestrict: 0, isMasked: false, sourceTags: ['BL1000users入り'] }, false],
+    ['pixiv', { xRestrict: 0, isMasked: false, sourceTags: ['NTR100users入り'] }, false],
     ['pixiv', { xRestrict: 0, sourceTags: ['花'] }, false],
     ['pixiv', { xRestrict: 0, isMasked: false }, false],
     ['jm', { sourceTags: ['非H'] }, false],
@@ -43,6 +49,10 @@ test('拒绝无来源、重复作品、路径、空清单、超长字段和超�
     { items: [item(), item()] },
     { items: [item('local_work::a')] },
     { items: [item('local_download')] },
+    { items: [item('local_album::a')] },
+    { items: [item('jm', { sourceComicId: 'declarative:inst:1' })] },
+    { items: [item('jm', { sourceComicId: 'js:custom_js_a:1' })] },
+    { items: [item('jm', { sourceComicId: '../secret' })] },
     { items: [item('', { localPath: 'private' })] },
     { items: [item('ehentai', { sourceComicId: '' })] },
     { title: '😀'.repeat(41) },
@@ -118,13 +128,16 @@ test('正文写入失败不会留下摘要、幂等键或额度记录', async (t
   assert.equal((await publish(draft(), '1', 'retry')).remaining, 49);
 });
 
-test('分级升级期间阻断旧快照，可由管理员分批重算', async (t) => {
-  const { sqlite, publish, call, post } = await setup(t);
+test('分级升级期间阻断旧快照，可由管理员分批重算且不改变 updated_at', async (t) => {
+  const { sqlite, publish, call, post, clock } = await setup(t);
   const { id } = await publish();
+  const before = sqlite.prepare('SELECT updated_at FROM share_lists WHERE id=?').get(id).updated_at;
+  clock.now += 60_000;
   sqlite.exec('UPDATE share_lists SET rule_version=0');
   await call('/lists/' + id, { status: 404 });
   await post('/admin/recalculate', {}, '1', 403);
   assert.equal((await post('/admin/recalculate', {}, '3')).updated, 1);
   assert.equal((await call('/lists/' + id)).version, 2);
+  assert.equal(sqlite.prepare('SELECT updated_at FROM share_lists WHERE id=?').get(id).updated_at, before);
   assert.equal((await post('/admin/recalculate', {}, '3')).updated, 0);
 });

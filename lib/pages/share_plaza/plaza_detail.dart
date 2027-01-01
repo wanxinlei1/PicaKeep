@@ -8,14 +8,21 @@ import 'plaza_shared.dart';
 import 'plaza_store.dart';
 import 'plaza_feed.dart';
 
-void openPlazaDetail(BuildContext context, String id, String tier) {
-  Navigator.of(context).push(
-      MaterialPageRoute<void>(builder: (_) => PlazaDetail(id: id, tier: tier)));
+void openPlazaDetail(BuildContext context, String id, String tier,
+    {bool privateDetail = false}) {
+  Navigator.of(context).push(MaterialPageRoute<void>(
+      builder: (_) =>
+          PlazaDetail(id: id, tier: tier, privateDetail: privateDetail)));
 }
 
 class PlazaDetail extends StatefulWidget {
-  const PlazaDetail({required this.id, required this.tier, super.key});
+  const PlazaDetail(
+      {required this.id,
+      required this.tier,
+      this.privateDetail = false,
+      super.key});
   final String id, tier;
+  final bool privateDetail;
   @override
   State<PlazaDetail> createState() => _DetailState();
 }
@@ -46,8 +53,12 @@ class _DetailState extends State<PlazaDetail> {
     }
 
     try {
-      display(await api.public(path, tier, refresh: refresh, cached: display));
+      final detail = widget.privateDetail && api.signedIn
+          ? await api.request('/me$path', query: tier)
+          : await api.public(path, tier, refresh: refresh, cached: display);
+      display(detail);
       if (!mounted || ticket != request || !api.signedIn) return;
+      if (detail['status'] == 'hidden') return;
       final state = await api.request('/me$path/state', query: tier);
       if (!mounted || ticket != request) return;
       setState(() {
@@ -106,7 +117,7 @@ class _DetailState extends State<PlazaDetail> {
           final reason = await plazaInput(context, '举报理由', limit: 500);
           if (reason == null || reason.isEmpty) return;
           await api.request('$path/report',
-              method: 'POST', body: {'reason': reason});
+              method: 'POST', query: tier, body: {'reason': reason});
           if (mounted) plazaMessage(context, '已提交举报');
         case 'admin':
           await moderatePlazaList(context, data!);
@@ -142,6 +153,7 @@ class _DetailState extends State<PlazaDetail> {
     final d = data;
     final owner = api.user?['id'] == d?['author']?['id'];
     final admin = api.user?['isAdmin'] == true;
+    final hidden = d?['status'] == 'hidden';
     final entries = plazaRows(d?['items']);
     return Scaffold(
         appBar: AppBar(title: const Text('清单详情'), actions: [
@@ -152,12 +164,12 @@ class _DetailState extends State<PlazaDetail> {
                 plazaMessage(context, '已复制清单编号，可在广场搜索');
               },
               icon: const Icon(Icons.share_outlined)),
-          if (d != null)
+          if (d != null && (!hidden || admin || owner))
             PopupMenuButton<String>(
                 enabled: !busy,
                 onSelected: act,
                 itemBuilder: (_) => [
-                      if (!owner)
+                      if (!owner && !hidden)
                         const PopupMenuItem(value: 'report', child: Text('举报')),
                       if (admin)
                         const PopupMenuItem(
@@ -189,12 +201,46 @@ class _DetailState extends State<PlazaDetail> {
                         if (d == null && error == null)
                           const Center(child: CircularProgressIndicator()),
                         if (d != null) ...[
+                          if (hidden)
+                            Card(
+                              color:
+                                  Theme.of(context).colorScheme.errorContainer,
+                              margin: const EdgeInsets.only(bottom: 10),
+                              child: const ListTile(
+                                leading: Icon(Icons.visibility_off_outlined),
+                                title: Text('此清单当前处于隐藏状态'),
+                                subtitle: Text('仅作者与管理员可见，修改完成后可由管理员恢复显示'),
+                              ),
+                            ),
                           Text(d['title'],
                               style: Theme.of(context).textTheme.headlineSmall),
+                          if (d['pinned'] == true ||
+                              d['recommended'] == true ||
+                              d['comiket'] != null)
+                            Padding(
+                              padding: const EdgeInsets.only(top: 6),
+                              child: Wrap(spacing: 6, runSpacing: 4, children: [
+                                if (d['pinned'] == true)
+                                  const Chip(
+                                    label: Text('置顶'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (d['recommended'] == true)
+                                  const Chip(
+                                    label: Text('推荐'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                                if (d['comiket'] != null)
+                                  Chip(
+                                    label: Text('Comiket C${d['comiket']}'),
+                                    visualDensity: VisualDensity.compact,
+                                  ),
+                              ]),
+                            ),
                           ListTile(
                               contentPadding: EdgeInsets.zero,
-                              leading: const CircleAvatar(
-                                  child: Icon(Icons.person_outline)),
+                              leading: PlazaAvatar(
+                                  url: d['author']['avatarUrl'] as String?),
                               title: Text(d['author']['displayName'] ??
                                   d['author']['login']),
                               subtitle: Text('@${d['author']['login']}'),
@@ -209,7 +255,7 @@ class _DetailState extends State<PlazaDetail> {
                             ])
                               Chip(label: Text(tag))
                           ]),
-                          if (owner || d['permission'] != 'private')
+                          if (owner || (!hidden && d['permission'] != 'private'))
                             ListTile(
                                 contentPadding: EdgeInsets.zero,
                                 title: Text(switch (d['permission']) {
@@ -223,18 +269,20 @@ class _DetailState extends State<PlazaDetail> {
                           Row(children: [
                             Text('${entries.length} 部作品'),
                             const Spacer(),
-                            TextButton.icon(
-                                onPressed: busy ? null : () => act('like'),
-                                icon: Icon(liked
-                                    ? Icons.favorite
-                                    : Icons.favorite_border),
-                                label: Text('${d['likes']}')),
-                            IconButton(
-                                tooltip: saved ? '取消收藏' : '收藏清单',
-                                onPressed: busy ? null : () => act('save'),
-                                icon: Icon(saved
-                                    ? Icons.bookmark
-                                    : Icons.bookmark_border)),
+                            if (!hidden) ...[
+                              TextButton.icon(
+                                  onPressed: busy ? null : () => act('like'),
+                                  icon: Icon(liked
+                                      ? Icons.favorite
+                                      : Icons.favorite_border),
+                                  label: Text('${d['likes']}')),
+                              IconButton(
+                                  tooltip: saved ? '取消收藏' : '收藏清单',
+                                  onPressed: busy ? null : () => act('save'),
+                                  icon: Icon(saved
+                                      ? Icons.bookmark
+                                      : Icons.bookmark_border)),
+                            ],
                           ]),
                           if (busy) const LinearProgressIndicator(),
                         ],

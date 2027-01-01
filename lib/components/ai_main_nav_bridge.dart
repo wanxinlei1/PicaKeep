@@ -78,7 +78,15 @@ abstract class AiMainNavBridge extends StateController {
     return (
       tabs: [for (final i in indices) entries[i]],
       activeIndex: indices.indexOf(activeIndex),
-      onTap: (index) => selectTab(indices[index]),
+      onTap: (index) {
+        final liveEntries = tabs;
+        final liveIndices = [
+          for (var i = 0; i < liveEntries.length; i++)
+            if (liveEntries[i].visibleInAi) i,
+        ];
+        if (index < 0 || index >= liveIndices.length) return;
+        selectTab(liveIndices[index]);
+      },
     );
   }
 

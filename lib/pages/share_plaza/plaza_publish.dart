@@ -32,10 +32,28 @@ Future<bool> publishPlaza(BuildContext context, List<PlazaJson> drafts) async {
   if (!context.mounted || !api.signedIn) return false;
   final origin = api.endpoint;
   final account = api.user!['id'];
+  var cost = 0;
+  for (final d in drafts) {
+    final isOwner = d['ownerId'] == null || d['ownerId'] == account;
+    if (!isOwner && d['permission'] == 'semiPublic') continue;
+    if (d['remoteListId'] != null) {
+      try {
+        if (snapshotHash(plazaSnapshot(d)) == d['lastPublishedHash']) {
+          continue;
+        }
+      } catch (_) {}
+    }
+    cost++;
+  }
+  if (api.remaining != null && cost > api.remaining!) {
+    throw FormatException(
+        '今日剩余发布额度不足（本次预计消耗 $cost 次，剩余 ${api.remaining} 次）');
+  }
   final approved = await plazaConfirm(
       context,
       '确认提交到广场',
       '${drafts.map((d) => "${d['title']} · ${d['publisherMode'] == 'r18' ? 'R18' : '全年龄过滤'} · ${plazaRows(d['items']).length} 部").join("\n")}\n\n'
+          '本次预计消耗 $cost 次 · 今日剩余 ${api.remaining ?? "—"} 次\n'
           '将公开来源信息。仅对开启公开选项的清单上传自定义标签和备注。每日限 50 份，未改变的提交不扣次数。半公共协作由作者批准后生效。\n\n服务  $origin',
       confirm: '提交');
   if (!approved ||
@@ -73,6 +91,8 @@ Future<bool> publishPlaza(BuildContext context, List<PlazaJson> drafts) async {
   final outputs = batch ? plazaRows(response['lists']) : [response];
   for (var i = 0; i < drafts.length; i++) {
     final d = drafts[i], result = outputs[i];
+    d.remove('submissionKey');
+    d.remove('submissionHash');
     if (result['proposalId'] != null) {
       d['proposalId'] = result['proposalId'];
     } else {

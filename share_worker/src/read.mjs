@@ -40,6 +40,25 @@ export async function detail({ db, adult }, listId) {
   return { ...view(row, adult), items: adult ? items : items.filter((i) => i.allAgeEligible) };
 }
 
+export async function privateDetail({ db, adult, user }, listId) {
+  const row = await first(
+    db,
+    `SELECT ${fields},b.body FROM share_lists l ${joinAuthor}
+    JOIN list_bodies b ON b.list_id=l.id WHERE l.id=? AND l.rule_version=?`,
+    listId,
+    ruleVersion,
+  );
+  const allowed =
+    row &&
+    row.status !== 'removed' &&
+    (adult || row.list_type !== 3) &&
+    (row.status === 'published' ||
+      (row.status === 'hidden' && (row.author_id === user.id || user.isAdmin)));
+  requireFound(allowed);
+  const items = JSON.parse(row.body).items;
+  return { ...view(row, adult), items: adult ? items : items.filter((i) => i.allAgeEligible) };
+}
+
 export async function author({ db }, userId) {
   const row = await first(db, 'SELECT * FROM authors WHERE id=?', userId);
   requireFound(row);
@@ -74,7 +93,12 @@ export async function lists({ db, adult, url, user, now }, mine = false) {
   check(['hot', 'comiket', 'artist', 'category', 'public'].includes(section));
   check(['', 'mine', 'saved', 'recent'].includes(kind));
   let join = '';
-  const conditions = [visible(adult)];
+  const conditions = [
+    mine && kind === 'mine'
+      ? `l.status IN ('published','hidden') AND l.rule_version=${ruleVersion}` +
+        (adult ? '' : ' AND l.list_type IN (1,2)')
+      : visible(adult),
+  ];
   const args = [];
   if (mine) {
     if (kind === 'mine') conditions.push('l.author_id=?');

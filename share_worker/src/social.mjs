@@ -31,7 +31,7 @@ export async function state({ db, user, adult }, listId) {
   return json({ liked: !!row.liked, saved: !!row.saved });
 }
 
-export async function react({ db, user, now, body }, listId, kind) {
+export async function react({ db, user, now, body, adult }, listId, kind) {
   check(typeof body.value === 'boolean');
   if (!body.value) {
     await query(
@@ -42,8 +42,14 @@ export async function react({ db, user, now, body }, listId, kind) {
       listId,
     ).run();
   } else {
+    const target = await first(
+      db,
+      `SELECT 1 AS ok FROM share_lists l WHERE l.id=? AND ${visible(adult)}`,
+      listId,
+    );
+    requireFound(target);
     const ops = [
-      assertWrite(db, `EXISTS(SELECT 1 FROM share_lists l WHERE id=? AND ${visible(true)})`, listId),
+      assertWrite(db, `EXISTS(SELECT 1 FROM share_lists l WHERE id=? AND ${visible(adult)})`, listId),
       query(
         db,
         `INSERT INTO reactions(user_id,kind,list_id,created_at) VALUES(?,?,?,?)
@@ -70,44 +76,58 @@ export async function react({ db, user, now, body }, listId, kind) {
   return json({ ok: true });
 }
 
-export async function notifications({ db, user }) {
+export async function notifications({ db, user, adult }) {
+  const showAll = adult ? 1 : 0;
   const items = await rows(
     db,
-    `SELECT id,kind,message,list_id AS listId,proposal_id AS proposalId,
-    created_at AS createdAt,is_read FROM notifications WHERE user_id=? ORDER BY created_at DESC,id DESC LIMIT 100`,
+    `SELECT n.id,n.kind,n.message,n.list_id AS listId,n.proposal_id AS proposalId,
+    n.created_at AS createdAt,n.is_read FROM notifications n
+    LEFT JOIN share_lists l ON l.id=n.list_id
+    WHERE n.user_id=? AND (?=1 OR n.list_id IS NULL OR l.id IS NULL OR l.list_type!=3)
+    ORDER BY n.created_at DESC,n.id DESC LIMIT 100`,
     user.id,
+    showAll,
   );
   const { unread } = await first(
     db,
-    'SELECT count(*) AS unread FROM notifications WHERE user_id=? AND is_read=0',
+    `SELECT count(*) AS unread FROM notifications n
+    LEFT JOIN share_lists l ON l.id=n.list_id
+    WHERE n.user_id=? AND n.is_read=0 AND (?=1 OR n.list_id IS NULL OR l.id IS NULL OR l.list_type!=3)`,
     user.id,
+    showAll,
   );
   return json({ unread, notifications: items.map(({ is_read, ...item }) => ({ ...item, read: !!is_read })) });
 }
 
-export async function readNotifications({ db, user, body }) {
+export async function readNotifications({ db, user, body, adult }) {
+  const showAll = adult ? 1 : 0;
   const identifier = 'id' in body ? text(body.id, 64, true) : null;
   await query(
     db,
-    'UPDATE notifications SET is_read=1 WHERE user_id=? AND is_read=0 AND (? IS NULL OR id=?)',
+    `UPDATE notifications SET is_read=1
+    WHERE user_id=? AND is_read=0 AND (? IS NULL OR id=?)
+    AND (?=1 OR list_id IS NULL OR NOT EXISTS (
+      SELECT 1 FROM share_lists l WHERE l.id=notifications.list_id AND l.list_type=3
+    ))`,
     user.id,
     identifier,
     identifier,
+    showAll,
   ).run();
   return json({ ok: true });
 }
 
-export async function report({ db, user, env, now, body }, listId) {
+export async function report({ db, user, env, now, body, adult }, listId) {
   const reason = text(body.reason, 500, true, true);
   const row = await first(
     db,
-    `SELECT author_id FROM share_lists l WHERE l.id=? AND ${visible(true)}`,
+    `SELECT author_id FROM share_lists l WHERE l.id=? AND ${visible(adult)}`,
     listId,
   );
   requireFound(row);
   requireAccess(row.author_id !== user.id);
   const ops = [
-    assertWrite(db, `EXISTS(SELECT 1 FROM share_lists l WHERE l.id=? AND ${visible(true)})`, listId),
+    assertWrite(db, `EXISTS(SELECT 1 FROM share_lists l WHERE l.id=? AND ${visible(adult)})`, listId),
     query(
       db,
       'INSERT INTO reports(id,reporter_id,list_id,reason,created_at) VALUES(?,?,?,?,?)',
@@ -156,7 +176,7 @@ export async function reports({ db, user, adult }) {
 export async function moderate({ db, user, now, body }, listId) {
   requireAccess(user.isAdmin);
   const { action } = body;
-  check(['notice', 'hide', 'restore', 'dismiss'].includes(action));
+  check(['notice', 'hide', 'restore', 'dismiss', 'feature'].includes(action));
   const reason = text(body.reason, 500, true, true);
   const row = await first(db, `SELECT * FROM share_lists WHERE id=? AND status!='removed'`, listId);
   requireFound(row);
@@ -213,8 +233,10 @@ export async function moderate({ db, user, now, body }, listId) {
         query(db, 'UPDATE reports SET resolved_at=? WHERE list_id=? AND resolved_at IS NULL', now, listId),
       );
     }
-    const actionText = { notice: '请整改清单', hide: '清单已隐藏', restore: '清单已恢复显示' }[action];
-    ops.push(notification(db, row.author_id, 'moderation', actionText + '，原因是' + reason, listId, now));
+    if (action !== 'feature') {
+      const actionText = { notice: '请整改清单', hide: '清单已隐藏', restore: '清单已恢复显示' }[action];
+      ops.push(notification(db, row.author_id, 'moderation', actionText + '，原因是' + reason, listId, now));
+    }
   }
   await atomic(db, ops, now);
   return json({ ok: true });

@@ -21,8 +21,11 @@ class PlazaDestination {
   final Future<void> Function(BuildContext, String?, List<PlazaJson>)?
       onConfirm;
   late final Future<List<PlazaJson>> _drafts = _store.drafts();
+  bool _confirmed = false;
+  bool get confirmed => _confirmed;
 
   Future<void> edit(BuildContext context, PlazaDraftChoice choice) async {
+    _confirmed = true;
     if (!context.mounted) return;
     final handler = onConfirm;
     if (handler != null) {

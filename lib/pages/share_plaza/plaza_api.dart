@@ -161,20 +161,38 @@ class PlazaApi extends ChangeNotifier {
       changed();
     }
     if (res.statusCode == 401 && auth) clear();
-    if (res.statusCode == 409 || res.statusCode == 412) {
-      throw const PlazaError('版本冲突，请刷新线上清单后再编辑', 409);
-    }
     PlazaJson result;
     try {
       result =
           text.isEmpty ? <String, dynamic>{} : jsonDecode(text) as PlazaJson;
     } catch (_) {
-      throw PlazaError('服务响应异常（${res.statusCode}）');
+      if (res.statusCode == 412) {
+        throw const PlazaError('版本冲突，请刷新线上清单后再编辑', 412);
+      }
+      throw PlazaError('服务响应异常（${res.statusCode}）', res.statusCode);
+    }
+    final errorObj = result['error'] is Map ? result['error'] as Map : null;
+    final errorCode = errorObj?['code'] as String?;
+    final errorMessage = errorObj?['message'] as String?;
+    if (res.statusCode == 412 || errorCode == 'version') {
+      throw PlazaError(
+          errorMessage ?? '版本冲突，请刷新线上清单后再编辑', res.statusCode);
+    }
+    if (res.statusCode == 429) {
+      var message = errorMessage ?? '今日额度已用完或不足';
+      final resetAt = errorObj?['resetAt'];
+      if (resetAt is int) {
+        final local = DateTime.fromMillisecondsSinceEpoch(resetAt)
+            .toLocal()
+            .toString()
+            .substring(0, 16);
+        message = '$message（$local 重置）';
+      }
+      throw PlazaError(message, 429);
     }
     if (res.statusCode < 200 || res.statusCode >= 300) {
       throw PlazaError(
-          result['error']?['message'] ?? '服务请求失败（${res.statusCode}）',
-          res.statusCode);
+          errorMessage ?? '服务请求失败（${res.statusCode}）', res.statusCode);
     }
     if (!auth && method == 'GET' && cacheKey != null) {
       PlazaStore.instance.cache(cacheKey, res.headers.value('etag'), result);

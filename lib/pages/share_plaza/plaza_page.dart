@@ -54,7 +54,10 @@ class _PlazaState extends State<PlazaPage> {
     if (!mounted) return;
     setState(() {
       account = api.user?['id'];
-      if (account == null) unread = 0;
+      if (account == null) {
+        unread = 0;
+        pendingReports = 0;
+      }
     });
     if (account != null) _checkUnread();
   }
@@ -100,7 +103,9 @@ class _PlazaState extends State<PlazaPage> {
     }
     final shelf = activeTier;
     await Navigator.of(context).push(MaterialPageRoute<void>(builder: (c) {
-      void detail(String id) => openPlazaDetail(c, id, shelf);
+      final usePrivate = const {'mine', 'admin', 'notifications'}.contains(kind);
+      void detail(String id) =>
+          openPlazaDetail(c, id, shelf, privateDetail: usePrivate);
       if (['admin', 'notifications', 'proposals'].contains(kind)) {
         return PlazaInbox(tier: shelf, section: kind, onOpen: detail);
       }
@@ -138,11 +143,12 @@ class _PlazaState extends State<PlazaPage> {
                   icon: const Icon(Icons.close),
                   onPressed: () => _scaffold.currentState?.closeDrawer())),
           ListTile(
-              leading: const CircleAvatar(child: Icon(Icons.person_outline)),
+              leading: PlazaAvatar(url: user?['avatarUrl'] as String?),
               title:
                   Text(user?['displayName'] ?? user?['login'] ?? '登录 GitHub'),
-              subtitle: Text(
-                  user == null ? '登录后可发布与协作' : 'GitHub ID · ${user['id']}'),
+              subtitle: Text(user == null
+                  ? '登录后可发布与协作'
+                  : 'GitHub ID · ${user['id']}${user['isAdmin'] == true ? " · 管理员" : ""}'),
               onTap: () => _open('account', '广场账号')),
           if (user != null)
             Padding(

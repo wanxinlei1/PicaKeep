@@ -56,14 +56,19 @@ export async function authenticate(ctx) {
 }
 
 export async function me({ db, user, now, adult }) {
+  const showAll = adult ? 1 : 0;
   const { used, unread } = await first(
     db,
     `SELECT
     (SELECT used FROM daily_quota WHERE user_id=? AND day=?) AS used,
-    (SELECT count(*) FROM notifications WHERE user_id=? AND is_read=0) AS unread`,
+    (SELECT count(*) FROM notifications n
+      LEFT JOIN share_lists l ON l.id=n.list_id
+      WHERE n.user_id=? AND n.is_read=0
+      AND (?=1 OR n.list_id IS NULL OR l.id IS NULL OR l.list_type!=3)) AS unread`,
     user.id,
     day(now),
     user.id,
+    showAll,
   );
   const pendingReports = user.isAdmin
     ? (

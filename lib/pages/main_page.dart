@@ -494,7 +494,11 @@ class _MainPageState extends State<MainPage> {
       return;
     }
     if (observer.routes.length > 1 || navigator.canPop()) {
-      navigator.popUntil((route) => route.isFirst && !route.willHandlePopInternally);
+      navigator.popUntil((route) => route.isFirst);
+      return;
+    }
+    if (observer.routes.first.willHandlePopInternally) {
+      unawaited(navigator.maybePop());
       return;
     }
     if (!observer.routes.first.isCurrent) return;

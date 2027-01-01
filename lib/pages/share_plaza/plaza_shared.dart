@@ -114,7 +114,9 @@ FavoriteItem? plazaFavorite(PlazaJson value, {String cover = ''}) {
     return null;
   }
   final source = ComicSource.find(key);
-  if (source == null || !source.isEnabled || !source.isListed) return null;
+  // 全年龄档允许展示并打开 EH Non-H / Pica 無H內容 等来源；R18 源列表可见性
+  // （isListed）不应阻断全年龄广场条目的封面与详情解析，只检查来源存在且已启用。
+  if (source == null || !source.isEnabled) return null;
   final type =
       ComicSourceTypeRegistry.builtinTypeOf(SourceTypeDomain.favorite, key);
   final runtime = DeclarativeSources.runtimes[key];
@@ -222,6 +224,35 @@ Future<void> _openPlazaItem(BuildContext context, PlazaJson item) async {
     }
   } catch (_) {
     if (context.mounted) plazaMessage(context, '无法打开作品，请稍后重试');
+  }
+}
+
+/// 头像只接受合法 HTTPS 地址，空值或加载失败时静默退回默认图标。
+class PlazaAvatar extends StatelessWidget {
+  const PlazaAvatar({super.key, this.url, this.radius = 20});
+  final String? url;
+  final double radius;
+
+  @override
+  Widget build(BuildContext context) {
+    final safe = _onlineCover(url);
+    final size = radius * 2;
+    final fallback = CircleAvatar(
+      radius: radius,
+      child: Icon(Icons.person_outline, size: radius),
+    );
+    if (safe.isEmpty || !safe.startsWith('https://')) return fallback;
+    return ClipOval(
+      child: SizedBox(
+        width: size,
+        height: size,
+        child: Image.network(
+          safe,
+          fit: BoxFit.cover,
+          errorBuilder: (_, __, ___) => fallback,
+        ),
+      ),
+    );
   }
 }
 

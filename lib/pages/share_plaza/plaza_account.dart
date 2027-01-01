@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:url_launcher/url_launcher.dart';
 import 'plaza_api.dart';
 import 'plaza_preferences.dart';
+import 'plaza_shared.dart';
 
 Future<void> showPlazaAccount(BuildContext context) async {
   await PlazaPreferences.instance.load();
@@ -17,12 +20,88 @@ class _Account extends StatefulWidget {
   State<_Account> createState() => _AccountState();
 }
 
-class _AccountState extends State<_Account> {
+class _AccountState extends State<_Account> with WidgetsBindingObserver {
   final api = PlazaApi.instance;
   bool busy = false;
   String? error, code;
   Uri? link;
   int attempt = 0;
+  DateTime? _deadline;
+  Timer? _countdown;
+  bool _resumed = true;
+  Completer<void>? _resumeWaiter;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    attempt++;
+    _stopCountdown();
+    _wakePoller();
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    _resumed = state == AppLifecycleState.resumed;
+    if (_resumed) _wakePoller();
+  }
+
+  void _wakePoller() {
+    final waiter = _resumeWaiter;
+    if (waiter != null && !waiter.isCompleted) {
+      waiter.complete();
+    }
+    _resumeWaiter = null;
+  }
+
+  void _stopCountdown() {
+    _countdown?.cancel();
+    _countdown = null;
+    _deadline = null;
+  }
+
+  void _startCountdown(DateTime deadline) {
+    _stopCountdown();
+    _deadline = deadline;
+    _countdown = Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted) {
+        _stopCountdown();
+        return;
+      }
+      if (!DateTime.now().isBefore(deadline)) {
+        _stopCountdown();
+      }
+      setState(() {});
+    });
+  }
+
+  Future<void> _waitUntilForeground(bool Function() active) async {
+    while (active() &&
+        (!_resumed || ModalRoute.of(context)?.isCurrent == false)) {
+      if (!_resumed) {
+        _resumeWaiter ??= Completer<void>();
+        await _resumeWaiter!.future;
+      } else {
+        await Future<void>.delayed(const Duration(milliseconds: 500));
+      }
+    }
+  }
+
+  String _remainingText() {
+    final deadline = _deadline;
+    if (deadline == null) return '';
+    final left = deadline.difference(DateTime.now());
+    if (left.isNegative) return '剩余 00:00';
+    final minutes = left.inMinutes.toString().padLeft(2, '0');
+    final seconds = (left.inSeconds % 60).toString().padLeft(2, '0');
+    return '剩余 $minutes:$seconds';
+  }
 
   Future<void> authenticate() async {
     if (busy) return;
@@ -52,15 +131,18 @@ class _AccountState extends State<_Account> {
           uri.path != '/login/device') {
         throw const PlazaError('授权地址不是 GitHub 设备登录页');
       }
+      final deadline = DateTime.now().add(Duration(seconds: flow['expiresIn']));
+      _startCountdown(deadline);
       setState(() {
         code = flow['userCode'];
         link = uri;
       });
-      final deadline = DateTime.now().add(Duration(seconds: flow['expiresIn']));
       int interval = flow['interval'] ?? 5;
       while (DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(Duration(seconds: interval.clamp(5, 120)));
         if (!active()) return;
+        await _waitUntilForeground(active);
+        if (!active() || !DateTime.now().isBefore(deadline)) break;
         final result = await api.request('/auth/github/device/poll',
             method: 'POST',
             auth: false,
@@ -73,11 +155,12 @@ class _AccountState extends State<_Account> {
         interval = result['interval'] ??
             (result['status'] == 'slow_down' ? interval + 5 : interval);
       }
-      throw const PlazaError('授权已超时，请重新登录');
+      if (active()) throw const PlazaError('授权已超时，请重新登录');
     } catch (e) {
       if (active()) setState(() => error = plazaFailure(e));
     } finally {
       if (mounted && ticket == attempt) {
+        _stopCountdown();
         setState(() {
           busy = false;
           code = null;
@@ -91,7 +174,12 @@ class _AccountState extends State<_Account> {
   Widget build(BuildContext context) => Scaffold(
         appBar: AppBar(title: const Text('广场账号')),
         body: ListView(padding: const EdgeInsets.all(20), children: [
-          const Icon(Icons.account_circle_outlined, size: 64),
+          Center(
+            child: PlazaAvatar(
+              url: api.user?['avatarUrl'] as String?,
+              radius: 32,
+            ),
+          ),
           const SizedBox(height: 16),
           Text(api.user?['displayName'] ?? api.user?['login'] ?? '使用 GitHub 登录',
               textAlign: TextAlign.center,
@@ -112,9 +200,20 @@ class _AccountState extends State<_Account> {
               SelectableText(code!,
                   textAlign: TextAlign.center,
                   style: Theme.of(context).textTheme.headlineMedium),
+              if (_deadline != null)
+                Padding(
+                  padding: const EdgeInsets.only(top: 4),
+                  child: Text(
+                    _remainingText(),
+                    textAlign: TextAlign.center,
+                    style: Theme.of(context).textTheme.bodySmall,
+                  ),
+                ),
               TextButton.icon(
-                  onPressed: () =>
-                      Clipboard.setData(ClipboardData(text: code!)),
+                  onPressed: () async {
+                    await Clipboard.setData(ClipboardData(text: code!));
+                    if (context.mounted) plazaMessage(context, '已复制授权码');
+                  },
                   icon: const Icon(Icons.copy),
                   label: const Text('复制代码')),
               FilledButton(
@@ -122,12 +221,16 @@ class _AccountState extends State<_Account> {
                       launchUrl(link!, mode: LaunchMode.externalApplication),
                   child: const Text('在 GitHub 上授权')),
               TextButton(
-                  onPressed: () => setState(() {
-                        attempt++;
-                        busy = false;
-                        code = null;
-                        link = null;
-                      }),
+                  onPressed: () {
+                    _stopCountdown();
+                    _wakePoller();
+                    setState(() {
+                      attempt++;
+                      busy = false;
+                      code = null;
+                      link = null;
+                    });
+                  },
                   child: const Text('取消等待')),
             ],
           ],

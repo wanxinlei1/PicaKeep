@@ -347,6 +347,10 @@ void main() {
         isFalse,
       );
       expect(
+        _menuItem(tester, 'local-search-menu-share-plaza').enabled,
+        isTrue,
+      );
+      expect(
         _menuItem(tester, 'local-search-menu-export').enabled,
         isTrue,
       );

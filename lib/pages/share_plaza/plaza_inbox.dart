@@ -9,6 +9,12 @@ import 'plaza_store.dart';
 Future<void> moderatePlazaList(BuildContext context, PlazaJson list) =>
     _moderate(context, PlazaApi.instance, list);
 
+@visibleForTesting
+Future<void> moderatePlazaListWithApi(
+        BuildContext context, PlazaApi api, PlazaJson list,
+        {String? reportId}) =>
+    _moderate(context, api, list, reportId: reportId);
+
 Future<void> _moderate(BuildContext context, PlazaApi api, PlazaJson list,
     {String? reportId}) async {
   if (api.user?['isAdmin'] != true) {
@@ -85,6 +91,7 @@ Future<void> _moderate(BuildContext context, PlazaApi api, PlazaJson list,
                               : {
                                   'notice': '要求整改',
                                   'hide': '不显示',
+                                  if (reportId == null) 'feature': '置顶/推荐',
                                   if (reportId != null) 'dismiss': '忽略举报'
                                 })
                           .entries)
@@ -137,6 +144,7 @@ Future<void> _moderate(BuildContext context, PlazaApi api, PlazaJson list,
                           'restore' => '确认恢复显示',
                           'hide' => '确认设为不显示',
                           'dismiss' => '确认忽略',
+                          'feature' => '保存置顶/推荐',
                           _ => '发出整改通知',
                         })),
             ],
@@ -365,7 +373,7 @@ class _PlazaInboxState extends State<PlazaInbox> {
           Icon(hidden ? Icons.visibility_off_outlined : Icons.flag_outlined),
       title: Text(item['title']),
       subtitle: Text(hidden ? '不显示' : '${item['reason']}\n${timestamp(item)}'),
-      onTap: hidden ? null : () => widget.onOpen(listId),
+      onTap: () => widget.onOpen(listId),
       trailing: TextButton(
           onPressed: busy
               ? null

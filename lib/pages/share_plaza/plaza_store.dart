@@ -23,11 +23,31 @@ class PlazaRules {
       .then((s) => PlazaRules(jsonDecode(s)));
   late final RegExp _en = RegExp(
       '(?:^|[^a-z0-9])(?:${plazaStrings(data['en']).map(RegExp.escape).join('|')})'
-      r'(?:$|[^a-z0-9])');
-  String normalize(String s) => String.fromCharCodes(
-          s.runes.map((n) => n >= 0xff01 && n <= 0xff5e ? n - 0xfee0 : n))
-      .trim()
-      .toLowerCase();
+      r'(?:$|[0-9]+users入り|[^a-z0-9])');
+  late final Map<String, String> _fold = {
+    for (final entry in (data['fold'] as Map? ?? const {}).entries)
+      entry.key.toString(): entry.value.toString(),
+  };
+  String normalize(String s) {
+    final buffer = StringBuffer();
+    for (final code in s.runes) {
+      if (code >= 0xff01 && code <= 0xff5e) {
+        buffer.writeCharCode(code - 0xfee0);
+      } else if (code == 0x3000 || code == 0x00a0) {
+        buffer.write(' ');
+      } else if (code == 0xff64) {
+        buffer.write('、');
+      } else if (code == 0xfe59) {
+        buffer.write('(');
+      } else if (code == 0xfe5a) {
+        buffer.write(')');
+      } else {
+        final ch = String.fromCharCode(code);
+        buffer.write(_fold[ch] ?? ch);
+      }
+    }
+    return buffer.toString().toLowerCase().trim();
+  }
 
   bool eligible(PlazaJson entry) {
     if (entry['sourceKey'] == 'komiic') return true;
@@ -56,7 +76,8 @@ bool hasOnlineIdentity(PlazaJson entry) =>
     ['sourceKey', 'sourceComicId'].every((key) {
       final id = (entry[key] as String? ?? '').trim();
       return id.isNotEmpty &&
-          !RegExp(r'^(local(?:_work|_download)?(?::|$)|file:|[a-z]:[\\/]|[\\/])',
+          !RegExp(
+                  r'^(?:local(?:_work|_download|_album)?(?::|$)|file:|declarative:|js:|content:|archive:|data:|[a-z]:[\\/]|[\\/])|(?:^|[\\/])\.\.(?:[\\/]|$)',
                   caseSensitive: false)
               .hasMatch(id);
     });

@@ -15,6 +15,24 @@ import 'package:picakeep/network/picacg_network/picacg_brief_models.dart';
 import 'package:picakeep/network/pixiv_network/pixiv_models.dart';
 import 'plaza_store.dart';
 
+String _cleanSingleLine(String raw, int maxRunes) {
+  final folded = raw.replaceAll(RegExp(r'[\x00-\x1f\x7f-\x9f]+'), ' ').trim();
+  if (folded.runes.length <= maxRunes) return folded;
+  return String.fromCharCodes(folded.runes.take(maxRunes)).trim();
+}
+
+List<String> _cleanList(Iterable<String> raw, int maxCount, int maxRunes) {
+  final seen = <String>{};
+  final out = <String>[];
+  for (final s in raw) {
+    final clean = _cleanSingleLine(s, maxRunes);
+    if (clean.isEmpty || !seen.add(clean)) continue;
+    out.add(clean);
+    if (out.length >= maxCount) break;
+  }
+  return out;
+}
+
 /// 只拷贝公开来源元数据，不把封面、路径、来源响应或安装标识带进草稿。
 PlazaJson _entry({
   required String key,
@@ -27,28 +45,34 @@ PlazaJson _entry({
   int? xRestrict,
   bool? isMasked,
 }) {
-  final identity = {'sourceKey': key.trim(), 'sourceComicId': id.trim()};
+  final normalizedKey = key.trim() == 'Komiic' ? 'komiic' : key.trim();
+  final normalizedId = id.trim();
+  final identity = {'sourceKey': normalizedKey, 'sourceComicId': normalizedId};
   final online = hasOnlineIdentity(identity) &&
-      !const {'local_album', 'other', 'unknown'}.contains(key) &&
-      !id.startsWith('declarative:') &&
-      !id.startsWith('js:');
+      !const {'local_album', 'other', 'unknown'}.contains(normalizedKey) &&
+      !normalizedId.startsWith('declarative:') &&
+      !normalizedId.startsWith('js:');
   // 收藏没有单独的来源分类列。仅复用同一来源、同一作品尚未过期的详情，
   // 不补发请求、不持久化原始响应。旧缓存或纯本地条目仍按缺失处理。
-  final detail = online && const {'picacg', 'ehentai', 'pixiv'}.contains(key)
-      ? peekOnlineComicDetail(sourceKey: key, target: id)
-      : null;
-  final rawCategories = categories.where((s) => s.trim().isNotEmpty).toSet();
-  if (detail != null && (key == 'picacg' || rawCategories.isEmpty)) {
-    rawCategories
-        .addAll(detail.sourceCategories.where((s) => s.trim().isNotEmpty));
-  }
-  final rawTags = {
+  final detail =
+      online && const {'picacg', 'ehentai', 'pixiv'}.contains(normalizedKey)
+          ? peekOnlineComicDetail(sourceKey: normalizedKey, target: normalizedId)
+          : null;
+  final rawCategories = _cleanList([
+    ...categories,
+    if (detail != null &&
+        (normalizedKey == 'picacg' ||
+            categories.every((s) => s.trim().isEmpty)))
+      ...detail.sourceCategories,
+  ], 128, 256);
+  final rawTags = _cleanList([
     ...tags,
-    if (detail != null) ...(key == 'pixiv' ? detail.originalTags : detail.tags),
-    if (key == 'picacg') ...rawCategories,
-  };
+    if (detail != null)
+      ...(normalizedKey == 'pixiv' ? detail.originalTags : detail.tags),
+    if (normalizedKey == 'picacg') ...rawCategories,
+  ], 512, 256);
   // 出现冲突时保留受限信号。缺少明确值不推断为安全。
-  if (key == 'pixiv' && detail != null) {
+  if (normalizedKey == 'pixiv' && detail != null) {
     final restriction = detail.sourceExtras['xRestrict'];
     final masked = detail.sourceExtras['isMasked'];
     if (restriction is int && (xRestrict == null || restriction != 0)) {
@@ -56,6 +80,7 @@ PlazaJson _entry({
     }
     if (masked is bool && (isMasked == null || masked)) isMasked = masked;
   }
+  final cleanTitle = _cleanSingleLine(title, 512);
   return {
     if (online)
       ...identity
@@ -64,13 +89,15 @@ PlazaJson _entry({
       'sourceComicId': '',
       'localId': plazaId(),
     },
-    'title': title,
-    'author': author,
-    'sourceName': online ? sourceName : '仅本地',
-    'sourceTags': rawTags.toList(),
-    'sourceCategories': rawCategories.toList(),
-    if (key == 'pixiv' && xRestrict != null) 'xRestrict': xRestrict,
-    if (key == 'pixiv' && isMasked != null) 'isMasked': isMasked,
+    'title': cleanTitle.isNotEmpty
+        ? cleanTitle
+        : (normalizedId.isNotEmpty ? _cleanSingleLine(normalizedId, 512) : '未命名作品'),
+    'author': _cleanSingleLine(author, 256),
+    'sourceName': online ? _cleanSingleLine(sourceName, 100) : '仅本地',
+    'sourceTags': rawTags,
+    'sourceCategories': rawCategories,
+    if (normalizedKey == 'pixiv' && xRestrict != null) 'xRestrict': xRestrict,
+    if (normalizedKey == 'pixiv' && isMasked != null) 'isMasked': isMasked,
     'userTags': <String>[],
     'userNote': '',
   };
@@ -104,6 +131,11 @@ PlazaJson plazaEntryFromFavorite(FavoriteItem item) {
   final declared = parseDeclarativeReference(item.target);
   var key = js?.sourceKey ??
       ComicSourceTypeRegistry.builtinSourceKeyOf(domain, type) ??
+      (type == 'Komiic'.hashCode || type == 'komiic'.hashCode
+          ? 'komiic'
+          : type == 'pixiv'.hashCode
+              ? 'pixiv'
+              : null) ??
       ComicSourceTypeRegistry.jsPrefixedSourceKeyForBareHash(type);
   if (declared != null) {
     key = null;
