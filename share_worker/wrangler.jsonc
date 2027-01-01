@@ -1,0 +1,15 @@
+{
+  "name": "picakeep-share",
+  "main": "src/index.mjs",
+  "compatibility_date": "2026-06-01",
+  "workers_dev": true,
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "picakeep-share",
+      // 仅用于本地模拟，线上请复制为单独的 wrangler.live.jsonc 并填实际 ID。
+      "database_id": "00000000-0000-0000-0000-000000000000",
+      "migrations_dir": "migrations"
+    }
+  ]
+}

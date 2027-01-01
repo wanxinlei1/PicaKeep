@@ -3512,6 +3512,7 @@ class _AiChatPageState extends State<AiChatPage>
       return const Scaffold(body: Center(child: CircularProgressIndicator()));
     }
     final navBridge = StateController.findOrNull<AiMainNavBridge>();
+    final compactTabs = navBridge?.compactTabs;
     // 112 号计划：折叠开关（设置 192）在 build 时现读。从设置页返回本页会重跑
     // build，检测到翻转就重排滚动锚点——折叠改变 display item 数量与 index 语义。
     final foldEnabled = isAiToolRunFoldEnabled;
@@ -3574,11 +3575,15 @@ class _AiChatPageState extends State<AiChatPage>
               // 窄屏防溢出：小 Tab 必须拿到有限 maxWidth，用 Expanded 吃掉剩余
               // 宽度后交给内部 LayoutBuilder 按实际可用宽度收缩；不能再当 Row 的
               // 非 flex 子项（那样 maxWidth 是 ∞，slot 恒为 clamp 上限）。
-              if (navBridge != null && navBridge.tabs.isNotEmpty)
+              if (compactTabs != null && compactTabs.tabs.isNotEmpty)
                 Expanded(
                   child: Align(
                     alignment: Alignment.centerLeft,
-                    child: _AiCompactTabs(tabs: navBridge.tabs, activeIndex: navBridge.activeIndex, onTap: navBridge.selectTab),
+                    child: _AiCompactTabs(
+                      tabs: compactTabs.tabs,
+                      activeIndex: compactTabs.activeIndex,
+                      onTap: compactTabs.onTap,
+                    ),
                   ),
                 ),
               // 无桥（独立预览 / 只挂 AiChatPage 的测试）时不渲染 Hub 三入口，

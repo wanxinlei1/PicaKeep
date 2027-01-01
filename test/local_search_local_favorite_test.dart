@@ -222,7 +222,8 @@ void main() {
 
     await tapFavoriteAndWaitSheet(tester);
     expect(find.byType(AlertDialog), findsNothing, reason: '旧单选圆圈对话框不再使用');
-    expect(find.text('添加到本地收藏'), findsOneWidget);
+    expect(find.text('收藏到本地'), findsOneWidget);
+    expect(find.text('分享到广场'), findsOneWidget);
     expect(find.byType(Checkbox), findsWidgets,
         reason: '文件夹行尾 Checkbox（多选目标）');
     expect(find.text('新收藏夹名称'), findsOneWidget, reason: '可新建收藏夹');

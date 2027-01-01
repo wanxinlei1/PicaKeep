@@ -46,6 +46,7 @@ class PicacgComicItemBrief extends BaseComic {
     required this.likes,
     required this.path,
     required this.tags,
+    this.categories = const [],
     this.pages,
   });
 
@@ -60,10 +61,8 @@ class PicacgComicItemBrief extends BaseComic {
   );
 
   factory PicacgComicItemBrief.fromApi(Map json) {
-    final tags = <String>[
-      ...picacgStringList(json['tags']),
-      ...picacgStringList(json['categories']),
-    ];
+    final categories = picacgStringList(json['categories']);
+    final tags = <String>[...picacgStringList(json['tags']), ...categories];
     return PicacgComicItemBrief(
       id: json['_id']?.toString() ?? '',
       title: json['title']?.toString() ?? 'Unknown',
@@ -71,6 +70,7 @@ class PicacgComicItemBrief extends BaseComic {
       likes: picacgIntValue(json['likesCount'] ?? json['totalLikes']),
       path: picacgImageUrl(json['thumb'] as Map?),
       tags: tags,
+      categories: categories,
       pages: picacgIntValue(json['pagesCount']),
     );
   }
@@ -88,6 +88,8 @@ class PicacgComicItemBrief extends BaseComic {
   @override
   final List<String> tags;
 
+  /// 列表的 tags 已合并分类，同时保留来源分类供分享快照使用。
+  final List<String> categories;
   final int? pages;
 
   @override
@@ -111,6 +113,7 @@ class PicacgComicItemBrief extends BaseComic {
     'likes': likes,
     'path': path,
     'tags': tags,
+    if (categories.isNotEmpty) 'categories': categories,
     if (pages != null) 'pages': pages,
   };
 
@@ -122,6 +125,7 @@ class PicacgComicItemBrief extends BaseComic {
     likes: json['likes'] as int? ?? 0,
     path: json['path'] as String,
     tags: List<String>.from(json['tags'] as List? ?? const []),
+    categories: picacgStringList(json['categories']),
     pages: json['pages'] as int?,
   );
 }

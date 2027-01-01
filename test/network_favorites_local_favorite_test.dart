@@ -41,6 +41,7 @@ import 'package:picakeep/network/pixiv_network/pixiv_models.dart';
 import 'package:picakeep/network/res.dart';
 import 'package:picakeep/pages/favorites/network_favorites_page.dart';
 import 'package:picakeep/pages/online_common/online_waterfall_card.dart';
+import 'package:picakeep/pages/share_plaza/plaza_store.dart';
 import 'package:sqlite3/open.dart';
 import 'package:sqlite3/sqlite3.dart';
 
@@ -187,6 +188,7 @@ void main() {
   });
 
   tearDownAll(() async {
+    PlazaStore.instance.dispose();
     HistoryManager().dispose();
     await LocalFavoritesManager().dispose();
     await synchronizeNetworkFavoriteCoverOwners(dataRoot: App.dataPath);
@@ -283,7 +285,8 @@ void main() {
     expect(find.byType(BottomSheet), findsOneWidget,
         reason: '点「收藏到本地」必须打开与本地收藏「复制到收藏夹」同一底部面板');
     expect(find.byType(AlertDialog), findsNothing, reason: '旧单选圆圈对话框不再使用');
-    expect(find.text('添加到本地收藏'), findsOneWidget);
+    expect(find.text('收藏到本地'), findsOneWidget);
+    expect(find.text('分享到广场'), findsOneWidget);
     expect(find.byType(Checkbox), findsWidgets,
         reason: '文件夹行尾出 Checkbox（多选目标），不是旧对话框里的圆圈列表');
   }
@@ -478,7 +481,7 @@ void main() {
     await tester.pumpWidget(const SizedBox());
   });
 
-  testWidgets('全部不支持（声明式源）：提示原因、不弹框、不写库、保留选择态',
+  testWidgets('全部不支持（声明式源）：提示原因、可切换草稿、不写库、保留选择态',
       (tester) async {
     await tester.runAsync(() => manager.createFolder('A'));
     final fixture = _BatchFixture(sourceKey: 'custom_decl', items: [_js('1')]);
@@ -493,10 +496,18 @@ void main() {
 
     expect(find.byType(AlertDialog), findsNothing,
         reason: '全部不可写时不弹空对话框');
-    expect(find.byType(BottomSheet), findsNothing,
-        reason: '全部不可写时不弹空面板');
+    expect(find.byType(BottomSheet), findsOneWidget);
+    expect(find.text('分享到广场'), findsOneWidget);
+    expect(find.text('新建并选中'), findsNothing,
+        reason: '声明式源只允许分享，不显示可写收藏夹');
     expect(find.textContaining('无法收藏到本地'), findsOneWidget);
     expect(find.textContaining('该来源暂不支持收藏到本地'), findsOneWidget);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('destination-plaza')));
+    await tester.pumpAndSettle();
+    expect(find.text('新建清单草稿'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(find.text('已选 1 项'), findsOneWidget, reason: '不退出选择态');
     expect(manager.getAllComics('A'), isEmpty, reason: '声明式/未知源不写库');
 

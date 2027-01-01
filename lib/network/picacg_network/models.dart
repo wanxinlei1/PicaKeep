@@ -91,7 +91,7 @@ class PicacgComicItem extends PicacgComicItemBrief {
     required this.creator,
     required this.detailDescription,
     required this.chineseTeam,
-    required this.categories,
+    required super.categories,
     required this.comments,
     required this.isLiked,
     required this.isFavourite,
@@ -133,7 +133,6 @@ class PicacgComicItem extends PicacgComicItemBrief {
   final PicacgProfile creator;
   final String detailDescription;
   final String chineseTeam;
-  final List<String> categories;
   final int comments;
   final bool isLiked;
   final bool isFavourite;
@@ -158,6 +157,7 @@ class PicacgComicItem extends PicacgComicItemBrief {
       likes: likes,
       path: path,
       tags: tags,
+      categories: categories,
       pages: pagesCount,
     );
   }

@@ -54,6 +54,8 @@ import 'package:picakeep/tools/read_history_helper.dart';
 import 'package:picakeep/tools/tags_translation.dart';
 import 'local_comic_detail_page.dart';
 import 'favorites/local_folder_copy_sheet.dart';
+import 'package:picakeep/pages/share_plaza/plaza_destination.dart';
+import 'package:picakeep/pages/share_plaza/plaza_entry.dart';
 import 'search_location.dart';
 
 part 'download_page_logic_loading.dart';
@@ -2006,6 +2008,7 @@ class _DownloadPageState extends State<DownloadPage>
     final selection = logic.selected;
     final selectionSnapshot = List<bool>.of(selection);
     final items = <FavoriteItem>[];
+    final additions = <Map<String, dynamic>>[];
     try {
       for (var i = 0; i < selection.length; i++) {
         if (!selection[i]) continue;
@@ -2015,6 +2018,7 @@ class _DownloadPageState extends State<DownloadPage>
         item.tags = List.unmodifiable(item.tags);
         if (item.target.isEmpty) throw StateError('漫画没有可用的收藏标识');
         items.add(item);
+        additions.add(plazaEntryFromDownload(comic, favorite: item));
       }
       if (items.isEmpty) throw StateError('请先选择漫画');
     } catch (e) {
@@ -2030,6 +2034,7 @@ class _DownloadPageState extends State<DownloadPage>
         multiSelect: true,
         allowCreateFolder: true,
         title: '添加到本地收藏',
+        plaza: PlazaDestination(additions),
       );
     } catch (e) {
       if (mounted && pageContext.mounted) {

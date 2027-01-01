@@ -141,3 +141,9 @@ MainPage (__MainPageState)
 | 既有回归 | `ai_chat_index_panel` / `ai_chat_scroll_position` / `ai_chat_initial_anchor_workflow` / `ai_chat_generation_workflow` / `ai_conversation_attachment` / `ai_balance_client` / `ai_reasoning_section` / `main_pane_host` / `explore/main_nav_narrow` / `explore/main_tab_mapping` / `explore/pixiv_bookmark_feedback_navigation` / `explore/popup_navigation` |
 
 > 已知既有失败（与本模块无关，不随本模块改变）：`test/ai_chat_result_list_widget_test.dart` 的「同轮相同内容的两次调用即时保留两张卡」用例，根因在 `lib/foundation/ai/ai_conversation.dart` 的 `simulateToolCallRoundForTesting`。
+
+## 128 号 · 可选的分享广场（2027-01-01）
+
+广场默认不显示。开启后在探索后面插入独立根页。只有显示、合并两个开关同时启用时，主导航才共用一个槽。实际根页和滚动状态仍分开保存，从别的主页面回来时沿用上次选择。再次点选同一槽时先处理子页返回，在根页才能切换。AI 顶部小标签的输入列表始终排除广场，导航索引要映射回实际页面，不能直接拿可见槽号当根页号。
+
+回归入口为 `test/explore/main_tab_mapping_test.dart`、`test/main_nav_ai_bottom_bar_test.dart` 和 `test/plaza_preferences_test.dart`。设置和在线数据的边界见 [分享广场](share-plaza.md)。

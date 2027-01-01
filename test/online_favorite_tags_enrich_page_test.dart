@@ -360,7 +360,8 @@ void main() {
     await tester.pump();
     expect(find.byType(BottomSheet), findsOneWidget,
         reason: '点「收藏到本地」一帧内必须弹出面板（不得等详情取数）');
-    expect(find.text('添加到本地收藏'), findsOneWidget);
+    expect(find.text('收藏到本地'), findsOneWidget);
+    expect(find.text('分享到广场'), findsOneWidget);
     expect(find.textContaining('正在获取作品信息'), findsNothing,
         reason: '全程不得出现任何等待/进度提示');
     expect(find.byIcon(Icons.more_horiz), findsNothing,

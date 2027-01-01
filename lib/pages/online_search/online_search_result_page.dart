@@ -20,6 +20,8 @@ import 'package:picakeep/pages/online_common/online_comic_favorite_item.dart';
 import 'package:picakeep/pages/online_common/online_recommendation_card.dart';
 import 'package:picakeep/pages/online_common/waterfall_columns.dart';
 import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
+import 'package:picakeep/pages/share_plaza/plaza_destination.dart';
+import 'package:picakeep/pages/share_plaza/plaza_entry.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/eh_site_filter_preference.dart';
@@ -1270,8 +1272,8 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
     final items = built.items;
     final skippedReasons = [...missingReasons, ...built.skipReasons];
     if (!mounted) return;
-    if (items.isEmpty) {
-      // 全部不能写：没有弹框可弹，直接提示（不写库、不退出选择态）。
+    if (items.isEmpty && !comics.any((item) => item.id.trim().isNotEmpty)) {
+      // 声明式源可能不支持写本地收藏，但仍可按来源身份加入草稿。
       _showBatchMessage(
         skippedReasons.isEmpty
             ? '请先选择要收藏的作品'
@@ -1299,6 +1301,9 @@ class _OnlineSearchResultPageState extends State<OnlineSearchResultPage> {
         multiSelect: true,
         allowCreateFolder: true,
         title: '添加到本地收藏',
+        plaza: PlazaDestination([
+          for (final comic in comics) plazaEntryFromOnline(sourceAtSubmit, comic),
+        ]),
       );
     } catch (_) {
       if (mounted) {

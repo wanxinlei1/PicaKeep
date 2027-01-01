@@ -7,8 +7,14 @@ class PaneItemEntry {
 
   IconData activeIcon;
 
-  PaneItemEntry(
-      {required this.label, required this.icon, required this.activeIcon});
+  final bool visibleInAi;
+
+  PaneItemEntry({
+    required this.label,
+    required this.icon,
+    required this.activeIcon,
+    this.visibleInAi = true,
+  });
 }
 
 class PaneActionEntry {
@@ -29,6 +35,8 @@ class NaviPane extends StatefulWidget {
       required this.pageBuilder,
       this.initialPage = 0,
       this.onPageChange,
+      this.hiddenBottomPage,
+      this.onBottomReselect,
       required this.observer,
       super.key});
 
@@ -39,6 +47,11 @@ class NaviPane extends StatefulWidget {
   final Widget Function(int page) pageBuilder;
 
   final void Function(int index)? onPageChange;
+
+  // 仅底栏隐藏一个入口，所有点击仍回传主页面的完整下标。
+  // 桌面侧栏、AI 小导航与页面缓存各自保持原身份。
+  final int? hiddenBottomPage;
+  final ValueChanged<int>? onBottomReselect;
 
   final int initialPage;
 
@@ -170,6 +183,18 @@ class _NaviPaneState extends State<NaviPane>
   void didChangeDependencies() {
     controller.value = targetFormContext(context);
     super.didChangeDependencies();
+  }
+
+  @override
+  void didUpdateWidget(covariant NaviPane oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    // 配置通知比父级重建早一帧。服务信息位于最末尾，新增广场后它的
+    // 新下标可能已被旧长度截断，需要按更新后的入口数量再对齐一次。
+    if (widget.paneItems.length != oldWidget.paneItems.length &&
+        widget.paneItems.isNotEmpty) {
+      _currentPage = (_bridge?.activeIndex ?? _currentPage)
+          .clamp(0, widget.paneItems.length - 1);
+    }
   }
 
   @override
@@ -614,22 +639,34 @@ class _NaviPaneState extends State<NaviPane>
           padding:
               EdgeInsets.only(bottom: MediaQuery.of(context).padding.bottom),
           child: Row(
-            children: List<Widget>.generate(
-                widget.paneItems.length,
-                (index) => Expanded(
+            children: [
+              for (var i = 0; i < widget.paneItems.length; i++)
+                if (i != widget.hiddenBottomPage)
+                  Expanded(
+                    child: Semantics(
+                      button: true,
+                      selected: currentPage == i,
+                      label: widget.paneItems[i].label,
+                      child: Tooltip(
+                        message: widget.paneItems[i].label,
+                        excludeFromSemantics: true,
                         child: _SingleBottomNaviWidget(
-                      enabled: currentPage == index,
-                      entry: widget.paneItems[index],
-                      onTap: () {
-                        if (App.isNavigationLocked) {
-                          return;
-                        }
-                        setState(() {
-                          currentPage = index;
-                        });
-                      },
-                      key: ValueKey(index),
-                    ))),
+                          key: ValueKey(i),
+                          enabled: currentPage == i,
+                          entry: widget.paneItems[i],
+                          onTap: () {
+                            if (App.isNavigationLocked) return;
+                            if (currentPage == i) {
+                              widget.onBottomReselect?.call(i);
+                              return;
+                            }
+                            setState(() => currentPage = i);
+                          },
+                        ),
+                      ),
+                    ),
+                  ),
+            ],
           ),
         ),
       ),
@@ -759,7 +796,10 @@ class _SideNaviWidgetState extends State<_SideNaviWidget> {
                       const SizedBox(
                         width: 12,
                       ),
-                      Text(widget.entry.label)
+                      Expanded(
+                        child: Text(widget.entry.label, maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                      )
                     ],
                   )
                 : Center(
@@ -817,7 +857,10 @@ class _PaneActionWidgetState extends State<_PaneActionWidget> {
                       const SizedBox(
                         width: 12,
                       ),
-                      Text(widget.entry.label)
+                      Expanded(
+                        child: Text(widget.entry.label, maxLines: 1,
+                            overflow: TextOverflow.ellipsis),
+                      )
                     ],
                   )
                 : Center(

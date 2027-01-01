@@ -67,6 +67,21 @@ abstract class AiMainNavBridge extends StateController {
   /// 当前可见主 Tab 的 `label` / `icon` / `activeIcon`（实时，按索引对齐）。
   List<PaneItemEntry> get tabs;
 
+  /// AI 顶部保留原有入口。过滤后显式映射回主导航，避免「服务信息」落到广场。
+  ({List<PaneItemEntry> tabs, int activeIndex, ValueChanged<int> onTap})
+      get compactTabs {
+    final entries = tabs;
+    final indices = [
+      for (var i = 0; i < entries.length; i++)
+        if (entries[i].visibleInAi) i,
+    ];
+    return (
+      tabs: [for (final i in indices) entries[i]],
+      activeIndex: indices.indexOf(activeIndex),
+      onTap: (index) => selectTab(indices[index]),
+    );
+  }
+
   /// 是否停在 AI 根页（实时）。
   ///
   /// [NaviPane] 用它决定是否渲染全局顶栏；AI 页面用它决定是否渲染小 Tab。

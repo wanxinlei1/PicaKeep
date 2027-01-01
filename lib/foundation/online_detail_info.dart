@@ -996,6 +996,7 @@ OnlineComicDetail onlineComicDetailFromPicacg(
     coverUrl: _nonBlankOrNull(info.cover),
     description: _nonBlankOrNull(info.detailDescription),
     tags: List<String>.unmodifiable(flattenDetailTags(sourceKey, info.tags)),
+    sourceCategories: List<String>.unmodifiable(info.categories),
     pageCount: info.pagesCount,
     chapterCount: info.epsCount,
     chapters: List<OnlineComicChapter>.unmodifiable(<OnlineComicChapter>[
@@ -1083,6 +1084,7 @@ OnlineComicDetail onlineComicDetailFromEh(
     coverUrl: _nonBlankOrNull(info.coverPath),
     tags: List<String>.unmodifiable(flattenDetailTags(sourceKey, info.tags)),
     tagCategories: _unmodifiableTagCategories(info.tags),
+    sourceCategories: List<String>.unmodifiable([info.type]),
     pageCount: int.tryParse(info.maxPage),
     updateTime: _nonBlankOrNull(info.time),
     stars: info.stars,
@@ -1199,7 +1201,10 @@ OnlineComicDetail onlineComicDetailFromPixiv(
     likeCount: info.likeCount,
     viewCount: info.viewCount,
     commentCount: info.commentCount,
+    originalTags: List<String>.unmodifiable(info.originalTags),
     sourceExtras: _unmodifiableExtras(<String, Object?>{
+      if (info.xRestrict != null) 'xRestrict': info.xRestrict,
+      if (info.isMasked != null) 'isMasked': info.isMasked,
       'authorId': info.authorId,
       'illustType': info.illustType,
       'isUgoira': isUgoira,

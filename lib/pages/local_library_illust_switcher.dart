@@ -15,13 +15,13 @@
 /// - "滚动时把透明度降低一点，大约 50" → 透明度过渡用 `AnimatedOpacity`（120 ms）。
 /// - "如果焦点不在切换按钮上的话，按钮的透明度减少 50%"（33 号）→ **收起态常态
 ///   半透明 0.5；展开态与手指按住时 1.0**。详见
-///   [_IllustViewSwitcherFabState._opacity] 的合成规则。
+///   [_LibrarySourceSwitcherState._opacity] 的合成规则。
 /// - "这个切换按钮应该在框那边…"（追问确认：**位置偏高**）+
 ///   "他靠左时有点不对等" → 底部留白提到 [illustViewSwitcherBottomInset]，
 ///   左右改由 `Scaffold.floatingActionButtonLocation` 决定（见下）。
 /// - "这个图集按钮如果焦点不在时，也就是点击了除了它以外的地方时自己折叠回去"
 ///   （36 号）→ 展开态下用 `TapRegion.onTapOutside` 自动收起，见
-///   [_IllustViewSwitcherFabState._collapse]。
+///   [_LibrarySourceSwitcherState._collapse]。
 ///
 /// ## 为什么"点击外部收起"用 `TapRegion` 而不是全屏遮罩
 ///
@@ -73,8 +73,7 @@ const double illustViewSwitcherIdleOpacity = 0.5;
 ///
 /// 用户要求不要瞬间跳变；120 ms 比 Material 默认的 200 ms 更短，
 /// 因为"开始滚动"这个动作需要立刻得到视觉反馈，太慢会显得按钮"粘着"。
-const Duration illustViewSwitcherOpacityDuration =
-    Duration(milliseconds: 120);
+const Duration illustViewSwitcherOpacityDuration = Duration(milliseconds: 120);
 
 /// 收起态按钮的直径（与 Material 常规 FAB 一致，触控区域达标）。
 const double illustViewSwitcherCollapsedSize = 56;
@@ -163,7 +162,7 @@ Key illustViewOptionKey(IllustLibraryView view) =>
 /// 一旦它撑满，上面那个 bug 会立刻回来。
 ///
 /// 父页面同时负责**互斥**（多选态下不挂载本控件），本控件不感知多选。
-class IllustViewSwitcherFab extends StatefulWidget {
+class IllustViewSwitcherFab extends StatelessWidget {
   const IllustViewSwitcherFab({
     super.key,
     required this.currentView,
@@ -201,10 +200,54 @@ class IllustViewSwitcherFab extends StatefulWidget {
   final bool alignLeft;
 
   @override
-  State<IllustViewSwitcherFab> createState() => _IllustViewSwitcherFabState();
+  Widget build(BuildContext context) =>
+      LibrarySourceSwitcher<IllustLibraryView>(
+        alignLeft: alignLeft,
+        current: currentView,
+        onChanged: onViewSelected,
+        values: IllustLibraryView.values.reversed.toList(),
+        label: illustViewLabel,
+        icon: illustViewIcon,
+        buttonKey: illustViewSwitcherFabKey,
+        optionKey: illustViewOptionKey,
+      );
 }
 
-class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
+/// 图集和清单选作品共用的悬浮来源菜单，选项身份与计数归宿主维护。
+class LibrarySourceSwitcher<T> extends StatefulWidget {
+  const LibrarySourceSwitcher({
+    super.key,
+    required this.values,
+    required this.current,
+    required this.onChanged,
+    required this.icon,
+    required this.label,
+    this.count,
+    this.total = 0,
+    this.alignLeft = false,
+    this.buttonKey,
+    this.optionKey,
+    this.bottomPadding = illustViewSwitcherScaffoldPadding,
+  });
+
+  final List<T> values;
+  final T current;
+  final ValueChanged<T> onChanged;
+  final IconData Function(T) icon;
+  final String Function(T) label;
+  final int Function(T)? count;
+  final int total;
+  final bool alignLeft;
+  final Key? buttonKey;
+  final Key Function(T)? optionKey;
+  final double bottomPadding;
+
+  @override
+  State<LibrarySourceSwitcher<T>> createState() =>
+      _LibrarySourceSwitcherState<T>();
+}
+
+class _LibrarySourceSwitcherState<T> extends State<LibrarySourceSwitcher<T>> {
   bool _expanded = false;
 
   /// 手指是否正按在这颗按钮上（33 号：按住时要不透明，作为"按到了"的反馈）。
@@ -223,7 +266,7 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
   ///    33 号截图里按钮压住了第三张卡片的信息，常态淡一点正是用户提这一条的原因。
   ///
   /// 与 32 号"滚动时降到 0.5"的关系：收起态**本来就是** 0.5，滚动落进第 3 条、
-  /// 值完全相同，所以 `widget.scrolling` 不再参与计算（理由见该字段的注释）。
+  /// 值完全相同，因此滚动状态不参与计算。
   /// 展开态下即使列表在滚，也按第 1 条保持不透明。
   double get _opacity =>
       (_expanded || _pressed) ? 1.0 : illustViewSwitcherIdleOpacity;
@@ -264,11 +307,11 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
     });
   }
 
-  void _select(IllustLibraryView view) {
+  void _select(T view) {
     setState(() {
       _expanded = false;
     });
-    widget.onViewSelected(view);
+    widget.onChanged(view);
   }
 
   @override
@@ -286,10 +329,10 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
       onTapOutside: _expanded ? (_) => _collapse() : null,
       child: SafeArea(
         child: Padding(
-          padding: const EdgeInsets.only(
+          padding: EdgeInsets.only(
             left: illustViewSwitcherEdgeInset,
             right: illustViewSwitcherEdgeInset,
-            bottom: illustViewSwitcherScaffoldPadding,
+            bottom: widget.bottomPadding,
           ),
           child: AnimatedOpacity(
             opacity: _opacity,
@@ -300,15 +343,41 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
                   ? CrossAxisAlignment.start
                   : CrossAxisAlignment.end,
               children: [
-                if (_expanded) ...[
-                  for (final view in IllustLibraryView.values.reversed)
-                    Padding(
-                      padding: const EdgeInsets.only(bottom: 10),
-                      child: _buildOption(theme, view),
+                AnimatedSize(
+                  duration: const Duration(milliseconds: 180),
+                  alignment: Alignment.bottomCenter,
+                  curve: Curves.easeOutCubic,
+                  child: AnimatedSwitcher(
+                    duration: const Duration(milliseconds: 180),
+                    transitionBuilder: (child, animation) => FadeTransition(
+                      opacity: animation,
+                      child: SlideTransition(
+                        position:
+                            Tween(begin: const Offset(0, .16), end: Offset.zero)
+                                .animate(animation),
+                        child: child,
+                      ),
                     ),
-                  const SizedBox(height: 2),
-                ],
-                _buildCollapsedButton(theme),
+                    child: !_expanded
+                        ? const SizedBox.shrink()
+                        : Column(
+                            mainAxisSize: MainAxisSize.min,
+                            crossAxisAlignment: widget.alignLeft
+                                ? CrossAxisAlignment.start
+                                : CrossAxisAlignment.end,
+                            children: [
+                              for (final view in widget.values)
+                                Padding(
+                                  padding: const EdgeInsets.only(bottom: 10),
+                                  child: _badge(widget.count?.call(view) ?? 0,
+                                      _buildOption(theme, view)),
+                                ),
+                              const SizedBox(height: 2),
+                            ],
+                          ),
+                  ),
+                ),
+                _badge(widget.total, _buildCollapsedButton(theme)),
               ],
             ),
           ),
@@ -317,13 +386,16 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
     );
   }
 
+  Widget _badge(int count, Widget child) =>
+      count == 0 ? child : Badge.count(count: count, child: child);
+
   /// 收起态：一个圆形 FAB，图标 = 当前视图，图标下方贴当前视图名。
   Widget _buildCollapsedButton(ThemeData theme) {
-    final label = illustViewLabel(widget.currentView);
+    final label = widget.label(widget.current);
     return Tooltip(
       message: '${'切换视图'.tl} · $label',
       child: SizedBox(
-        key: illustViewSwitcherFabKey,
+        key: widget.buttonKey,
         width: illustViewSwitcherCollapsedSize,
         height: illustViewSwitcherCollapsedSize,
         // `Listener` 放在 SizedBox **里面**：它不参与布局（约束原样传给子级），
@@ -344,7 +416,7 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
                 mainAxisAlignment: MainAxisAlignment.center,
                 children: [
                   Icon(
-                    illustViewIcon(widget.currentView),
+                    widget.icon(widget.current),
                     size: 22,
                     color: theme.colorScheme.onPrimaryContainer,
                   ),
@@ -367,13 +439,13 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
   }
 
   /// 展开态的一个选项：**图标 + 文字标签**（用户第 2 点明确要求）。
-  Widget _buildOption(ThemeData theme, IllustLibraryView view) {
-    final selected = view == widget.currentView;
+  Widget _buildOption(ThemeData theme, T view) {
+    final selected = view == widget.current;
     final foreground = selected
         ? theme.colorScheme.onPrimaryContainer
         : theme.colorScheme.onSurface;
     return Material(
-      key: illustViewOptionKey(view),
+      key: widget.optionKey?.call(view),
       color: selected
           ? theme.colorScheme.primaryContainer
           : theme.colorScheme.surfaceContainerHighest,
@@ -387,10 +459,10 @@ class _IllustViewSwitcherFabState extends State<IllustViewSwitcherFab> {
           child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(illustViewIcon(view), size: 20, color: foreground),
+              Icon(widget.icon(view), size: 20, color: foreground),
               const SizedBox(width: 8),
               Text(
-                illustViewLabel(view),
+                widget.label(view),
                 style: theme.textTheme.labelLarge?.copyWith(color: foreground),
               ),
               if (selected) ...[

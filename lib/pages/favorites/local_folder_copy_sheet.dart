@@ -5,6 +5,8 @@ import 'package:picakeep/components/group_tab_bar.dart';
 import 'package:picakeep/components/operation_feedback.dart';
 import 'package:picakeep/foundation/local_favorite_group_service.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/pages/share_plaza/plaza_destination.dart';
+import 'package:picakeep/pages/share_plaza/widgets/plaza_segmented_tabs.dart';
 
 /// 「放进目标夹」/「选择目标收藏夹」面板的结果。
 ///
@@ -186,6 +188,9 @@ class LocalFolderTargetFolder {
 /// 返回 null = 用户取消（点遮罩 / 返回键 / 下拖关闭，零副作用）；否则返回
 /// [LocalFolderCopyOutcome]。写入模式返回时**写入已经完成** —— 本函数不会在
 /// 落库完成前 pop（"先关再写会让失败无处提示"）。
+///
+/// 只有四个「收藏到本地」入口显式提供 [plaza]。选择分享时等面板退出后
+/// 才调用编辑器，向原调用方返回 null，避免触发本地写入反馈或后台补全。
 Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
   BuildContext context, {
   String? sourceFolder,
@@ -202,7 +207,8 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
       const <LocalFolderTargetFolder>[],
   bool allowCreateFolder = false,
   Widget? footer,
-}) {
+  PlazaDestination? plaza,
+}) async {
   assert(
     selectionOnly || sourceFolder != null || comics != null,
     '写入模式必须给出来源收藏夹（sourceFolder）或要写入的漫画（comics）',
@@ -219,7 +225,8 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
     !(selectionOnly && allowCreateFolder),
     '只选模式不写库，不能开新建收藏夹（待建夹要到提交写入时才创建）',
   );
-  return showModalBottomSheet<LocalFolderCopyOutcome>(
+  assert(plaza == null || (!selectionOnly && sourceFolder == null));
+  final result = await showModalBottomSheet<Object>(
     context: context,
     // 面板 = 常驻头 + 可滚列表 + 常驻底栏，必须放开高度限制，
     // 否则 `DraggableScrollableSheet` 拿不到可用高度（列表被压到不可点）。
@@ -238,8 +245,13 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
       targetFolders: targetFolders,
       allowCreateFolder: allowCreateFolder,
       footer: footer,
+      plaza: plaza,
     ),
   );
+  if (result is PlazaDraftChoice && plaza != null && context.mounted) {
+    await plaza.edit(context, result);
+  }
+  return result is LocalFolderCopyOutcome ? result : null;
 }
 
 /// 把复制的写入结果汇总成**一条**提示（多目标时按夹汇总，不逐夹连弹）。
@@ -379,6 +391,7 @@ class _LocalFolderCopySheet extends StatefulWidget {
     this.targetFolders = const <LocalFolderTargetFolder>[],
     this.allowCreateFolder = false,
     this.footer,
+    this.plaza,
   });
 
   /// 来源夹名：既用于读全集，也用于在列表里**禁用并标注「来源」**。
@@ -438,6 +451,7 @@ class _LocalFolderCopySheet extends StatefulWidget {
   /// 弹窗不再使用它。其它调用方（复制 / 移动 / 添加到收藏）仍默认 null、布局
   /// 零变化。
   final Widget? footer;
+  final PlazaDestination? plaza;
 
   @override
   State<_LocalFolderCopySheet> createState() => _LocalFolderCopySheetState();
@@ -495,6 +509,9 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
 
   /// 来源夹里的漫画总数（异步读一次，用于说明与按钮文案）。
   int? _sourceCount;
+
+  bool _sharing = false;
+  String? _selectedDraftId;
 
   bool _busy = false;
   String? _error;
@@ -1075,82 +1092,122 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
             ),
           ),
           const SizedBox(height: 4),
-          Padding(
-            // 标题行：标题占剩余宽度（放不下就省略），可选 trailing 靠右、不参与
-            // 压缩（124 §124.10 F3）。无 trailing 时与原「左对齐标题」完全一致。
-            padding: EdgeInsets.fromLTRB(
-                20, 8, widget.titleTrailing == null ? 20 : 8, 0),
-            child: Row(
-              children: [
-                Expanded(
-                  child: Text(
-                    _title,
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: theme.textTheme.titleMedium
-                        ?.copyWith(fontWeight: FontWeight.w600),
+          if (widget.plaza != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: PlazaSegmentedTabs<bool>(
+                segments: const [
+                  PlazaSegment(value: false, label: '收藏到本地', key: ValueKey('destination-local')),
+                  PlazaSegment(value: true, label: '分享到广场', key: ValueKey('destination-plaza')),
+                ],
+                semanticGroupLabel: '选择去向',
+                selected: _sharing,
+                enabled: !_busy,
+                onChanged: (sharing) {
+                  if (_busy) return;
+                  FocusScope.of(context).unfocus();
+                  setState(() => _sharing = sharing);
+                },
+              ),
+            )
+          else
+            Padding(
+              // 标题行：标题占剩余宽度（放不下就省略），可选 trailing 靠右、不参与
+              // 压缩（124 §124.10 F3）。无 trailing 时与原「左对齐标题」完全一致。
+              padding: EdgeInsets.fromLTRB(
+                  20, 8, widget.titleTrailing == null ? 20 : 8, 0),
+              child: Row(
+                children: [
+                  Expanded(
+                    child: Text(
+                      _title,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.titleMedium
+                          ?.copyWith(fontWeight: FontWeight.w600),
+                    ),
                   ),
-                ),
-                if (widget.titleTrailing != null) widget.titleTrailing!,
-              ],
-            ),
-          ),
-          Padding(
-            padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
-            child: Align(
-              alignment: Alignment.centerLeft,
-              child: Text(
-                _headerHint,
-                style: theme.textTheme.bodySmall
-                    ?.copyWith(color: scheme.onSurfaceVariant),
+                  if (widget.titleTrailing != null) widget.titleTrailing!,
+                ],
               ),
             ),
-          ),
-          // ── 分组栏：直接复用定稿组件，不另画一套 ─────────────────────────
-          //
-          // 用 `browse`（下划线指示条、点击即切组）：这里页签表达的是"看哪个组"，
-          // 选目标发生在下面的列表里，不用 `pick` 态（那会带永续呼吸动画）。
-          if (groups.isNotEmpty)
-            Padding(
-              padding: const EdgeInsets.only(top: 4),
-              child: GroupTabBar(
-                groups: groups,
-                selectedId: _effectiveGroupId,
-                mode: GroupTabBarMode.browse,
-                onSelected: _selectGroup,
+          if (_sharing)
+            Expanded(
+              child: PlazaDraftPicker(
+                destination: widget.plaza!,
+                controller: scrollController,
+                selectedId: _selectedDraftId,
+                onSelected: (id) => setState(() => _selectedDraftId = id),
               ),
-            ),
-          Expanded(child: _buildList(scrollController, theme, scheme)),
-          if (issue != null)
+            )
+          else if (widget.plaza != null && widget.comics?.isEmpty == true)
+            Expanded(
+              child: ListView(
+                controller: scrollController,
+                padding: const EdgeInsets.all(20),
+                children: const [
+                  Text('无法收藏到本地：该来源暂不支持收藏到本地。可切换至「分享到广场」保存本地清单草稿。'),
+                ],
+              ),
+            )
+          else ...[
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 0),
               child: Align(
                 alignment: Alignment.centerLeft,
                 child: Text(
-                  issue.$1,
-                  style: theme.textTheme.bodySmall?.copyWith(
-                    color: issue.$2 ? scheme.error : scheme.onSurfaceVariant,
-                  ),
+                  _headerHint,
+                  style: theme.textTheme.bodySmall
+                      ?.copyWith(color: scheme.onSurfaceVariant),
                 ),
               ),
             ),
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Divider(height: 1, color: scheme.outlineVariant),
-          ),
-          if (widget.footer != null)
+            // ── 分组栏：直接复用定稿组件，不另画一套 ─────────────────────────
+            //
+            // 用 `browse`（下划线指示条、点击即切组）：这里页签表达的是"看哪个组"，
+            // 选目标发生在下面的列表里，不用 `pick` 态（那会带永续呼吸动画）。
+            if (groups.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 4),
+                child: GroupTabBar(
+                  groups: groups,
+                  selectedId: _effectiveGroupId,
+                  mode: GroupTabBarMode.browse,
+                  onSelected: _selectGroup,
+                ),
+              ),
+            Expanded(child: _buildList(scrollController, theme, scheme)),
+            if (issue != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 0, 16, 6),
+                child: Align(
+                  alignment: Alignment.centerLeft,
+                  child: Text(
+                    issue.$1,
+                    style: theme.textTheme.bodySmall?.copyWith(
+                      color: issue.$2 ? scheme.error : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ),
+              ),
             Padding(
-              padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
-              child: widget.footer!,
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Divider(height: 1, color: scheme.outlineVariant),
             ),
-          SafeArea(
-            top: false,
-            // 底栏口径与收藏面板一致：左右 16、上 12、下 20，按钮自己 56 高。
-            child: Padding(
-              padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
-              child: _buildSubmitButton(scheme),
+            if (widget.footer != null)
+              Padding(
+                padding: const EdgeInsets.fromLTRB(16, 4, 16, 0),
+                child: widget.footer!,
+              ),
+            SafeArea(
+              top: false,
+              // 底栏口径与收藏面板一致：左右 16、上 12、下 20，按钮自己 56 高。
+              child: Padding(
+                padding: const EdgeInsets.fromLTRB(16, 12, 16, 20),
+                child: _buildSubmitButton(scheme),
+              ),
             ),
-          ),
+          ],
         ],
       ),
     );

@@ -202,6 +202,101 @@ double _pageBottom(WidgetTester tester) =>
     tester.getRect(find.byKey(_pageBottomKey)).bottom;
 
 void main() {
+  test('128：AI 小导航排除广场，服务信息回传原下标', () {
+    final entries = [..._paneItems]..insert(4, PaneItemEntry(
+        label: '广场', icon: Icons.public_outlined,
+        activeIcon: Icons.public, visibleInAi: false));
+    int? selected;
+    final bridge = AiMainNavBridge.create(
+      activeIndex: () => 1,
+      tabs: () => entries,
+      isAiActive: () => true,
+      selectTab: (index) => selected = index,
+      onOnlineSearch: () {},
+      onSearch: () {},
+      onSettings: () {},
+    );
+    addTearDown(bridge.dispose);
+    final compact = bridge.compactTabs;
+    expect(compact.tabs, _paneItems);
+    expect(compact.activeIndex, 1);
+    compact.onTap(3);
+    expect(selected, 3);
+    compact.onTap(4);
+    expect(selected, 5);
+  });
+
+  testWidgets('128：服务信息停在末位，动态显示广场时不被旧入口数量截断',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = _phoneSize;
+    addTearDown(tester.view.reset);
+    final harness = _Harness();
+    addTearDown(harness.dispose);
+    final observer = NaviObserver();
+    Future<void> render(List<PaneItemEntry> items) async {
+      await tester.pumpWidget(MaterialApp(home: NaviPane(
+        observer: observer,
+        paneItems: items,
+        paneActions: const [],
+        pageBuilder: (i) => Text('page $i'),
+      )));
+      await tester.pumpAndSettle();
+    }
+    harness.activeIndex.value = 4;
+    await render(_paneItems);
+    harness.activeIndex.value = 5;
+    harness.bridge.update();
+    await render([..._paneItems]..insert(4, PaneItemEntry(
+        label: '广场', icon: Icons.public_outlined, activeIcon: Icons.public)));
+    expect(find.text('page 5'), findsOneWidget);
+    expect(find.byIcon(Icons.router).hitTestable(), findsWidgets);
+  });
+
+  testWidgets('128：六入口 320dp + 2 倍字号，合并后只隐藏另一项，重按单独回调',
+      (tester) async {
+    const size = Size(320, 640);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = size;
+    addTearDown(tester.view.reset);
+    final entries = [..._paneItems]..insert(4, PaneItemEntry(
+        label: '广场', icon: Icons.public_outlined,
+        activeIcon: Icons.public, visibleInAi: false));
+    final observer = NaviObserver();
+    final events = <int>[];
+    Future<void> render(int? hidden) async {
+      await tester.pumpWidget(MaterialApp(
+        home: MediaQuery(
+          data: const MediaQueryData(size: size, textScaler: TextScaler.linear(2)),
+          child: NaviPane(
+            observer: observer,
+            paneItems: entries,
+            paneActions: const [],
+            pageBuilder: (i) => Center(child: Text('page $i')),
+            hiddenBottomPage: hidden,
+            onPageChange: events.add,
+            onBottomReselect: (i) => events.add(-i),
+          ),
+        ),
+      ));
+      await tester.pumpAndSettle();
+    }
+    await render(null);
+    for (final item in entries) {
+      expect(find.byTooltip(item.label), findsOneWidget);
+    }
+    await tester.tap(find.byIcon(Icons.public_outlined).hitTestable().first);
+    await tester.pumpAndSettle();
+    await render(3);
+    expect(find.byTooltip('探索'), findsNothing);
+    expect(find.byTooltip('广场'), findsOneWidget);
+    await tester.tap(find.byIcon(Icons.public).hitTestable().first);
+    await tester.tap(find.byIcon(Icons.router_outlined).hitTestable().first);
+    await tester.pumpAndSettle();
+    expect(events, [4, -4, 5]);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('AI 根页默认收起：无底栏、内容延伸到原底栏区域、不拦截触摸',
       (tester) async {
     final harness = await _pumpPane(

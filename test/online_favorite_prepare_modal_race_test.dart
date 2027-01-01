@@ -393,7 +393,8 @@ void main() {
       await tester.pump();
       expect(find.byType(BottomSheet), findsOneWidget,
           reason: '一帧内必须弹出面板（不等待 prepare）');
-      expect(find.text('添加到本地收藏'), findsOneWidget);
+      expect(find.text('收藏到本地'), findsOneWidget);
+      expect(find.text('分享到广场'), findsOneWidget);
       // 竞态触发条件：模态面板期间本 route 不再 current（TickerMode 仍 enabled）。
       expect(ModalRoute.of(probe)?.isCurrent, isFalse);
       expect(TickerMode.valuesOf(probe).enabled, isTrue);
@@ -411,7 +412,8 @@ void main() {
       await tester.tap(find.byTooltip('收藏到本地'));
       await tester.pump();
       expect(find.byType(BottomSheet), findsOneWidget);
-      expect(find.text('添加到本地收藏'), findsOneWidget);
+      expect(find.text('收藏到本地'), findsOneWidget);
+      expect(find.text('分享到广场'), findsOneWidget);
       await closeSheet(tester);
 
       await tester.pumpWidget(const SizedBox());
@@ -429,7 +431,8 @@ void main() {
       await tester.tap(find.byTooltip('收藏到本地'));
       await tester.pump();
       expect(find.byType(BottomSheet), findsOneWidget);
-      expect(find.text('添加到本地收藏'), findsOneWidget);
+      expect(find.text('收藏到本地'), findsOneWidget);
+      expect(find.text('分享到广场'), findsOneWidget);
       await closeSheet(tester);
       expect(find.text('已选 2 项'), findsOneWidget,
           reason: '对照：prepare 已完成后开关面板不得丢选择');
@@ -533,7 +536,8 @@ void main() {
       await tester.pump();
       expect(find.byType(BottomSheet), findsOneWidget,
           reason: '一帧内必须弹出面板（不等待 prepare）');
-      expect(find.text('添加到本地收藏'), findsOneWidget);
+      expect(find.text('收藏到本地'), findsOneWidget);
+      expect(find.text('分享到广场'), findsOneWidget);
 
       await releaseGates(tester, fixture.pending);
       expect(find.byType(BottomSheet), findsOneWidget);

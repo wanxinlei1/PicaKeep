@@ -24,6 +24,24 @@ List<MainTabId> visibleTabs({required bool ai, required bool server}) =>
     ];
 
 void main() {
+  test('128：合并只隐藏另一个底栏槽，不改变历史收藏入口或服务信息身份', () {
+    for (final ai in [true, false]) {
+      for (final server in [true, false]) {
+        final tabs = visibleTabs(ai: ai, server: server);
+        int? hidden(MainTabId last, {bool merged = true}) => hiddenMainBottomTab(
+              tabs: tabs, merged: merged, lastVisited: last);
+        expect(hidden(MainTabId.explore), isNull);
+        tabs.insert(tabs.indexOf(MainTabId.explore) + 1, MainTabId.plaza);
+        expect(hidden(MainTabId.explore, merged: false), isNull);
+        expect(tabs[hidden(MainTabId.explore)!], MainTabId.plaza);
+        expect(tabs[hidden(MainTabId.plaza)!], MainTabId.explore);
+        expect(tabs[resolveInitialMainTabIndex(visibleTabs: tabs, storedSetting: '1')],
+            MainTabId.favorites);
+        if (server) expect(tabs.last, MainTabId.serviceInfo);
+      }
+    }
+  });
+
   group('visibleTabs 夹具本身', () {
     test('四组合的可见 tab 顺序与下标符合预期', () {
       expect(visibleTabs(ai: false, server: false),

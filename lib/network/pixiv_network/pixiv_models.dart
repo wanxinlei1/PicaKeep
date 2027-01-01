@@ -48,6 +48,9 @@ class PixivComicBrief extends BaseComic {
     required this.tags,
     required this.illustType,
     required this.pageCount,
+    this.originalTags = const [],
+    this.xRestrict,
+    this.isMasked,
     this.width,
     this.height,
     this.authorId = '',
@@ -78,6 +81,13 @@ class PixivComicBrief extends BaseComic {
 
   /// 页数；动图作品这里通常是 1，实际帧数以 ugoira_meta 为准。
   final int pageCount;
+
+  /// 分享分级只使用原文，不采用显示用的译名。旧缓存缺少原文时保持空。
+  final List<String> originalTags;
+
+  /// 分享分级使用来源返回值。缺少字段时保留未知，不能按未受限处理。
+  final int? xRestrict;
+  final bool? isMasked;
 
   /// 原图宽高（响应里的 `width` / `height`）。
   ///
@@ -121,6 +131,9 @@ class PixivComicBrief extends BaseComic {
         tags: tags,
         illustType: illustType,
         pageCount: pageCount,
+        originalTags: originalTags,
+        xRestrict: xRestrict,
+        isMasked: isMasked,
         width: width,
         height: height,
         authorId: authorId,
@@ -148,6 +161,9 @@ class PixivComicBrief extends BaseComic {
     'tags': tags,
     'illustType': illustType,
     'pageCount': pageCount,
+    if (originalTags.isNotEmpty) 'originalTags': originalTags,
+    if (xRestrict != null) 'xRestrict': xRestrict,
+    if (isMasked != null) 'isMasked': isMasked,
     if (width != null) 'width': width,
     if (height != null) 'height': height,
     'authorId': authorId,
@@ -164,6 +180,9 @@ class PixivComicBrief extends BaseComic {
     tags: List<String>.from(json['tags'] as List? ?? const []),
     illustType: json['illustType'] as int? ?? 0,
     pageCount: json['pageCount'] as int? ?? 1,
+    originalTags: List<String>.from(json['originalTags'] as List? ?? const []),
+    xRestrict: json['xRestrict'] as int?,
+    isMasked: json['isMasked'] as bool?,
     width: json['width'] as int?,
     height: json['height'] as int?,
     authorId: json['authorId'] as String? ?? '',
@@ -267,6 +286,9 @@ class PixivComicInfo {
     required this.coverUrl,
     required this.tags,
     required this.description,
+    this.originalTags = const [],
+    this.xRestrict,
+    this.isMasked,
     required this.pageCount,
     required this.illustType,
     required this.likeCount,
@@ -306,6 +328,11 @@ class PixivComicInfo {
 
   /// 作品标签（已做翻译优先 + 去重）。
   final List<String> tags;
+
+  /// 详情的来源标签及分级，不以翻译、默认值替代缺失字段。
+  final List<String> originalTags;
+  final int? xRestrict;
+  final bool? isMasked;
 
   /// 作品简介（已由 `stripPixivHtml` 清洗过 HTML）。
   final String description;
@@ -375,6 +402,9 @@ class PixivComicInfo {
         coverUrl: coverUrl,
         tags: tags,
         description: description,
+        originalTags: originalTags,
+        xRestrict: xRestrict,
+        isMasked: isMasked,
         pageCount: pageCount,
         illustType: illustType,
         likeCount: likeCount,

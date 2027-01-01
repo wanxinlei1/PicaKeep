@@ -168,6 +168,8 @@ class OnlineComicDetail {
     this.description,
     this.tags = const <String>[],
     this.tagCategories = const <String, List<String>>{},
+    this.sourceCategories = const <String>[],
+    this.originalTags = const <String>[],
     this.pageCount,
     this.chapterCount,
     this.chapters = const <OnlineComicChapter>[],
@@ -222,6 +224,12 @@ class OnlineComicDetail {
   /// 源侧分桶标签（EH / NH 原桶、JS 的 tags 分桶；其它源空）。AI 主线需要
   /// `namespace:tag` 形态时可据此重建。
   final Map<String, List<String>> tagCategories;
+
+  /// Pica 的 categories 或 EH 的 type，区别于标签分桶。
+  final List<String> sourceCategories;
+
+  /// Pixiv 的未翻译 tag；其余来源直接使用 tags。
+  final List<String> originalTags;
 
   /// 页数；源未给为 null（Komiic 章节制无总页数）。
   final int? pageCount;
@@ -280,6 +288,8 @@ class OnlineComicDetail {
         description: description,
         tags: tags,
         tagCategories: tagCategories,
+        sourceCategories: sourceCategories,
+        originalTags: originalTags,
         pageCount: pageCount,
         chapterCount: chapterCount,
         chapters: chapters,

@@ -23,6 +23,8 @@ import 'me_page.dart';
 import 'online_search/online_search_page.dart';
 import 'service_info_page.dart';
 import 'settings/settings_page.dart';
+import 'share_plaza/plaza_page.dart';
+import 'share_plaza/plaza_preferences.dart';
 
 enum _MainPaneActionPage {
   onlineSearch,
@@ -35,7 +37,20 @@ enum _MainPaneActionPage {
 /// `settings[23]` 是**历史存储值**（0=我，1=收藏），不是"最终数组下标"：
 /// 直接拿它当索引，在开启 AI 或服务信息 tab 后含义就会漂移（1 会落到 AI）。
 /// 因此固定语义映射按 id 查当前可见列表内的下标。
-enum MainTabId { me, ai, favorites, explore, serviceInfo }
+enum MainTabId { me, ai, favorites, explore, plaza, serviceInfo }
+
+/// 合并只影响底栏。两个页面在宿主和桥上保留原下标与独立的保活状态。
+int? hiddenMainBottomTab({
+  required List<MainTabId> tabs,
+  required bool merged,
+  required MainTabId lastVisited,
+}) {
+  if (!merged || !tabs.contains(MainTabId.plaza)) return null;
+  final hidden = lastVisited == MainTabId.plaza
+      ? MainTabId.explore
+      : MainTabId.plaza;
+  return tabs.indexOf(hidden);
+}
 
 /// 顶栏放大镜在收藏页内要收窄到的收藏夹（124 §124.10 F2）。
 ///
@@ -78,6 +93,8 @@ class MainPage extends StatefulWidget {
 
 class _MainPageState extends State<MainPage> {
   final observer = NaviObserver();
+  final _plaza = PlazaPreferences.instance;
+  MainTabId _lastPair = MainTabId.explore;
   final _navigatorKey = GlobalKey<NavigatorState>();
   bool _isPaneActionNavigating = false;
   Timer? _clipboardCheckTimer;
@@ -156,6 +173,17 @@ class _MainPageState extends State<MainPage> {
             activeIcon: Icons.explore,
           ),
         ),
+        if (_plaza.visible)
+          (
+            id: MainTabId.plaza,
+            page: const PlazaPage(),
+            item: PaneItemEntry(
+              label: '广场',
+              icon: Icons.public_outlined,
+              activeIcon: Icons.public,
+              visibleInAi: false,
+            ),
+          ),
         if (_showServiceInfoTab)
           (
             id: MainTabId.serviceInfo,
@@ -247,6 +275,18 @@ class _MainPageState extends State<MainPage> {
     }
   }
 
+  void _handlePlazaChanged() {
+    if (!mounted) return;
+    if (!_plaza.visible) {
+      _lastPair = MainTabId.explore;
+      if (_activeTabId.value == MainTabId.plaza) {
+        _activeTabId.value = MainTabId.explore;
+      }
+    }
+    setState(_syncActiveTab);
+    _naviBridge.update();
+  }
+
   void _scheduleClipboardCheck() {
     _clipboardCheckTimer?.cancel();
     _clipboardCheckTimer = Timer(const Duration(milliseconds: 2800), () {
@@ -263,6 +303,8 @@ class _MainPageState extends State<MainPage> {
     AppStartupTrace.log('MainPage.initState');
     App.mainNavigatorKey = _navigatorKey;
     App.serviceConfigVersion.addListener(_handleServiceConfigChanged);
+    _plaza.addListener(_handlePlazaChanged);
+    unawaited(_plaza.load());
     // 内容宿主的选中下标必须与 `NaviPane` 的 `initialPage` 一致（同一个
     // `_initialTabIndex()`），否则首帧会显示错误的 tab。
     final initialIndex = _initialTabIndex();
@@ -301,6 +343,7 @@ class _MainPageState extends State<MainPage> {
   void dispose() {
     _clipboardCheckTimer?.cancel();
     App.serviceConfigVersion.removeListener(_handleServiceConfigChanged);
+    _plaza.removeListener(_handlePlazaChanged);
     // 先注销导航桥、再释放 `_activeTab`：桥的闭包仍指向它，注销后不再有人读。
     _naviBridge.dispose();
     _activeTab.dispose();
@@ -350,7 +393,13 @@ class _MainPageState extends State<MainPage> {
     final paneItems = _paneItems;
     return NaviPane(
       key: ValueKey((_showServiceInfoTab, _showAiTab)),
-      initialPage: _initialTabIndex(),
+      initialPage: _activeTab.value,
+      hiddenBottomPage: hiddenMainBottomTab(
+        tabs: _tabs.map((t) => t.id).toList(growable: false),
+        merged: _plaza.merged,
+        lastVisited: _lastPair,
+      ),
+      onBottomReselect: _reselectBottomTab,
       observer: observer,
       paneItems: paneItems,
       paneActions: [
@@ -394,20 +443,25 @@ class _MainPageState extends State<MainPage> {
             builder: (context) {
               // 主 tab 内容不再由这条路由自己决定：切 tab 只改宿主内的选中下标，
               // 路由栈保持不动（清一色的根路由）。因此这里恒定渲染宿主，选中
-              // 下标从 [_activeTab] 读 —— 用 `ValueListenableBuilder` 是为了让
+              // 下标从 [_activeTab] 读 —— 用 `ListenableBuilder` 是为了让
               // **只有宿主这一层**重建，而不是让整条路由/导航壳跟着重建。
-              return ValueListenableBuilder<int>(
-                valueListenable: _activeTab,
-                builder: (context, activeIndex, _) =>
-                    ValueListenableBuilder<int>(
-                  valueListenable: exploreCachePolicyVersion,
-                  builder: (context, _, __) => MainPaneHost(
-                    tabs: _tabs.map((t) => (id: t.id as Object, page: t.page)).toList(growable: false),
-                    index: activeIndex,
-                    onChange: _selectMainTab,
-                    keepAlive: _keepsMainTabs,
-                    pageWrapper: _wrapPage,
-                  ),
+              // 开关可能只改可见列表、不改当前下标。根路由不会随外层
+              // MainPage 自动重建，因此也订阅配置，立即增删对应保活页。
+              return ListenableBuilder(
+                listenable: Listenable.merge([
+                  _activeTab,
+                  _plaza,
+                  App.serviceConfigVersion,
+                  exploreCachePolicyVersion,
+                ]),
+                builder: (context, _) => MainPaneHost(
+                  tabs: _tabs
+                      .map((t) => (id: t.id as Object, page: t.page))
+                      .toList(growable: false),
+                  index: _activeTab.value,
+                  onChange: _selectMainTab,
+                  keepAlive: _keepsMainTabs,
+                  pageWrapper: _wrapPage,
                 ),
               );
             },
@@ -423,6 +477,31 @@ class _MainPageState extends State<MainPage> {
   /// 探索页内部的 pane 保活由 [_verifyContext] 与缓存档位控制；
   /// 主 tab 层面不再随缓存档位翻转。
   bool get _keepsMainTabs => true;
+
+  /// 只有无上层路由的根页重按才能切换。弹窗也会入栈，不能只数 PageRoute。
+  void _reselectBottomTab(int index) {
+    if (!_plaza.merged || App.isNavigationLocked ||
+        _activeTab.value != index) {
+      return;
+    }
+    final current = _activeTabId.value;
+    if (current != MainTabId.explore && current != MainTabId.plaza) return;
+    final navigator = _navigatorKey.currentState;
+    if (navigator == null || observer.routes.isEmpty) return;
+    final root = ModalRoute.of(context);
+    if (root != null && !root.isCurrent) {
+      Navigator.of(context).popUntil((route) => route == root || route.isFirst);
+      return;
+    }
+    if (observer.routes.length > 1 || navigator.canPop()) {
+      navigator.popUntil((route) => route.isFirst && !route.willHandlePopInternally);
+      return;
+    }
+    if (!observer.routes.first.isCurrent) return;
+    final next = current == MainTabId.explore ? MainTabId.plaza : MainTabId.explore;
+    final nextIndex = _tabs.indexWhere((tab) => tab.id == next);
+    if (nextIndex >= 0) _selectMainTab(nextIndex);
+  }
 
   /// 主 tab 切换（导航壳点击 → 这里）。
   ///
@@ -447,7 +526,12 @@ class _MainPageState extends State<MainPage> {
     }
     _activeTab.value = next;
     if (next >= 0 && next < _tabs.length) {
-      _activeTabId.value = _tabs[next].id;
+      final id = _tabs[next].id;
+      _activeTabId.value = id;
+      if ((id == MainTabId.explore || id == MainTabId.plaza) && _lastPair != id) {
+        _lastPair = id;
+        if (_plaza.merged) setState(() {});
+      }
     }
     // 桥的导航变化通知点：B2 在 `_NaviPaneState` 内订阅它启动底栏过渡动画
     // （本轮没有订阅者，`update()` 是空转，不改变既有行为）。

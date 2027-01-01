@@ -1,4 +1,5 @@
 import 'comic_sources_settings.dart';
+import 'package:picakeep/pages/share_plaza/plaza_settings.dart';
 import 'favorite_query_display_setting.dart';
 import 'package:picakeep/foundation/query_collections.dart';
 import 'package:picakeep/foundation/jm_download_image_encoding.dart';
@@ -248,8 +249,13 @@ class _SettingsPageState extends State<SettingsPage> {
     "漫画源",
     "下载",
     "APP能力",
-    "关于"
+    "关于",
+    "广场",
   ];
+
+  // initialPage 是既有深链的稳定编号（例如迁移通知固定打开 8 下载）。
+  // 只调整显示顺序，保留已有页编号。
+  static const _categoryOrder = [0, 1, 2, 3, 4, 5, 11, 6, 7, 8, 9, 10];
 
   final icons = <IconData>[
     Icons.explore,
@@ -262,7 +268,8 @@ class _SettingsPageState extends State<SettingsPage> {
     Icons.source_outlined,
     Icons.download_outlined,
     Icons.cloud_sync_outlined,
-    Icons.info
+    Icons.info,
+    Icons.public,
   ];
 
   double offset = 0;
@@ -567,8 +574,11 @@ class _SettingsPageState extends State<SettingsPage> {
         physics: physics,
         padding: EdgeInsets.zero,
         cacheExtent: 320,
-        itemCount: categories.length,
-        itemBuilder: (context, index) => buildItem(categories[index].tl, index),
+        itemCount: _categoryOrder.length,
+        itemBuilder: (context, index) {
+          final id = _categoryOrder[index];
+          return buildItem(categories[id].tl, id);
+        },
       ),
     );
   }
@@ -588,6 +598,7 @@ class _SettingsPageState extends State<SettingsPage> {
         8 => _buildDownloadSettings(width),
         9 => buildAppCapabilitiesSettings(width, context),
         10 => buildAbout(width),
+        11 => const PlazaSettingsPage(),
         _ => throw UnimplementedError()
       };
     }

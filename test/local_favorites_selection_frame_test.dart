@@ -51,6 +51,8 @@ import 'package:picakeep/foundation/pixiv_download_naming.dart';
 import 'package:picakeep/network/picacg_network/picacg_network.dart';
 import 'package:picakeep/pages/favorites/local_favorites.dart';
 import 'package:picakeep/pages/search_location.dart';
+import 'package:picakeep/pages/share_plaza/plaza_picker.dart';
+import 'package:picakeep/pages/share_plaza/plaza_store.dart';
 import 'package:picakeep/pages/online_comic/chapter_download_selection.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:sqlite3/open.dart';
@@ -643,6 +645,39 @@ void main() {
       <String>[otherTarget],
       reason: '删除的必须是原选中的条目，不能是重排后占了原位置的那条',
     );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('128：添加作品使用本机收藏分组，清单回传不改收藏库', (tester) async {
+    List<PlazaJson>? selected;
+    await tester.pumpWidget(MaterialApp(
+      home: Builder(builder: (context) => Scaffold(
+        body: TextButton(
+          onPressed: () async => selected = await pickPlazaItems(context),
+          child: const Text('进入选择页'),
+        ),
+      )),
+    ));
+    await tester.tap(find.text('进入选择页'));
+    await _flush(tester, 30);
+    await tester.tap(find.byIcon(Icons.download_outlined).last);
+    await _flush(tester, 22);
+    await tester.tap(find.byIcon(Icons.bookmark_outline));
+    await _until(tester, () => find.text('t').hitTestable().evaluate().isNotEmpty,
+        '应显示真实分组下的 t 收藏夹');
+    await _flush(tester, 20);
+    await tester.tap(find.text('t'));
+    const title = '收藏条目 1472970';
+    await _until(tester, () => find.text(title).hitTestable().evaluate().isNotEmpty,
+        '夹内应可选取数据库中的条目');
+    await tester.tap(find.text(title));
+    await _flush(tester, 10);
+    await tester.tap(find.text('添加 1 部作品'));
+    await _until(tester, () => selected != null, '确认后返回编辑器');
+    expect(selected!.single['title'], title);
+    expect(selected!.single['sourceComicId'], '1472970');
+    expect(manager.count('t'), 1);
+    await tester.pumpWidget(const SizedBox.shrink());
     expect(tester.takeException(), isNull);
   });
 

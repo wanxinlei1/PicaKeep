@@ -145,6 +145,18 @@ List<String> _parseTagsWithTranslation(dynamic rawTags) {
   return result;
 }
 
+/// 分享时保留来源 tag 原文。翻译名只用于界面展示。
+List<String> _originalTags(dynamic rawTags) {
+  final list = rawTags is Map ? rawTags['tags'] : rawTags;
+  if (list is! List) return const [];
+  return {
+    for (final item in list)
+      if (item is String) item.trim()
+      else if (item is Map && item['tag'] is String)
+        (item['tag'] as String).trim(),
+  }.where((value) => value.isNotEmpty).toList(growable: false);
+}
+
 /// 解析 Pixiv 搜索列表里的标签（形如 `["tag1", "tag2"]` 或 `[{tag:...}]`）。
 ///
 /// 搜索结果（`/ajax/search/artworks`）与排行榜的 tags 形态不一致：搜索是纯字符串
@@ -217,6 +229,9 @@ PixivComicInfo parsePixivComicInfo(Map<String, dynamic> body) {
       const <String>['original', 'regular', 'small', 'thumb', 'mini'],
     ),
     tags: _parseTagsWithTranslation(body['tags']),
+    originalTags: _originalTags(body['tags']),
+    xRestrict: int.tryParse(body['xRestrict']?.toString() ?? ''),
+    isMasked: _nullableBool(body['isMasked']),
     description: stripPixivHtml(rawDescription),
     pageCount: _int(body['pageCount']),
     illustType: _int(body['illustType'], pixivIllustTypeIllust),
@@ -610,6 +625,9 @@ PixivComicBrief? _parseBriefItem(Map<String, dynamic> item) {
     cover: cover,
     author: _firstNonEmpty(<dynamic>[item['userName'], item['userAccount']]),
     tags: _parseBriefTags(item['tags']),
+    originalTags: _originalTags(item['tags']),
+    xRestrict: int.tryParse(item['xRestrict']?.toString() ?? ''),
+    isMasked: _nullableBool(item['isMasked']),
     illustType: _int(item['illustType'], pixivIllustTypeIllust),
     pageCount: _int(item['pageCount']),
     // 宽高**缺失必须是 null 而不是 0**（`0` 会算出错误比例甚至除零）。
@@ -893,6 +911,9 @@ List<PixivComicBrief> parsePixivRankingItems(Map<String, dynamic> body) {
           map['user_account'],
         ]),
         tags: _parseBriefTags(map['tags']),
+        originalTags: _originalTags(map['tags']),
+        xRestrict: int.tryParse(map['xRestrict']?.toString() ?? ''),
+        isMasked: _nullableBool(map['isMasked']),
         illustType: _int(
           map['illust_type'] ?? map['illustType'],
           pixivIllustTypeIllust,

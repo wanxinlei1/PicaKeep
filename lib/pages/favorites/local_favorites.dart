@@ -57,6 +57,8 @@ import 'package:picakeep/pages/online_comic/pixiv_detail_pager.dart';
 import 'package:picakeep/pages/online_comic/pixiv_comic_page_v2.dart';
 import 'package:picakeep/pages/download_page.dart';
 import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
+import 'package:picakeep/pages/share_plaza/plaza_destination.dart';
+import 'package:picakeep/pages/share_plaza/plaza_entry.dart';
 import 'package:picakeep/pages/local_comic_detail_page.dart';
 import 'package:picakeep/pages/local_search_page.dart';
 import 'package:picakeep/pages/search_location.dart';
@@ -1732,7 +1734,7 @@ class ComicsPageView extends StatefulWidget {
   State<ComicsPageView> createState() => _ComicsPageViewState();
 }
 
-enum _LocalFavoriteSelectionAction { download, update, exportManifest }
+enum _LocalFavoriteSelectionAction { download, update, share, exportManifest }
 
 // ── 「更多操作」卡片面板（视觉 = 档位选择器面板）────────────────────────────
 //
@@ -2533,7 +2535,7 @@ class _ComicsPageViewState extends State<ComicsPageView> {
   /// [showLibraryCommandMenu]：面板顶边贴按钮底边 +4、右边缘对齐按钮右边缘，
   /// 靠近屏幕边缘时由 `showMenu` 夹进安全区。
   ///
-  /// 三项的 `enabled` 条件与改版前的菜单逐条一致（见下方 `entries`）：工具栏本身
+  /// 各项的 `enabled` 条件按所需的数据分别判断（见下方 `entries`）：工具栏本身
   /// 始终可点，依赖「作品详细信息」的下载/导出两项在准备未完成时置灰。
   Future<void> _showMoreActionsPanel() async {
     final entries = <LibraryViewSelectorEntry<_LocalFavoriteSelectionAction>>[
@@ -2552,6 +2554,12 @@ class _ComicsPageViewState extends State<ComicsPageView> {
         value: _LocalFavoriteSelectionAction.update,
         label: '更新信息',
         icon: Icons.cloud_sync_outlined,
+        enabled: _selectedNum > 0,
+      ),
+      LibraryViewSelectorEntry(
+        value: _LocalFavoriteSelectionAction.share,
+        label: '分享到广场',
+        icon: Icons.ios_share_outlined,
         enabled: _selectedNum > 0,
       ),
       // 26 号计划 C3：导出清单入口（只做面板行，不加工具栏按钮——该栏 5 个
@@ -2603,7 +2611,7 @@ class _ComicsPageViewState extends State<ComicsPageView> {
   /// `_exportSelectedManifest` 会 push 导出字段配置页，若面板还开着，被关掉的
   /// 可能是新页面而不是面板。
   ///
-  /// 三个命令都是「发起后台任务」语义（不阻塞 UI），与改版前的
+  /// 分享打开独立草稿选择器，其他命令沿用原处理，与改版前的
   /// `PopupMenuButton.onSelected` 一致；`unawaited` 只是把"故意不等待"写明。
   void _runMoreActionsPanelAction(_LocalFavoriteSelectionAction action) {
     switch (action) {
@@ -2612,6 +2620,12 @@ class _ComicsPageViewState extends State<ComicsPageView> {
         break;
       case _LocalFavoriteSelectionAction.update:
         unawaited(_updateSelectedComics());
+        break;
+      case _LocalFavoriteSelectionAction.share:
+        unawaited(showPlazaDraftPicker(
+          context,
+          PlazaDestination(widget.selectedComics.map(plazaEntryFromFavorite)),
+        ));
         break;
       case _LocalFavoriteSelectionAction.exportManifest:
         unawaited(_exportSelectedManifest());

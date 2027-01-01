@@ -47,6 +47,10 @@ class LogCredentialRedactor {
     'setcookie',
     'xapikey',
     'apikey',
+    'sessiontoken',
+    'flowtoken',
+    'devicecode',
+    'usercode',
     'accesstoken',
     'refreshtoken',
     'password',
@@ -61,7 +65,7 @@ class LogCredentialRedactor {
     caseSensitive: false,
   );
   static final _urlCredentialPattern = RegExp(
-    r'([?&](?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|pwd|passcode|passphrase)=)[^&#\s]*',
+    r'([?&](?:authorization|cookie|set[-_]?cookie|x[-_]?api[-_]?key|api[-_]?key|session[-_]?token|flow[-_]?token|device[-_]?code|user[-_]?code|access[-_]?token|refresh[-_]?token|password|passwd|pwd|passcode|passphrase)=)[^&#\s]*',
     caseSensitive: false,
   );
   static final _bearerPattern = RegExp(
@@ -73,7 +77,7 @@ class LogCredentialRedactor {
     caseSensitive: false,
   );
   static final _fieldValuePattern = RegExp(
-    r'''(\b(?:x[-_]?api[-_]?key|api[-_]?key|access[-_]?token|refresh[-_]?token|password|passwd|pwd|passcode|passphrase)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^,\s&}\]\r\n]+)''',
+    r'''(\b(?:x[-_]?api[-_]?key|api[-_]?key|session[-_]?token|flow[-_]?token|device[-_]?code|user[-_]?code|access[-_]?token|refresh[-_]?token|password|passwd|pwd|passcode|passphrase)\b["']?\s*[:=]\s*)(?:"[^"\r\n]*"|'[^'\r\n]*'|[^,\s&}\]\r\n]+)''',
     caseSensitive: false,
   );
 
