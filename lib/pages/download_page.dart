@@ -42,6 +42,8 @@ import 'package:picakeep/components/comic_tile.dart';
 import 'package:picakeep/components/local_search/local_search_controller.dart';
 import 'package:picakeep/components/local_search/local_search_field.dart';
 import 'package:picakeep/components/local_search/local_search_suggestion.dart';
+import 'package:picakeep/components/operation_queue_feedback/operation_queue_highlight.dart';
+import 'package:picakeep/components/operation_queue_feedback/operation_queue_reveal.dart';
 import 'package:picakeep/components/scrollable.dart';
 import 'package:picakeep/components/layout.dart';
 import 'package:picakeep/components/library_view_selector.dart';
@@ -52,11 +54,13 @@ import 'package:picakeep/tools/read_history_helper.dart';
 import 'package:picakeep/tools/tags_translation.dart';
 import 'local_comic_detail_page.dart';
 import 'favorites/local_folder_copy_sheet.dart';
+import 'search_location.dart';
 
 part 'download_page_logic_loading.dart';
 part 'download_page_logic_cover.dart';
 part 'download_page_logic_actions.dart';
 part 'download_page_logic_view.dart';
+part 'download_page_location.dart';
 
 ImageProvider<Object> _unwrapCoverDisplayProvider(
     ImageProvider<Object> provider) {
@@ -758,11 +762,15 @@ class DownloadPage extends StatefulWidget {
     this.remoteRootId,
     this.title,
     this.forceLocal = false,
+    this.location,
   });
 
   final String? remoteRootId;
   final String? title;
   final bool forceLocal;
+
+  /// 新开已下载页定位一组搜索结果。会话归原始搜索页持有。
+  final SearchLocationSession? location;
 
   @override
   State<DownloadPage> createState() => _DownloadPageState();
@@ -771,6 +779,15 @@ class DownloadPage extends StatefulWidget {
 class _DownloadPageState extends State<DownloadPage>
     with WidgetsBindingObserver {
   DownloadPageLogic? _logic;
+
+  // A 的内嵌搜索可以打开 B，B 里还可以重新搜索再打开 C。各页单独持有
+  // 控制器和注册标记，关闭中间页也不能注销另一页的列表状态。
+  final _logicTag = Object();
+  final _locationScroll = ScrollController(keepScrollOffset: false);
+  final _locationGridKey = GlobalKey();
+  final _locationKeys = OperationQueueTargetKeys();
+  final _locationHighlights = OperationQueueHighlightController();
+  int? _handledLocationSerial;
   bool _wasCurrentRoute = false;
   bool _hasActivatedOnce = false;
 
@@ -814,7 +831,18 @@ class _DownloadPageState extends State<DownloadPage>
   }
 
   @override
+  void didUpdateWidget(covariant DownloadPage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.location, widget.location)) {
+      _handledLocationSerial = null;
+    }
+  }
+
+  @override
   void dispose() {
+    _locationScroll.dispose();
+    _locationHighlights.dispose();
+    _locationKeys.clear();
     WidgetsBinding.instance.removeObserver(this);
     super.dispose();
   }
@@ -845,10 +873,11 @@ class _DownloadPageState extends State<DownloadPage>
       }
     });
     return StateBuilder<DownloadPageLogic>(
+      tag: _logicTag,
       init: DownloadPageLogic(
         remoteRootId: widget.remoteRootId,
         pageTitle: widget.title,
-        forceLocal: widget.forceLocal,
+        forceLocal: widget.forceLocal || widget.location != null,
       ),
       initState: (logic) {
         _logic = logic;
@@ -866,6 +895,7 @@ class _DownloadPageState extends State<DownloadPage>
       },
       builder: (logic) {
         _logic = logic;
+        _scheduleLocation(logic);
         // loading 态不再整页替换成转圈（那样会盖住 AppBar 与视图选择器，
         // 切远程档时整屏一片转圈）。改为始终渲染正常骨架，由 _buildComics
         // 在 loading && 无数据时只让列表区显示转圈。
@@ -896,6 +926,7 @@ class _DownloadPageState extends State<DownloadPage>
               // 根才算换范围，列表内容更新（下载完成/删除）沿用已播记录。
               itemScopeKey: Object.hash(logic._view, logic.remoteRootId),
               child: SmoothCustomScrollView(
+                controller: widget.location == null ? null : _locationScroll,
                 // 缓存区从 1 屏放到 2 屏：已下载列表滚动/回滚时尽量保留卡片
                 // 元素，本地封面不重新读盘、卡片不重建，减少滚动卡手。
                 cacheExtent: MediaQuery.of(context).size.height * 2,
@@ -904,7 +935,15 @@ class _DownloadPageState extends State<DownloadPage>
                   // 36 号：档位选择从内容区顶部挪到了工具栏
                   // （`_buildActions` 里的 `LibraryViewSelectorAction`），
                   // 所以这里不再有那一行 `SegmentedButton`。
-                  _buildComics(context, logic)
+                  _buildComics(context, logic),
+                  // 最后一行也要能滚到右下角的定位导航和选择按钮上方。
+                  if (widget.location != null && !logic.searchMode)
+                    SliverToBoxAdapter(
+                      child: SizedBox(
+                        height: MediaQuery.paddingOf(context).bottom +
+                            (widget.location!.length > 1 ? 208 : 88),
+                      ),
+                    ),
                 ],
               ),
             ),
@@ -1084,6 +1123,7 @@ class _DownloadPageState extends State<DownloadPage>
     return SliverPadding(
       padding: const EdgeInsets.symmetric(horizontal: 4),
       sliver: SliverGrid(
+        key: widget.location == null ? null : _locationGridKey,
         delegate: SliverChildBuilderDelegate(
           childCount: comics.length,
           addAutomaticKeepAlives: false,
@@ -1094,9 +1134,23 @@ class _DownloadPageState extends State<DownloadPage>
             return null;
           },
           (context, index) {
+            final item = comics[index];
+            Widget tile = _buildItem(context, logic, index);
+            if (widget.location != null &&
+                _isLocalDownloadTarget(item) &&
+                indexById[item.id] == index) {
+              tile = OperationQueueItemHighlight(
+                key: _locationKeys.keyFor(item.id),
+                controller: _locationHighlights,
+                targetKey: item.id,
+                inset: const EdgeInsets.symmetric(horizontal: 4, vertical: 2),
+                radius: 16,
+                child: tile,
+              );
+            }
             return KeyedSubtree(
-              key: ValueKey<String>(comics[index].id),
-              child: _buildItem(context, logic, index),
+              key: ValueKey<String>(item.id),
+              child: tile,
             );
           },
         ),
@@ -1543,11 +1597,26 @@ class _DownloadPageState extends State<DownloadPage>
           : const Icon(Icons.checklist_outlined),
     );
     if (!logic.selecting) {
-      return deleteOrSelectFab;
+      final session = widget.location;
+      if (session == null ||
+          session.length < 2 ||
+          logic.searchMode ||
+          logic._view == _DownloadedLibraryView.remote) {
+        return deleteOrSelectFab;
+      }
+      return Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          SearchLocationNavigation(session: session),
+          deleteOrSelectFab,
+        ],
+      );
     }
+    final ids = _selectedDownloadIds(logic);
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (ids.isNotEmpty) SearchLocationLauncher(downloadIds: ids),
         FloatingActionButton(
           key: const ValueKey('download-favorite-fab'),
           heroTag: 'download-favorite-fab',

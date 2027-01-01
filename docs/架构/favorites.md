@@ -197,3 +197,7 @@ prepared → legacyApplied → metadataCommitted → committed
 - 收藏页**样式统一与组件抽取**未做：探索页的来源 `TabBar` 与收藏页 chip 条目前仍是两套实现（探索页用 `TabController.index`、收藏页用稳定 `groupId`），下一轮才会抽受控 `SourceTabBar`。
 - 真机端到端三处未验（下载后点条目是否转本地详情、长按菜单「阅读」「查看详情」是否与点击一致、无法打开条目能否看到提示）。
 - F3/F4 未跑；真实源、设备、profile 均未验。
+
+### 搜索定位（129）
+
+LocalSearchPage 与 DownloadPage 的搜索多选共用 SearchLocationLauncher。同一搜索保留一个按稳定 ID 排列的会话；目标页的定位序号和高亮与操作队列分开。目标页多选隐藏会话导航，回到搜索页保留勾选。

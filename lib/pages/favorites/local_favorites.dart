@@ -59,6 +59,7 @@ import 'package:picakeep/pages/download_page.dart';
 import 'package:picakeep/pages/favorites/local_folder_copy_sheet.dart';
 import 'package:picakeep/pages/local_comic_detail_page.dart';
 import 'package:picakeep/pages/local_search_page.dart';
+import 'package:picakeep/pages/search_location.dart';
 // 本地收藏也承载"网络来源"条目（网络收藏转存 / 在线详情页收藏），这类条目没有
 // 本地文件，点击时必须降级到对应源的在线详情页，故需要这四个页面入口。
 import 'package:picakeep/pages/online_comic/eh_comic_page_v2.dart';
@@ -2759,7 +2760,13 @@ class _ComicsPageViewState extends State<ComicsPageView> {
 
 class LocalFavoritesFolder extends StatefulWidget {
   final String folderName;
-  const LocalFavoritesFolder({super.key, required this.folderName});
+  final SearchLocationSession? location;
+
+  const LocalFavoritesFolder({
+    super.key,
+    required this.folderName,
+    this.location,
+  });
 
   @override
   State<LocalFavoritesFolder> createState() => _LocalFavoritesFolderState();
@@ -2771,6 +2778,16 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   List<FavoriteItem> _comics = [];
   Map<String, History> _readingHistoryById = const <String, History>{};
   bool _loading = true;
+  int _loadRequest = 0;
+  final _initialSort = loadLocalFavoritesSort();
+
+  // 129：独立夹页不共享主收藏页的批量任务队列。只给本次定位的卡片挂
+  // GlobalKey，避免在大夹的 List.generate 里为每本漫画都创建一个。
+  final _locationKeys = OperationQueueTargetKeys();
+  final _locationHighlight = OperationQueueHighlightController();
+  int? _locationSerial;
+  double _gridCrossAxisExtent = 0;
+
   bool _orderDirty = false;
   Future<bool>? _orderSaveInFlight;
   bool _handlingBack = false;
@@ -2786,15 +2803,85 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     super.initState();
     OpenFavoriteComicHelper.bindFeedbackContext(context);
     App.localDataVersion.addListener(_handleLocalDataRefresh);
-    unawaited(loadLocalFavoritesSort().then((sort) {
-      if (!mounted || sort == _sort) return;
-      setState(() {
-        _sort = sort;
-        _selecting = false;
-        _selected.clear();
-      });
-    }));
     _loadComics();
+  }
+
+  @override
+  void didUpdateWidget(covariant LocalFavoritesFolder oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!identical(oldWidget.location, widget.location)) _locationSerial = null;
+    // 新旧 widget 可能共享同一个可变 session，只比较已记录的请求序号。
+    _scheduleLocation();
+  }
+
+  void _scheduleLocation() {
+    final session = widget.location;
+    if (_loading || session == null || !session.busy ||
+        session.serial == _locationSerial) {
+      return;
+    }
+    final serial = session.serial;
+    _locationSerial = serial;
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      unawaited(_revealLocation(session, serial));
+    });
+  }
+
+  Future<void> _revealLocation(SearchLocationSession session, int serial) async {
+    bool current() => mounted && identical(widget.location, session) &&
+        session.busy && session.serial == serial;
+    if (!current()) return;
+    final target = session.current;
+    final comics = _displayComics;
+    final index = comics.indexWhere((item) =>
+        item.type.key == target.typeKey && item.target == target.target);
+    if (index < 0) {
+      session.complete(serial, missing: true);
+      return;
+    }
+
+    final key = _locationKey(comics[index]);
+    final metrics = _localFavoriteGridDelegate().resolveMetrics(_gridCrossAxisExtent);
+    final revealed = await revealLazyItem(
+      controller: _scrollController,
+      index: index,
+      itemCount: comics.length,
+      exactOffset: 4.0 + (index ~/ metrics.crossAxisCount) * metrics.mainAxisStride,
+      duration: MediaQuery.disableAnimationsOf(context)
+          ? Duration.zero
+          : const Duration(milliseconds: 220),
+      targetKey: key,
+      isVisible: () => _locationKeys.isBuilt(key),
+      contextOf: () => _locationKeys.contextFor(key),
+    );
+    if (!current()) return;
+    if (!revealed || !_locationKeys.isBuilt(key)) {
+      session.complete(serial, missing: true);
+      return;
+    }
+    _locationHighlight.flash(key);
+    session.complete(serial);
+  }
+
+  String _locationKey(FavoriteItem item) =>
+      'search-favorite:${item.type.key}:${item.target}';
+
+  Widget _highlightTarget(FavoriteItem item, Widget child) {
+    final session = widget.location;
+    if (session == null || session.length == 0 ||
+        item.type.key != session.current.typeKey ||
+        item.target != session.current.target) {
+      return child;
+    }
+    final key = _locationKey(item);
+    return OperationQueueItemHighlight(
+      key: _locationKeys.keyFor(key),
+      controller: _locationHighlight,
+      targetKey: key,
+      radius: 12,
+      inset: EdgeInsets.zero,
+      child: child,
+    );
   }
 
   @override
@@ -2804,6 +2891,8 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     // 排序保存**不放在 dispose 里**：页面已销毁时既无法 await 持久完成，
     // 也无法提示失败，用户会以为已保存。改为离开页面时显式保存（见 build 的
     // PopScope），dispose 只做资源释放。
+    _locationHighlight.dispose();
+    _locationKeys.clear();
     _scrollController.dispose();
     super.dispose();
   }
@@ -2871,6 +2960,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   }
 
   Future<void> _loadComics() async {
+    final request = ++_loadRequest;
     await _favManager.init();
     final localLibraryManager = LocalLibraryManager();
     if (await localLibraryManager.shouldUseDirectCurrentDownloadManager()) {
@@ -2879,9 +2969,12 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     await localLibraryManager.ensureLoaded();
     final comics = _favManager.getAllComics(widget.folderName);
     final readingHistoryById = await _loadFavoriteReadingHistory(comics);
-    if (!mounted) return;
+    // 初次加载同时等排序偏好，避免刚定位完又被异步排序把目标挪走。
+    final initialSort = await _initialSort;
+    if (!mounted || request != _loadRequest) return;
     LocalFavoriteTile.clearDisplayCaches();
     setState(() {
+      if (_loading && _sort == LocalFavoritesSort.defaultOrder) _sort = initialSort;
       _comics = comics;
       _readingHistoryById = readingHistoryById;
       _loading = false;
@@ -2890,6 +2983,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
         _selecting = false;
       }
     });
+    _scheduleLocation();
   }
 
   int get _selectedNum => _selected.length;
@@ -3075,10 +3169,17 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
         ],
       ),
       floatingActionButton: _comics.isNotEmpty
-          ? FloatingActionButton.small(
-              heroTag: 'fav_select',
-              onPressed: _toggleSelectMode,
-              child: Icon(_selecting ? Icons.close : Icons.checklist),
+          ? Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                if (!_selecting && widget.location != null)
+                  SearchLocationNavigation(session: widget.location!),
+                FloatingActionButton.small(
+                  heroTag: 'fav_select',
+                  onPressed: _toggleSelectMode,
+                  child: Icon(_selecting ? Icons.close : Icons.checklist),
+                ),
+              ],
             )
           : null,
       body: _loading
@@ -3106,22 +3207,30 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                     borderRadius: BorderRadius.circular(16),
                     color: Theme.of(context).colorScheme.surfaceContainerHigh,
                   ),
-                  builder: (children) {
-                    return DesktopScrollbarDragBehavior(
-                      child: Scrollbar(
-                        controller: _scrollController,
-                        interactive: true,
-                        child: GridView(
+                  builder: (children) => LayoutBuilder(
+                    builder: (context, constraints) {
+                      // 左右各 4dp，定位必须使用网格的实际可用宽度。
+                      _gridCrossAxisExtent = (constraints.maxWidth - 8).clamp(0.0, double.infinity);
+                      return DesktopScrollbarDragBehavior(
+                        child: Scrollbar(
                           controller: _scrollController,
-                          physics: const ClampingScrollPhysics(),
-                          padding: const EdgeInsets.only(
-                              bottom: 80, left: 4, right: 4, top: 4),
-                          gridDelegate: _localFavoriteGridDelegate(),
-                          children: children,
+                          interactive: true,
+                          child: GridView(
+                            controller: _scrollController,
+                            physics: const ClampingScrollPhysics(),
+                            padding: EdgeInsets.only(
+                              bottom: (widget.location?.length ?? 0) > 1 ? 220 : 80,
+                              left: 4,
+                              right: 4,
+                              top: 4,
+                            ),
+                            gridDelegate: _localFavoriteGridDelegate(),
+                            children: children,
+                          ),
                         ),
-                      ),
-                    );
-                  },
+                      );
+                    },
+                  ),
                   children: List.generate(
                     displayComics.length,
                     (index) {
@@ -3135,22 +3244,25 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                         key: Key('${comic.type.key}_${comic.target}'),
                         selected: selected,
                         radius: 12,
-                        child: LocalFavoriteTile(
-                          detailEntries: displayComics,
-                          comic: comic,
-                          folderName: widget.folderName,
-                          onDelete: _onDeleteOne,
-                          readingHistoryOverride: _readingHistoryById[
-                              comic.toDownloadId()],
-                          readingHistoryResolved: true,
-                          enableLongPressed: true,
-                          onTap: _selecting
-                              ? () {
-                                  _toggleSelected(comic);
-                                  return true;
-                                }
-                              : null,
-                          onLongPressed: () => _enterSelectMode(comic),
+                        child: _highlightTarget(
+                          comic,
+                          LocalFavoriteTile(
+                            detailEntries: displayComics,
+                            comic: comic,
+                            folderName: widget.folderName,
+                            onDelete: _onDeleteOne,
+                            readingHistoryOverride: _readingHistoryById[
+                                comic.toDownloadId()],
+                            readingHistoryResolved: true,
+                            enableLongPressed: true,
+                            onTap: _selecting
+                                ? () {
+                                    _toggleSelected(comic);
+                                    return true;
+                                  }
+                                : null,
+                            onLongPressed: () => _enterSelectMode(comic),
+                          ),
                         ),
                       );
                     },

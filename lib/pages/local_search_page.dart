@@ -30,6 +30,7 @@ import 'package:picakeep/foundation/cover_motion/cover_motion_entrance.dart';
 
 import 'package:picakeep/tools/tags_translation.dart';
 import 'package:picakeep/tools/translations.dart';
+import 'search_location.dart' show SearchLocationLauncher;
 import 'favorites/favorite_export_adapter.dart';
 import 'favorites/local_favorites.dart';
 import 'local_comic_detail_page.dart';
@@ -696,6 +697,11 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
     return Column(
       mainAxisSize: MainAxisSize.min,
       children: [
+        if (actions.selected.isNotEmpty && !_isDeleting)
+          SearchLocationLauncher(
+            results: actions.selected,
+            favoriteFolder: widget.favoriteFolder,
+          ),
         FloatingActionButton(
           key: const ValueKey('local-search-favorite-fab'),
           heroTag: 'local-search-favorite-fab',
