@@ -81,14 +81,16 @@ class _AccountState extends State<_Account> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _waitUntilForeground(bool Function() active) async {
-    while (active() &&
-        (!_resumed || ModalRoute.of(context)?.isCurrent == false)) {
+  Future<void> _waitUntilForeground(
+      bool Function() active, ModalRoute<dynamic>? route) async {
+    while (active() && mounted) {
       if (!_resumed) {
         _resumeWaiter ??= Completer<void>();
         await _resumeWaiter!.future;
-      } else {
+      } else if (route?.isCurrent == false) {
         await Future<void>.delayed(const Duration(milliseconds: 500));
+      } else {
+        break;
       }
     }
   }
@@ -107,6 +109,7 @@ class _AccountState extends State<_Account> with WidgetsBindingObserver {
     if (busy) return;
     final ticket = ++attempt;
     final origin = api.endpoint;
+    final route = ModalRoute.of(context);
     bool active() => mounted && attempt == ticket && api.endpoint == origin;
     setState(() {
       busy = true;
@@ -141,7 +144,7 @@ class _AccountState extends State<_Account> with WidgetsBindingObserver {
       while (DateTime.now().isBefore(deadline)) {
         await Future<void>.delayed(Duration(seconds: interval.clamp(5, 120)));
         if (!active()) return;
-        await _waitUntilForeground(active);
+        await _waitUntilForeground(active, route);
         if (!active() || !DateTime.now().isBefore(deadline)) break;
         final result = await api.request('/auth/github/device/poll',
             method: 'POST',

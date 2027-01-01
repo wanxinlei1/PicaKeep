@@ -8,7 +8,6 @@ import 'package:picakeep/base.dart';
 import 'package:picakeep/components/operation_queue_feedback/operation_queue_highlight.dart';
 import 'package:picakeep/foundation/app.dart';
 import 'package:picakeep/foundation/download_model.dart';
-import 'package:picakeep/foundation/state_controller.dart';
 import 'package:picakeep/pages/download_page.dart';
 import 'package:picakeep/pages/search_location.dart';
 
@@ -173,7 +172,10 @@ void main() {
     await tester.pumpWidget(MaterialApp(
       home: MediaQuery(
         data: const MediaQueryData(disableAnimations: true),
-        child: DownloadPage(location: session),
+        child: ListenableBuilder(
+          listenable: session,
+          builder: (context, _) => DownloadPage(location: session),
+        ),
       ),
     ));
     await tester.pump();
@@ -256,13 +258,17 @@ void main() {
         tester.widget<DownloadPage>(find.byType(DownloadPage)).location!.current.downloadId,
         'jm10');
 
-    // C → B → A
+    // C → B（B 保留搜索与多选）
     await tester.binding.handlePopRoute();
     await settleScroll(tester);
     expect(StateController.find<DownloadPageLogic>(), same(logicB));
     expect(logicB.keyword, '作品');
     expect(logicB.selectedNum, 2);
 
+    // 退出 B 的多选与搜索后再返回 A（A 保留搜索、多选与 1/2）。
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    expect(logicB.selecting, isFalse);
     await tester.binding.handlePopRoute();
     await settleScroll(tester);
     expect(StateController.find<DownloadPageLogic>(), same(logicA));

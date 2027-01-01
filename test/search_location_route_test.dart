@@ -373,8 +373,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.my_location));
     await ready(tester, '甲');
-    // 广播不应清空栈底搜索页的选择。
+    // 广播不应清空栈底搜索页的选择；先等夹页异步刷新完成再执行删除。
     App.localDataVersion.value++;
+    await tester
+        .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();
 
     final session = tester
@@ -383,9 +385,17 @@ void main() {
     await tester.runAsync(() async {
       await manager.deleteComic('甲', _comic('4001'));
     });
+    await until(
+      tester,
+      () => find.text('暂无漫画').evaluate().isNotEmpty,
+      reason: '删除唯一条目后夹页应刷新为空',
+    );
     session.step(1);
-    await until(tester, () => find.byType(LocalFavoritesFolder).evaluate().isEmpty,
-        reason: '唯一目标被删除后应安全退栈回搜索页');
+    await until(
+      tester,
+      () => find.byType(LocalFavoritesFolder).evaluate().isEmpty,
+      reason: '唯一目标被删除后应安全退栈回搜索页',
+    );
     await tester.pumpAndSettle();
     expect(find.byType(LocalSearchPage), findsOneWidget);
     expect(find.text('已选择 1 个项目'), findsOneWidget);
@@ -545,11 +555,15 @@ void main() {
     await tester.tap(find.byIcon(Icons.my_location));
     await ready(tester, '甲');
 
-    // D → C → B → A
+    // D → C（C 保留多选，先退多选再弹 C）→ B → A
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(tester.state(find.byType(LocalSearchPage)), same(searchC));
     expect(find.text('已选择 1 个项目'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('已选择 1 个项目'), findsNothing);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

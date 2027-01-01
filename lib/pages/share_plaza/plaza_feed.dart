@@ -112,7 +112,7 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.resumed &&
         ModalRoute.of(context)?.isCurrent == true &&
-        TickerMode.of(context) &&
+        TickerMode.valuesOf(context).enabled &&
         !loading &&
         lists.length <= 20) {
       load();
