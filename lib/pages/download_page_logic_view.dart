@@ -74,7 +74,8 @@ extension DownloadPageLogicView on DownloadPageLogic {
     } catch (_) {
       // 页面销毁后 StateController 的 updater 可能已移除；忽略。
     }
-    if (keyword_.isEmpty) return;
+    // 定位期间保留多选快照，下一次搜索使用新表。
+    if (keyword_.isEmpty || selecting) return;
     // 用户正在输入（防抖任务未触发）：让该任务按就绪后的表执行；此时重放旧
     // 关键词会取消防抖定时器，导致新输入不搜索。
     if (_searchController.hasPendingDebouncedSearch) return;

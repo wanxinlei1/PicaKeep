@@ -194,8 +194,9 @@ class _SearchLocationLauncherState extends State<SearchLocationLauncher> {
       if (id != null && id.isNotEmpty) {
         if (folders.isNotEmpty) {
           final kind = await _choose(result.title, ['已下载列表'.tl, '收藏夹列表'.tl]);
-          if (!mounted || kind == null || generation != _generation)
+          if (!mounted || kind == null || generation != _generation) {
             return null;
+          }
           if (kind == '已下载列表'.tl) folders.clear();
         }
         if (folders.isEmpty) {

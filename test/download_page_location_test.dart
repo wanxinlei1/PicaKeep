@@ -1,3 +1,4 @@
+import 'package:picakeep/tools/tags_translation.dart';
 import 'dart:io';
 
 import 'package:flutter/material.dart';
@@ -18,7 +19,7 @@ void main() {
   setUp(() {
     originalLayout = appdata.settings[44];
     temp = Directory.systemTemp.createTempSync('pk129_');
-    final cover = File(temp.path + '/cover.png')
+    final cover = File('${temp.path}/cover.png')
       ..writeAsBytesSync(image.encodePng(image.Image(width: 3, height: 2)));
     books = List.generate(
         140,
@@ -148,6 +149,8 @@ void main() {
     final target = seed();
     expect(target, isNot(same(original)));
     expect(target.searchMode, isFalse);
+    tagTranslationChanges.value++;
+    await tester.pump();
     await settleScroll(tester);
     expect(find.byType(SearchLocationNavigation), findsOneWidget);
     await tester.binding.handlePopRoute();
@@ -162,5 +165,3 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 }
-
-

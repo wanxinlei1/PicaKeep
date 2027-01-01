@@ -259,7 +259,11 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
       recomputeSuggestions: _editing,
     );
     setState(() {});
-    if (_editing || _searchController.lastSubmittedKeyword == null) return;
+    // 定位页可能盖在搜索结果上。别名表晚到时仍更新提示，但不重排已勾选
+    // 的结果；下一次提交查询会按新表重新匹配。
+    if (_selecting || _editing || _searchController.lastSubmittedKeyword == null) {
+      return;
+    }
     unawaited(_searchController.replayLastSearch());
   }
 
