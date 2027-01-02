@@ -741,6 +741,53 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('129：夹页单条定位支持延迟闪烁、问号重闪与多选打断不卡死', (tester) async {
+    final session = SearchLocationSession(const [
+      SearchLocationTarget.favorite('t', 2, '1472970'),
+    ])
+      ..step(1);
+    addTearDown(session.dispose);
+    await tester.pumpWidget(MaterialApp(
+      home: LocalFavoritesFolder(folderName: 't', location: session),
+    ));
+    await _until(
+      tester,
+      () => find.byKey(const Key('2_1472970')).hitTestable().evaluate().isNotEmpty,
+      '夹页应滚到目标条目',
+    );
+    // 滚动到位后立刻检查：尚未到 250ms，不应该提前闪烁。
+    final controller = tester
+        .widget<OperationQueueItemHighlight>(
+            find.byType(OperationQueueItemHighlight))
+        .controller;
+    expect(controller.token, 0);
+    await _until(tester, () => !session.busy, '延迟 250ms 后完成闪烁并结束 busy');
+    expect(controller.token, 1);
+
+    final relocateFab =
+        find.byKey(const ValueKey('search-location-relocate-fab'));
+    expect(relocateFab, findsOneWidget);
+    final scroll =
+        tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+    scroll.jumpTo(0);
+    await _flush(tester, 5);
+
+    await tester.tap(relocateFab);
+    await _until(tester, () => !session.busy, '点击问号后重新滚动并闪烁');
+    expect(controller.token, greaterThan(1));
+    expect(find.text('收藏条目 1472970').hitTestable(), findsOneWidget);
+
+    // 延迟中途进入多选：必须取消闪烁并结束 session.busy（不卡死）。
+    await tester.tap(relocateFab);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.tap(find.byIcon(Icons.checklist));
+    await _flush(tester, 5);
+    expect(relocateFab, findsNothing);
+    expect(session.busy, isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('第二处：ReorderableBuilder 的 item Key 移到组件根上', (tester) async {
     await tester.pumpWidget(const MaterialApp(
       theme: null,

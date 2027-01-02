@@ -28,12 +28,14 @@ void main() {
     expect(session.busy, isFalse);
   });
 
-  testWidgets('多目标在原位置循环，单条隐藏导航', (tester) async {
+  testWidgets('多目标在原位置循环，单条显示重新定位问号按钮且归零隐藏', (tester) async {
     final session = SearchLocationSession([a, b])..step(1);
     await tester.pumpWidget(MaterialApp(
         home: Scaffold(
             floatingActionButton: SearchLocationNavigation(session: session))));
     expect(find.text('1/2'), findsOneWidget);
+    expect(find.byKey(const ValueKey('search-location-relocate-fab')),
+        findsNothing);
     expect(find.byTooltip('定位上一条'), findsOneWidget);
     expect(find.byTooltip('定位下一条'), findsOneWidget);
     expect(find.bySemanticsLabel('第 1 条，共 2 条'), findsOneWidget);
@@ -45,6 +47,22 @@ void main() {
     session.complete(session.serial, missing: true);
     await tester.pump();
     expect(find.byIcon(Icons.keyboard_arrow_down), findsNothing);
+    expect(find.byKey(const ValueKey('search-location-relocate-fab')),
+        findsOneWidget);
+    expect(find.byIcon(Icons.question_mark), findsOneWidget);
+    expect(find.byTooltip('重新定位'), findsOneWidget);
+    // 单条状态下 busy 结束才能再次点击重新定位。
+    session.complete(session.serial);
+    await tester.pump();
+    final prevSerial = session.serial;
+    await tester.tap(find.byKey(const ValueKey('search-location-relocate-fab')));
+    await tester.pump();
+    expect(session.busy, isTrue);
+    expect(session.serial, greaterThan(prevSerial));
+    session.complete(session.serial, missing: true);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('search-location-relocate-fab')),
+        findsNothing);
   });
 
   testWidgets('搜索多选入口按有效选择数切换', (tester) async {

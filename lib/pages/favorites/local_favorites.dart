@@ -2622,15 +2622,38 @@ class _ComicsPageViewState extends State<ComicsPageView> {
         unawaited(_updateSelectedComics());
         break;
       case _LocalFavoriteSelectionAction.share:
-        unawaited(showPlazaDraftPicker(
-          context,
-          PlazaDestination(widget.selectedComics.map(plazaEntryFromFavorite)),
-        ));
+        unawaited(_shareSelectedToPlaza());
         break;
       case _LocalFavoriteSelectionAction.exportManifest:
         unawaited(_exportSelectedManifest());
         break;
     }
+  }
+
+  /// 分享到广场：打开两档去向选择器并默认落在「分享到广场」档，
+  /// 保留左侧「收藏到本地」（复制到其他夹）入口。
+  Future<void> _shareSelectedToPlaza() async {
+    final selected = List<FavoriteItem>.of(widget.selectedComics);
+    if (selected.isEmpty || !mounted) return;
+    final plaza = PlazaDestination(selected.map(plazaEntryFromFavorite));
+    final outcome = await showLocalFolderCopySheet(
+      context,
+      sourceFolder: widget.folder,
+      comics: selected,
+      verb: '复制',
+      multiSelect: true,
+      allowCreateFolder: true,
+      initialSharing: true,
+      plaza: plaza,
+    );
+    if (!mounted) return;
+    if (plaza.confirmed) {
+      _exitSelectMode();
+      return;
+    }
+    if (outcome == null) return;
+    if (outcome.allCompleted) _exitSelectMode();
+    showLocalFolderCopyFeedback(context, outcome, verb: '复制');
   }
 
   Widget _buildGrid() {
@@ -2799,6 +2822,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   // GlobalKey，避免在大夹的 List.generate 里为每本漫画都创建一个。
   final _locationKeys = OperationQueueTargetKeys();
   final _locationHighlight = OperationQueueHighlightController();
+  final _locationFlashDelay = SearchLocationFlashDelay();
   int? _locationSerial;
   double _gridCrossAxisExtent = 0;
 
@@ -2817,13 +2841,26 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
     super.initState();
     OpenFavoriteComicHelper.bindFeedbackContext(context);
     App.localDataVersion.addListener(_handleLocalDataRefresh);
+    widget.location?.addListener(_handleLocationSessionChanged);
     _loadComics();
+  }
+
+  void _handleLocationSessionChanged() {
+    if (!mounted) return;
+    _scheduleLocation();
+    setState(() {});
   }
 
   @override
   void didUpdateWidget(covariant LocalFavoritesFolder oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (!identical(oldWidget.location, widget.location)) _locationSerial = null;
+    if (!identical(oldWidget.location, widget.location)) {
+      oldWidget.location?.removeListener(_handleLocationSessionChanged);
+      widget.location?.addListener(_handleLocationSessionChanged);
+      _locationFlashDelay.cancel();
+      _locationHighlight.clear();
+      _locationSerial = null;
+    }
     // 新旧 widget 可能共享同一个可变 session，只比较已记录的请求序号。
     _scheduleLocation();
   }
@@ -2859,11 +2896,16 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   Future<void> _revealLocation(SearchLocationSession session, int serial) async {
     bool current() =>
         mounted &&
-        !_selecting &&
         identical(widget.location, session) &&
         session.busy &&
         session.serial == serial;
     if (!current()) return;
+    _locationFlashDelay.cancel();
+    _locationHighlight.clear();
+    if (_selecting || ModalRoute.of(context)?.isCurrent == false) {
+      session.complete(serial);
+      return;
+    }
     final target = session.current;
     final comics = _displayComics;
     final index = comics.indexWhere((item) => _matchesLocationTarget(item, target));
@@ -2874,6 +2916,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
 
     final key = _locationKey(comics[index]);
     final metrics = _localFavoriteGridDelegate().resolveMetrics(_gridCrossAxisExtent);
+    final route = ModalRoute.of(context);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final revealed = await revealLazyItem(
       controller: _scrollController,
@@ -2888,8 +2931,20 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
       contextOf: () => _locationKeys.contextFor(key),
     );
     if (!current()) return;
+    if (_selecting || route?.isCurrent == false) {
+      session.complete(serial);
+      return;
+    }
     if (revealed && _locationKeys.isBuilt(key) && !reducedMotion) {
-      _locationHighlight.flash(key);
+      final waited = await _locationFlashDelay.wait();
+      if (!mounted || !current()) return;
+      if (waited &&
+          !_selecting &&
+          (route?.isCurrent ?? true) &&
+          !MediaQuery.disableAnimationsOf(context) &&
+          _locationKeys.isBuilt(key)) {
+        _locationHighlight.flash(key);
+      }
     }
     // 只有条目确实不在列表中（index < 0）才视为失效移除；手势打断滚动只结束 busy。
     session.complete(serial, missing: false);
@@ -2921,6 +2976,8 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   void dispose() {
     OpenFavoriteComicHelper.clearFeedbackContext(context);
     App.localDataVersion.removeListener(_handleLocalDataRefresh);
+    widget.location?.removeListener(_handleLocationSessionChanged);
+    _locationFlashDelay.cancel();
     // 排序保存**不放在 dispose 里**：页面已销毁时既无法 await 持久完成，
     // 也无法提示失败，用户会以为已保存。改为离开页面时显式保存（见 build 的
     // PopScope），dispose 只做资源释放。
@@ -3039,6 +3096,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
       );
 
   void _enterSelectMode(FavoriteItem item) {
+    _locationFlashDelay.cancel();
     setState(() {
       _selecting = true;
       _selected
@@ -3119,6 +3177,7 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
   }
 
   void _toggleSelectMode() {
+    if (!_selecting) _locationFlashDelay.cancel();
     setState(() {
       _selecting = !_selecting;
       _selected.clear();
@@ -3262,7 +3321,11 @@ class _LocalFavoritesFolderState extends State<LocalFavoritesFolder> {
                             controller: _scrollController,
                             physics: const ClampingScrollPhysics(),
                             padding: EdgeInsets.only(
-                              bottom: ((widget.location?.length ?? 0) > 1 ? 220 : 80) +
+                              bottom: ((widget.location?.length ?? 0) > 1
+                                      ? 220
+                                      : (widget.location?.length ?? 0) == 1
+                                          ? 132
+                                          : 80) +
                                   MediaQuery.paddingOf(context).bottom,
                               left: 4,
                               right: 4,

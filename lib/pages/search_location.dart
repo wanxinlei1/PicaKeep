@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:picakeep/components/local_search/local_search_selection.dart';
@@ -81,6 +82,38 @@ class SearchLocationSession extends ChangeNotifier {
   }
 }
 
+/// 滚动到位后先留出约 250ms 缓冲，再开始闪烁高亮，避免列表刚切换完视觉上过急。
+const Duration kSearchLocationFlashDelay = Duration(milliseconds: 250);
+
+/// 可取消的定位闪烁延迟器：页面销毁、切换目标或进入多选时必须立即取消，
+/// 避免挂起定时器在测试或后台回调里触发异常。
+class SearchLocationFlashDelay {
+  Timer? _timer;
+  Completer<bool>? _completer;
+
+  Future<bool> wait([Duration duration = kSearchLocationFlashDelay]) {
+    cancel();
+    final completer = Completer<bool>();
+    _completer = completer;
+    _timer = Timer(duration, () {
+      _timer = null;
+      if (identical(_completer, completer)) _completer = null;
+      if (!completer.isCompleted) completer.complete(true);
+    });
+    return completer.future;
+  }
+
+  void cancel() {
+    _timer?.cancel();
+    _timer = null;
+    final completer = _completer;
+    _completer = null;
+    if (completer != null && !completer.isCompleted) {
+      completer.complete(false);
+    }
+  }
+}
+
 class SearchLocationNavigation extends StatelessWidget {
   const SearchLocationNavigation({super.key, required this.session});
   final SearchLocationSession session;
@@ -90,7 +123,19 @@ class SearchLocationNavigation extends StatelessWidget {
     return ListenableBuilder(
         listenable: session,
         builder: (context, _) {
-          if (session.length < 2) return const SizedBox.shrink();
+          if (session.length == 0) return const SizedBox.shrink();
+          if (session.length == 1) {
+            return Padding(
+              padding: const EdgeInsets.only(bottom: 10),
+              child: FloatingActionButton.small(
+                key: const ValueKey('search-location-relocate-fab'),
+                heroTag: null,
+                tooltip: '重新定位'.tl,
+                onPressed: session.busy ? null : () => session.step(1),
+                child: const Icon(Icons.question_mark),
+              ),
+            );
+          }
           return _LocationButtons(
               count: session.length,
               index: session.index,

@@ -794,6 +794,7 @@ class _DownloadPageState extends State<DownloadPage>
   final _locationGridKey = GlobalKey();
   final _locationKeys = OperationQueueTargetKeys();
   final _locationHighlights = OperationQueueHighlightController();
+  final _locationFlashDelay = SearchLocationFlashDelay();
   int? _handledLocationSerial;
   bool _wasCurrentRoute = false;
   bool _hasActivatedOnce = false;
@@ -831,9 +832,14 @@ class _DownloadPageState extends State<DownloadPage>
     _hasActivatedOnce = true;
   }
 
+  void _handleLocationSessionChanged() {
+    if (mounted) setState(() {});
+  }
+
   @override
   void initState() {
     super.initState();
+    widget.location?.addListener(_handleLocationSessionChanged);
     WidgetsBinding.instance.addObserver(this);
   }
 
@@ -841,12 +847,18 @@ class _DownloadPageState extends State<DownloadPage>
   void didUpdateWidget(covariant DownloadPage oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (!identical(oldWidget.location, widget.location)) {
+      oldWidget.location?.removeListener(_handleLocationSessionChanged);
+      widget.location?.addListener(_handleLocationSessionChanged);
+      _locationFlashDelay.cancel();
+      _locationHighlights.clear();
       _handledLocationSerial = null;
     }
   }
 
   @override
   void dispose() {
+    widget.location?.removeListener(_handleLocationSessionChanged);
+    _locationFlashDelay.cancel();
     _locationScroll.dispose();
     _locationHighlights.dispose();
     _locationKeys.clear();
@@ -948,7 +960,11 @@ class _DownloadPageState extends State<DownloadPage>
                     SliverToBoxAdapter(
                       child: SizedBox(
                         height: MediaQuery.paddingOf(context).bottom +
-                            (widget.location!.length > 1 ? 208 : 88),
+                            (widget.location!.length > 1
+                                ? 208
+                                : widget.location!.length == 1
+                                    ? 140
+                                    : 88),
                       ),
                     ),
                 ],
@@ -1546,6 +1562,7 @@ class _DownloadPageState extends State<DownloadPage>
           ? null
           : () {
               if (!logic.selecting) {
+                _locationFlashDelay.cancel();
                 logic.selecting = true;
                 logic.update();
               } else {
@@ -1606,7 +1623,7 @@ class _DownloadPageState extends State<DownloadPage>
     if (!logic.selecting) {
       final session = widget.location;
       if (session == null ||
-          session.length < 2 ||
+          session.length == 0 ||
           logic.searchMode ||
           logic._view == _DownloadedLibraryView.remote) {
         return deleteOrSelectFab;
@@ -2031,6 +2048,7 @@ class _DownloadPageState extends State<DownloadPage>
       return;
     }
     LocalFolderCopyOutcome? outcome;
+    final plaza = PlazaDestination(additions);
     try {
       outcome = await showLocalFolderCopySheet(
         pageContext,
@@ -2039,7 +2057,7 @@ class _DownloadPageState extends State<DownloadPage>
         multiSelect: true,
         allowCreateFolder: true,
         title: '添加到本地收藏',
-        plaza: PlazaDestination(additions),
+        plaza: plaza,
       );
     } catch (e) {
       if (mounted && pageContext.mounted) {
@@ -2055,6 +2073,10 @@ class _DownloadPageState extends State<DownloadPage>
         selection.length != selectionSnapshot.length ||
         Iterable<int>.generate(selection.length)
             .any((i) => selection[i] != selectionSnapshot[i])) {
+      return;
+    }
+    if (plaza.confirmed) {
+      logic.exitSelection();
       return;
     }
     if (outcome == null) return;

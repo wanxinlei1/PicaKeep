@@ -211,6 +211,74 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('129：单条定位到位后延迟 250ms 闪烁，问号按钮可重新滚动并重闪',
+      (tester) async {
+    final session = SearchLocationSession(const [
+      SearchLocationTarget.download('jm120'),
+    ]);
+    await tester.pumpWidget(MaterialApp(
+      home: DownloadPage(location: session),
+    ));
+    await tester.pump();
+    final logic = seed();
+    await tester.pump();
+    session.step(1);
+    final card = find.byKey(const ValueKey('download-card-jm120'));
+    // 等到卡片滚入可视区，但立即在缓冲期内断言尚未开始闪烁。
+    for (var i = 0; i < 20 && card.hitTestable().evaluate().isEmpty; i++) {
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(card.hitTestable(), findsOneWidget);
+    final highlight = tester.widget<OperationQueueItemHighlight>(
+      find.ancestor(
+        of: card,
+        matching: find.byType(OperationQueueItemHighlight),
+      ),
+    );
+    expect(highlight.controller.activeKey, isNull);
+    expect(session.busy, isTrue);
+
+    // 再推进过 250ms 延迟，开始闪烁。
+    await tester.pump(const Duration(milliseconds: 260));
+    expect(session.busy, isFalse);
+    expect(highlight.controller.activeKey, 'jm120');
+    final firstToken = highlight.controller.token;
+
+    // 问号小按钮仅在单条且非多选态显示；滑走后点击可重新定位并重闪。
+    final relocateFab =
+        find.byKey(const ValueKey('search-location-relocate-fab'));
+    expect(relocateFab, findsOneWidget);
+    final scroll =
+        tester.state<ScrollableState>(find.byType(Scrollable).first).position;
+    scroll.jumpTo(0);
+    await tester.pump();
+    expect(card, findsNothing);
+
+    await tester.tap(relocateFab);
+    await settleScroll(tester);
+    expect(session.busy, isFalse);
+    expect(card.hitTestable(), findsOneWidget);
+    expect(highlight.controller.token, greaterThan(firstToken));
+
+    // 多选态隐藏问号按钮，内嵌搜索态也隐藏。
+    logic
+      ..selecting = true
+      ..selectedNum = 1;
+    logic.selected[0] = true;
+    logic.update();
+    await tester.pump();
+    expect(relocateFab, findsNothing);
+
+    // 在 250ms 延迟中途销毁页面不应留下挂起定时器。
+    logic.exitSelection();
+    await tester.pump();
+    await tester.tap(relocateFab);
+    await tester.pump(const Duration(milliseconds: 50));
+    await tester.pumpWidget(const SizedBox());
+    session.dispose();
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('129：搜索多选期间本地数据广播不清空选择，嵌套定位返回栈隔离外层 n/N',
       (tester) async {
     await tester

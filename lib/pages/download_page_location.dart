@@ -60,6 +60,7 @@ extension _DownloadSearchLocation on _DownloadPageState {
         session.busy;
 
     if (!current()) return;
+    _locationFlashDelay.cancel();
     _locationHighlights.clear();
     if (logic.searchMode || logic.selecting) {
       session.complete(serial);
@@ -83,6 +84,7 @@ extension _DownloadSearchLocation on _DownloadPageState {
       offset = constraints.precedingScrollExtent +
           layout.getGeometryForChildIndex(index).scrollOffset;
     }
+    final route = ModalRoute.of(context);
     final reducedMotion = MediaQuery.disableAnimationsOf(context);
     final reached = await revealLazyItem(
       controller: _locationScroll,
@@ -96,12 +98,23 @@ extension _DownloadSearchLocation on _DownloadPageState {
       contextOf: () => current() ? _locationKeys.contextFor(id) : null,
     );
     if (!current()) return;
-    if (logic.searchMode || logic.selecting) {
+    if (logic.searchMode || logic.selecting || route?.isCurrent == false) {
       session.complete(serial);
       return;
     }
     final found = reached && _locationKeys.isBuilt(id);
-    if (found && !reducedMotion) _locationHighlights.flash(id);
+    if (found && !reducedMotion) {
+      final waited = await _locationFlashDelay.wait();
+      if (!mounted || !current()) return;
+      if (waited &&
+          !logic.searchMode &&
+          !logic.selecting &&
+          (route?.isCurrent ?? true) &&
+          !MediaQuery.disableAnimationsOf(context) &&
+          _locationKeys.isBuilt(id)) {
+        _locationHighlights.flash(id);
+      }
+    }
     // 只有条目确实不在列表中（index < 0）才视为失效移除；手势打断滚动只结束 busy。
     session.complete(serial, missing: false);
   }
