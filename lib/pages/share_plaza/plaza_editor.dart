@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'plaza_api.dart';
+import 'plaza_entry.dart';
 import 'plaza_store.dart';
 import 'plaza_discovery.dart';
 import 'plaza_picker.dart';
@@ -54,7 +55,7 @@ class _PlazaEditorState extends State<PlazaEditor> {
   bool get owner =>
       draft['ownerId'] == null ||
       PlazaApi.instance.user?['id'] == draft['ownerId'];
-  bool dirty = false, busy = false;
+  bool dirty = false, busy = false, enriching = false;
   void edit(VoidCallback fn) => setState(() {
         fn();
         dirty = true;
@@ -62,6 +63,42 @@ class _PlazaEditorState extends State<PlazaEditor> {
   void save() {
     PlazaStore.instance.save(draft);
     setState(() => dirty = false);
+  }
+
+  Future<void> enrichMissing() async {
+    if (enriching || busy) return;
+    final candidates = items
+        .asMap()
+        .entries
+        .where((e) => plazaEntryNeedsOnlineEnrichment(e.value))
+        .toList();
+    if (candidates.isEmpty) {
+      plazaMessage(context, '当前作品信息已完整');
+      return;
+    }
+    setState(() => enriching = true);
+    var updatedCount = 0;
+    try {
+      for (final entry in candidates) {
+        final enriched = await enrichPlazaEntryFromOnlineDetail(entry.value);
+        if (!mounted) return;
+        if (enriched != null &&
+            entry.key < items.length &&
+            items[entry.key]['sourceKey'] == entry.value['sourceKey'] &&
+            items[entry.key]['sourceComicId'] == entry.value['sourceComicId']) {
+          items[entry.key] = enriched;
+          updatedCount++;
+        }
+      }
+      if (mounted && updatedCount > 0) {
+        setState(() => dirty = true);
+        plazaMessage(context, '已补全 $updatedCount 部作品的在线信息');
+      } else if (mounted) {
+        plazaMessage(context, '未获取到新的在线信息，请检查网络或来源设置');
+      }
+    } finally {
+      if (mounted) setState(() => enriching = false);
+    }
   }
 
   Future<void> leave() async {
@@ -359,6 +396,26 @@ class _PlazaEditorState extends State<PlazaEditor> {
                               label: const Text('添加作品'))),
                       if (items.any((i) => !hasOnlineIdentity(i)))
                         const Text('仅本地作品没有在线来源。保留时只能保存草稿，移除后方可发布。'),
+                      if (items.any(plazaEntryNeedsOnlineEnrichment))
+                        Padding(
+                          padding: const EdgeInsets.only(top: 6),
+                          child: Align(
+                            alignment: Alignment.centerLeft,
+                            child: OutlinedButton.icon(
+                              onPressed:
+                                  enriching || busy ? null : enrichMissing,
+                              icon: enriching
+                                  ? const SizedBox(
+                                      width: 14,
+                                      height: 14,
+                                      child: CircularProgressIndicator(
+                                          strokeWidth: 2),
+                                    )
+                                  : const Icon(Icons.sync_rounded, size: 16),
+                              label: Text(enriching ? '正在补全…' : '补全在线信息'),
+                            ),
+                          ),
+                        ),
                     ]),
               )),
         ));

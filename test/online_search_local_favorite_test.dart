@@ -704,7 +704,9 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('destination-plaza')));
     await tester.pumpAndSettle();
-    expect(find.text('新建清单草稿'), findsOneWidget);
+    expect(find.text('本地分享清单草稿'), findsOneWidget);
+    expect(find.byKey(const ValueKey('plaza-new-draft-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('plaza-draft-save-button')), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('已选 1 项'), findsOneWidget, reason: '不退出选择态');

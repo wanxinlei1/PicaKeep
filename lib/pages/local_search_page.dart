@@ -867,7 +867,7 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
     }
   }
 
-  /// 分享到广场：支持纯收藏、纯下载及混合选择（不改变 canAddToLocalFavorites）。
+  /// 分享到广场：直接落在两档选择器的「分享到广场」档（保留左侧收藏入口与 canAddToLocalFavorites）。
   Future<void> _shareSelectedToPlaza() async {
     final selected = _selectionActions.selected;
     if (selected.isEmpty || !mounted) return;
@@ -881,7 +881,45 @@ class _LocalSearchPageState extends State<LocalSearchPage> {
           plazaEntryFromDownload(result.localItem!),
     ];
     if (entries.isEmpty) return;
-    await showPlazaDraftPicker(context, PlazaDestination(entries));
+    final plaza = PlazaDestination(entries);
+    if (!_selectionActions.canAddToLocalFavorites) {
+      await showPlazaDraftPicker(context, plaza);
+      if (mounted && plaza.confirmed) _exitSelection();
+      return;
+    }
+    final items = <FavoriteItem>[];
+    try {
+      for (final result in selected) {
+        if (result.favoriteItem != null) {
+          items.add(result.favoriteItem!.comic);
+        } else if (result.downloadItem != null) {
+          final cover = await _favoriteCoverPathFor(result.downloadItem!);
+          items.add(FavoriteItem.fromDownloadedItem(result.downloadItem!,
+              coverPath: cover));
+        }
+      }
+    } catch (_) {
+      items.clear();
+    }
+    if (!mounted) return;
+    final outcome = await showLocalFolderCopySheet(
+      context,
+      comics: List<FavoriteItem>.unmodifiable(items),
+      verb: '添加',
+      multiSelect: true,
+      allowCreateFolder: true,
+      title: '添加到本地收藏',
+      initialSharing: true,
+      plaza: plaza,
+    );
+    if (!mounted) return;
+    if (plaza.confirmed) {
+      _exitSelection();
+      return;
+    }
+    if (outcome == null) return;
+    if (outcome.allCompleted) _exitSelection();
+    showLocalFolderCopyFeedback(context, outcome, verb: '添加');
   }
 
   /// 收藏卡片封面的 best-effort 路径：managed 本地源用惰性解析，旧下载用

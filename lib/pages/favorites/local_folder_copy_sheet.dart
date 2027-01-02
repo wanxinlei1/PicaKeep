@@ -208,6 +208,7 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
   bool allowCreateFolder = false,
   Widget? footer,
   PlazaDestination? plaza,
+  bool initialSharing = false,
 }) async {
   assert(
     selectionOnly || sourceFolder != null || comics != null,
@@ -225,27 +226,32 @@ Future<LocalFolderCopyOutcome?> showLocalFolderCopySheet(
     !(selectionOnly && allowCreateFolder),
     '只选模式不写库，不能开新建收藏夹（待建夹要到提交写入时才创建）',
   );
-  assert(plaza == null || (!selectionOnly && sourceFolder == null));
+  assert(plaza == null || !selectionOnly);
   final result = await showModalBottomSheet<Object>(
     context: context,
     // 面板 = 常驻头 + 可滚列表 + 常驻底栏，必须放开高度限制，
     // 否则 `DraggableScrollableSheet` 拿不到可用高度（列表被压到不可点）。
     isScrollControlled: true,
-    builder: (_) => _LocalFolderCopySheet(
-      sourceFolder: sourceFolder,
-      comics: comics,
-      verb: verb,
-      multiSelect: multiSelect,
-      selectionOnly: selectionOnly,
-      title: title,
-      hint: hint,
-      titleTrailing: titleTrailing,
-      confirmLabelBuilder: confirmLabelBuilder,
-      targetGroups: targetGroups,
-      targetFolders: targetFolders,
-      allowCreateFolder: allowCreateFolder,
-      footer: footer,
-      plaza: plaza,
+    builder: (sheetContext) => Padding(
+      padding:
+          EdgeInsets.only(bottom: MediaQuery.viewInsetsOf(sheetContext).bottom),
+      child: _LocalFolderCopySheet(
+        sourceFolder: sourceFolder,
+        comics: comics,
+        verb: verb,
+        multiSelect: multiSelect,
+        selectionOnly: selectionOnly,
+        title: title,
+        hint: hint,
+        titleTrailing: titleTrailing,
+        confirmLabelBuilder: confirmLabelBuilder,
+        targetGroups: targetGroups,
+        targetFolders: targetFolders,
+        allowCreateFolder: allowCreateFolder,
+        footer: footer,
+        plaza: plaza,
+        initialSharing: initialSharing,
+      ),
     ),
   );
   if (result is PlazaDraftChoice && plaza != null && context.mounted) {
@@ -392,6 +398,7 @@ class _LocalFolderCopySheet extends StatefulWidget {
     this.allowCreateFolder = false,
     this.footer,
     this.plaza,
+    this.initialSharing = false,
   });
 
   /// 来源夹名：既用于读全集，也用于在列表里**禁用并标注「来源」**。
@@ -452,6 +459,7 @@ class _LocalFolderCopySheet extends StatefulWidget {
   /// 零变化。
   final Widget? footer;
   final PlazaDestination? plaza;
+  final bool initialSharing;
 
   @override
   State<_LocalFolderCopySheet> createState() => _LocalFolderCopySheetState();
@@ -511,7 +519,8 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   int? _sourceCount;
 
   bool _sharing = false;
-  String? _selectedDraftId;
+  late final PlazaDraftPickerController _draftPickerController =
+      PlazaDraftPickerController();
 
   bool _busy = false;
   String? _error;
@@ -530,12 +539,14 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
   @override
   void dispose() {
     _folderNameController.dispose();
+    _draftPickerController.dispose();
     super.dispose();
   }
 
   @override
   void initState() {
     super.initState();
+    _sharing = widget.plaza != null && widget.initialSharing;
     if (_selectionMode) {
       // 只选模式的候选由调用方给，没有异步读取；直接落在第一个组。
       _selectedGroupId =
@@ -1136,8 +1147,7 @@ class _LocalFolderCopySheetState extends State<_LocalFolderCopySheet> {
               child: PlazaDraftPicker(
                 destination: widget.plaza!,
                 controller: scrollController,
-                selectedId: _selectedDraftId,
-                onSelected: (id) => setState(() => _selectedDraftId = id),
+                pickerController: _draftPickerController,
               ),
             )
           else if (widget.plaza != null && widget.comics?.isEmpty == true)

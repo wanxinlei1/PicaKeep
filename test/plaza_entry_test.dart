@@ -1,5 +1,8 @@
 import 'dart:convert';
+import 'dart:ffi' show DynamicLibrary;
+import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sqlite3/open.dart';
 import 'package:picakeep/base.dart';
 import 'package:picakeep/comic_source/comic_source.dart';
 import 'package:picakeep/foundation/comic_source_settings.dart';
@@ -9,7 +12,9 @@ import 'package:picakeep/comic_source/declarative/definition.dart';
 import 'package:picakeep/comic_source/declarative/runtime.dart';
 import 'package:picakeep/foundation/download_model.dart';
 import 'package:picakeep/foundation/local_favorites.dart';
+import 'package:picakeep/foundation/local_library.dart';
 import 'package:picakeep/foundation/online_detail_info.dart';
+import 'package:sqlite3/sqlite3.dart';
 import 'package:picakeep/network/eh_network/eh_models.dart';
 import 'package:picakeep/network/picacg_network/models.dart';
 import 'package:picakeep/network/pixiv_network/pixiv_parsing.dart';
@@ -19,6 +24,10 @@ import 'package:picakeep/pages/share_plaza/plaza_shared.dart';
 import 'declarative_source_workflow_test.dart' show fixture;
 
 void main() {
+  open.overrideFor(
+    OperatingSystem.windows,
+    () => DynamicLibrary.open('${Directory.current.path}/windows/sqlite3.dll'),
+  );
   tearDown(clearOnlineDetailInfoCache);
   final rules = PlazaRules({
     'pica': ['無h內容'],
@@ -371,5 +380,272 @@ void main() {
     expect((dirty['author'] as String).contains('\r'), isFalse);
     expect(dirty['sourceTags'], ['正常 标签', '無H內容']);
     expect(dirty['sourceCategories'], ['無H內容']);
+  });
+
+  test('128：托管下载 LocalLibraryComicItem 解包后保留在线来源，纯本地仍拒绝发布', () {
+    final jsSource = ComicSource.named(key: 'custom_js_wnacg', name: '紳士漫畫');
+    ComicSource.sources.add(jsSource);
+    addTearDown(() => ComicSource.sources.remove(jsSource));
+
+    LocalLibraryComicItem wrap({
+      required String itemId,
+      required String originalId,
+      required DownloadType type,
+      required String name,
+      required String sourceDisplayName,
+      String subTitle = '',
+      List<String> tags = const [],
+      String? sourceRowJson,
+    }) =>
+        LocalLibraryComicItem(
+          itemId: itemId,
+          originalId: originalId,
+          type: type,
+          name: name,
+          subTitle: subTitle,
+          tags: tags,
+          sourceDisplayName: sourceDisplayName,
+          fileSystemPath: 'D:/private/dl/$originalId',
+          episodeFiles: const {},
+          downloadedEps: const [1],
+          eps: const ['1'],
+          localCoverPath: null,
+          localStorageExists: true,
+          canDelete: true,
+          aliases: const [],
+          sourceRowJson: sourceRowJson,
+        );
+
+    // URL 式 comicId 会让 FavoriteItem.fromDownloadedItem 回退成 local_work::，
+    // 但解包 sourceRowJson 后仍必须识别为在线 JS 源作品。
+    final rawWnacg = CustomDownloadedItem(
+      id: 'js_deadbeef1234',
+      comicId: 'https://www.wnacg.com/photos-index-aid-123456.html',
+      name: '测试紳士漫畫',
+      subTitle: '作者甲',
+      tags: const ['純愛'],
+      downloadedEps: const [1],
+      sourceKey: 'custom_js_wnacg',
+      sourceName: 'custom_js_wnacg',
+      cover: 'D:/private/cover.jpg',
+    );
+    final wrappedWnacg = wrap(
+      itemId: 'local_download::current::js_deadbeef1234',
+      originalId: 'js_deadbeef1234',
+      type: DownloadType.other,
+      name: '测试紳士漫畫',
+      subTitle: '作者甲',
+      sourceDisplayName: 'custom_js_wnacg',
+      tags: const ['純愛'],
+      sourceRowJson: jsonEncode(rawWnacg.toJson()),
+    );
+    final wnacgEntry = plazaEntryFromDownload(wrappedWnacg);
+    expect(hasOnlineIdentity(wnacgEntry), isTrue);
+    expect(wnacgEntry['sourceKey'], 'custom_js_wnacg');
+    expect(wnacgEntry['sourceComicId'],
+        'https://www.wnacg.com/photos-index-aid-123456.html');
+    expect(wnacgEntry['sourceName'], '紳士漫畫');
+    expect(jsonEncode(wnacgEntry), isNot(contains('private')));
+
+    // 其他内置下载子类经 LocalLibraryComicItem 包装（含真实 24 位 hex Picacg ID）。
+    final wrappedPica = wrap(
+      itemId: 'local_download::current::5822a6e3ad7ede654696e482',
+      originalId: '5822a6e3ad7ede654696e482',
+      type: DownloadType.picacg,
+      name: 'Pica 标题',
+      subTitle: '作者乙',
+      sourceDisplayName: 'Picacg',
+      tags: const ['一般向'],
+      sourceRowJson: jsonEncode(DownloadedComic(
+        comicId: '5822a6e3ad7ede654696e482',
+        title: 'Pica 标题',
+        author: '作者乙',
+        chapters: const ['1'],
+        downloadedChapters: const [1],
+        tagList: const ['标签'],
+        categories: const ['無H內容'],
+      ).toJson()),
+    );
+    final picaEntry = plazaEntryFromDownload(wrappedPica);
+    expect(picaEntry['sourceKey'], 'picacg');
+    expect(picaEntry['sourceComicId'], '5822a6e3ad7ede654696e482');
+    expect(picaEntry['sourceCategories'], ['無H內容']);
+
+    final wrappedJm = wrap(
+      itemId: 'local_download::current::jm999',
+      originalId: 'jm999',
+      type: DownloadType.jm,
+      name: 'JM 标题',
+      subTitle: '作者丙',
+      sourceDisplayName: 'JM',
+      tags: const ['标签'],
+      sourceRowJson: jsonEncode(DownloadedJmComic(
+        comicId: '999',
+        name: 'JM 标题',
+        author: '作者丙',
+        downloadedChapters: const [1],
+        tagList: const ['标签'],
+      ).toJson()),
+    );
+    final jmEntry = plazaEntryFromDownload(wrappedJm);
+    expect(jmEntry['sourceKey'], 'jm');
+    expect(jmEntry['sourceComicId'], '999');
+
+    final wrappedNh = wrap(
+      itemId: 'local_download::current::nhentai888',
+      originalId: 'nhentai888',
+      type: DownloadType.nhentai,
+      name: 'NH 标题',
+      sourceDisplayName: 'NHentai',
+      tags: const ['tag'],
+      sourceRowJson: jsonEncode(NhentaiDownloadedComic(
+        comicID: '888',
+        title: 'NH 标题',
+        tagList: const ['tag'],
+      ).toJson()),
+    );
+    final nhEntry = plazaEntryFromDownload(wrappedNh);
+    expect(nhEntry['sourceKey'], 'nhentai');
+    expect(nhEntry['sourceComicId'], '888');
+
+    // Venera 旧 custom_<key> 归一到已安装的 custom_js_<key>。
+    final veneraEntry = plazaEntryFromDownload(CustomDownloadedItem(
+      id: 'venera_abc',
+      comicId: '555',
+      name: 'Venera 条目',
+      subTitle: '',
+      tags: const [],
+      downloadedEps: const [1],
+      sourceKey: 'custom_wnacg',
+      sourceName: 'custom_wnacg',
+      cover: '',
+    ));
+    expect(veneraEntry['sourceKey'], 'custom_js_wnacg');
+    expect(veneraEntry['sourceName'], '紳士漫畫');
+
+    // 真正纯本地项必须维持无在线身份。
+    for (final local in <DownloadedItem>[
+      wrap(
+        itemId: 'local_album::1',
+        originalId: 'album1',
+        type: DownloadType.other,
+        name: '图集',
+        sourceDisplayName: '图集',
+      ),
+      wrap(
+        itemId: 'local_download::current::dir1',
+        originalId: 'dir1',
+        type: DownloadType.other,
+        name: '目录扫描',
+        sourceDisplayName: '本地扫描',
+      ),
+      ScannedDownloadedComic(
+        comicId: 'folder_name',
+        title: '扫描目录',
+        author: '',
+        chapters: const ['1'],
+        downloadedChapters: const [1],
+      ),
+      CustomDownloadedItem(
+        id: 'venera_unmatched',
+        comicId: '1',
+        name: '未匹配暂存',
+        subTitle: '',
+        tags: const [],
+        downloadedEps: const [1],
+        sourceKey: 'venera_import',
+        sourceName: 'Venera 导入',
+        cover: '',
+      ),
+    ]) {
+      expect(hasOnlineIdentity(plazaEntryFromDownload(local)), isFalse);
+    }
+  });
+
+  test('128：异步在线详情补全更新草稿并保留并发修改与离线安全', () async {
+    final store = PlazaStore(database: sqlite3.openInMemory());
+    addTearDown(store.dispose);
+    final draft = emptyDraft()..['title'] = '待补全草稿';
+    addPlazaEntries(draft, [
+      {
+        'sourceKey': 'ehentai',
+        'sourceComicId': 'https://e-hentai.org/g/220980/abc123def/',
+        'title': 'EH 作品',
+        'author': '',
+        'sourceName': 'E-Hentai',
+        'sourceTags': <String>[],
+        'sourceCategories': <String>[],
+        'userTags': <String>[],
+        'userNote': '',
+      },
+      {
+        'sourceKey': 'pixiv',
+        'sourceComicId': '777',
+        'title': 'Pixiv 作品',
+        'author': '',
+        'sourceName': 'Pixiv',
+        'sourceTags': <String>[],
+        'sourceCategories': <String>[],
+        'userTags': <String>[],
+        'userNote': '',
+      },
+    ]);
+    store.save(draft);
+
+    final updatedCount = await enrichSavedPlazaDraft(
+      store,
+      draft['localId'] as String,
+      fetcher: ({required String sourceKey, required String target}) async {
+        if (sourceKey == 'ehentai') {
+          return OnlineComicDetailFetchResult.success(
+            OnlineComicDetail(
+              sourceKey: sourceKey,
+              target: target,
+              id: '220980',
+              title: 'EH 作品',
+              author: '画师E',
+              coverUrl: 'D:/private/eh.jpg',
+              tags: const ['non-h', 'artist:e'],
+              sourceCategories: const ['Non-H'],
+              fetchedAt: DateTime(2027),
+            ),
+          );
+        }
+        return OnlineComicDetailFetchResult.success(
+          OnlineComicDetail(
+            sourceKey: sourceKey,
+            target: target,
+            id: '777',
+            title: 'Pixiv 作品',
+            author: '画师P',
+            coverUrl: 'D:/private/px.jpg',
+            tags: const ['展示译名'],
+            originalTags: const ['風景'],
+            sourceExtras: const {'xRestrict': 0, 'isMasked': false},
+            fetchedAt: DateTime(2027),
+          ),
+        );
+      },
+    );
+    expect(updatedCount, 2);
+    final saved = store.read(draft['localId'] as String)!;
+    final items = plazaRows(saved['items']);
+    expect(items[0]['sourceCategories'], ['Non-H']);
+    expect(items[0]['author'], '画师E');
+    expect(items[1]['sourceTags'], ['風景']);
+    expect(items[1]['xRestrict'], 0);
+    expect(items[1]['isMasked'], isFalse);
+    expect(jsonEncode(saved), isNot(contains('D:/private')));
+
+    // 失败场景安静返回 0，不抛错。
+    final failCount = await enrichSavedPlazaDraft(
+      store,
+      draft['localId'] as String,
+      fetcher: ({required String sourceKey, required String target}) async =>
+          OnlineComicDetailFetchResult.failure(
+        OnlineComicDetailFailureKind.failed,
+      ),
+    );
+    expect(failCount, 0);
   });
 }
