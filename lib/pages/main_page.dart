@@ -132,6 +132,11 @@ class _MainPageState extends State<MainPage> {
     return aiIndex >= 0 && _activeTab.value == aiIndex;
   }
 
+  bool get _isPlazaActive {
+    final plazaIndex = _tabs.indexWhere((tab) => tab.id == MainTabId.plaza);
+    return plazaIndex >= 0 && _activeTab.value == plazaIndex;
+  }
+
   /// 当前可见的 tab 声明（**唯一来源**）：手机底栏与桌面侧栏都由它生成，
   /// 避免"两份索引各写一遍"后分叉。
   List<({MainTabId id, Widget page, PaneItemEntry item})> get _tabs => [
@@ -320,6 +325,8 @@ class _MainPageState extends State<MainPage> {
         activeIndex: () => _activeTab.value,
         tabs: () => _paneItems,
         isAiActive: () => _isAiActive,
+        hidesMainTopBar: () => _isAiActive || _isPlazaActive,
+        isPlazaActive: () => _isPlazaActive,
         selectTab: _selectMainTab,
         onOnlineSearch: () => _openHubPage(() => const OnlineSearchPage()),
         onSearch: () => _openHubPage(() => const LocalSearchPage()),

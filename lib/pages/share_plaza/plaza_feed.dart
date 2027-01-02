@@ -3,6 +3,7 @@ import 'plaza_api.dart';
 import 'plaza_discovery.dart';
 import 'plaza_shared.dart';
 import 'plaza_store.dart';
+import 'widgets/plaza_discovery_bar.dart';
 
 /// 每档各持有一份。离开档位后释放组件，不在后台构建另一档封面。
 class PlazaShelfState {
@@ -43,19 +44,6 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
   Object? _seenAccount;
   bool loading = false;
   late final ScrollController scroll;
-  static const sections = {
-    'hot': '热门',
-    'comiket': 'Comiket',
-    'artist': '画师',
-    'category': '分类',
-    'public': '公共'
-  };
-  static const sorts = {
-    'latest': '最新',
-    'hot': '热门',
-    'month': '月榜',
-    'random': '随机'
-  };
 
   @override
   void initState() {
@@ -153,9 +141,9 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
       if (widget.kind != null) 'kind': widget.kind!,
       if (widget.authorId != null) 'authorId': widget.authorId!,
       if (more && cursor != null) 'cursor': cursor!,
-      if (tag != null) 'tag': tag!,
-      if (event != null) 'comiket': event!,
-      if (artist != null) 'artist': artist!,
+      if (section == 'category' && tag != null) 'tag': tag!,
+      if (section == 'comiket' && event != null) 'comiket': event!,
+      if (section == 'artist' && artist != null) 'artist': artist!,
     };
     final before = more ? lists : <PlazaJson>[];
     void show(PlazaJson response) {
@@ -182,113 +170,135 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> filter() async {
-    String? value;
-    if (section == 'category') {
-      final options = {
-        ...plazaCategoryGroups().map((t) => t.name),
-        for (final d in lists) ...plazaStrings(d['themeTags'])
-      };
-      value = await showModalBottomSheet<String>(
-          context: context,
-          showDragHandle: true,
-          builder: (c) => SafeArea(
-              child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
-                  child: Wrap(spacing: 6, children: [
-                    ActionChip(
-                        label: const Text('全部主题'),
-                        onPressed: () => Navigator.pop(c, '')),
-                    for (final s in options)
-                      ChoiceChip(
-                          label: Text(s),
-                          selected: tag == s,
-                          onSelected: (_) => Navigator.pop(c, s)),
-                  ]))));
-    } else {
-      value = await plazaInput(
-          context, section == 'artist' ? '画师名（留空清除）' : '场次 1–300（留空清除）',
-          initial: artist ?? event ?? '');
+  Future<void> _openCategorySheet() async {
+    final grouped = <PlazaTagGroup, List<String>>{};
+    for (final entry in plazaCategoryGroups()) {
+      grouped.putIfAbsent(entry.group, () => <String>[]).add(entry.name);
     }
+    final known = {for (final list in grouped.values) ...list};
+    final extras = <String>{
+      for (final d in lists) ...plazaStrings(d['themeTags'])
+    }..removeAll(known);
+    final value = await showModalBottomSheet<String>(
+      context: context,
+      showDragHandle: true,
+      builder: (c) => SafeArea(
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(18, 0, 18, 24),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Wrap(spacing: 6, runSpacing: 6, children: [
+                ActionChip(
+                  label: const Text('全部主题'),
+                  onPressed: () => Navigator.pop(c, ''),
+                ),
+              ]),
+              for (final group in grouped.entries) ...[
+                const SizedBox(height: 12),
+                Text(
+                  group.key.label,
+                  style: Theme.of(c).textTheme.labelMedium,
+                ),
+                const SizedBox(height: 6),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  for (final s in group.value)
+                    ChoiceChip(
+                      label: Text(s),
+                      selected: tag == s,
+                      onSelected: (_) => Navigator.pop(c, s),
+                    ),
+                ]),
+              ],
+              if (extras.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                Text('更多标签', style: Theme.of(c).textTheme.labelMedium),
+                const SizedBox(height: 6),
+                Wrap(spacing: 6, runSpacing: 6, children: [
+                  for (final s in extras)
+                    ChoiceChip(
+                      label: Text(s),
+                      selected: tag == s,
+                      onSelected: (_) => Navigator.pop(c, s),
+                    ),
+                ]),
+              ],
+            ],
+          ),
+        ),
+      ),
+    );
     if (value == null || !mounted) return;
-    final selected = value.isEmpty ? null : value;
-    switch (section) {
-      case 'category':
-        tag = selected;
-      case 'artist':
-        artist = selected;
-      case 'comiket':
-        final n = int.tryParse(value);
-        if (selected != null && (n == null || n < 1 || n > 300)) {
-          plazaMessage(context, '请输入 1 至 300 的场次编号');
-          return;
-        }
-        event = selected;
+    tag = value.isEmpty ? null : value;
+    reset();
+  }
+
+  Future<void> _requestComiketInput() async {
+    final value = await plazaInput(
+      context,
+      '场次 1–300（支持 C110 或 110，留空清除）',
+      initial: event == null ? '' : 'C$event',
+    );
+    if (value == null || !mounted) return;
+    final trimmed = value.trim();
+    if (trimmed.isEmpty) {
+      event = null;
+      reset();
+      return;
     }
+    final digits = trimmed.replaceFirst(RegExp(r'^[cC]'), '').trim();
+    final n = int.tryParse(digits);
+    if (n == null || n < 1 || n > 300) {
+      plazaMessage(context, '请输入 1 至 300 的场次编号');
+      return;
+    }
+    event = '$n';
+    reset();
+  }
+
+  Future<void> _requestArtistInput() async {
+    final value = await plazaInput(
+      context,
+      '画师名（留空清除）',
+      initial: artist ?? '',
+    );
+    if (value == null || !mounted) return;
+    final trimmed = value.trim();
+    artist = trimmed.isEmpty ? null : trimmed;
     reset();
   }
 
   Widget discovery(BuildContext context) {
-    return Column(children: [
-      SingleChildScrollView(
-          scrollDirection: Axis.horizontal,
-          child: Row(children: [
-            for (final pair in sections.entries)
-              Padding(
-                  padding: const EdgeInsets.only(right: 6),
-                  child: ChoiceChip(
-                      label: Text(pair.value),
-                      selected: section == pair.key,
-                      showCheckmark: false,
-                      onSelected: (_) {
-                        section = pair.key;
-                        tag = null;
-                        event = null;
-                        artist = null;
-                        reset();
-                      })),
-          ])),
-      Row(children: [
-        if (section == 'public')
-          const Flexible(child: Text('公共 + 半公共'))
-        else if (section != 'hot')
-          Expanded(
-              child: Align(
-                  alignment: Alignment.centerLeft,
-                  child: ActionChip(
-                      label: Text(
-                          tag ??
-                              event ??
-                              artist ??
-                              switch (section) {
-                                'category' => '主题标签',
-                                'artist' => '输入画师名',
-                                _ => '场次'
-                              },
-                          maxLines: 1,
-                          overflow: TextOverflow.ellipsis),
-                      avatar: const Icon(Icons.tune),
-                      onPressed: filter)))
-        else
-          Expanded(
-              child:
-                  Text('发现清单', style: Theme.of(context).textTheme.titleMedium)),
-        if (section == 'public') const Spacer(),
-        DropdownButton<String>(
-            value: sort,
-            underline: const SizedBox.shrink(),
-            items: [
-              for (final pair in sorts.entries)
-                DropdownMenuItem(value: pair.key, child: Text(pair.value))
-            ],
-            onChanged: (v) {
-              if (v != null) {
-                sort = v;
-                reset();
-              }
-            }),
-      ]),
-    ]);
+    return PlazaDiscoveryBar(
+      section: section,
+      sort: sort,
+      event: event,
+      artist: artist,
+      tag: tag,
+      onSectionSelected: (next) {
+        if (next == section) {
+          if (next == 'category') _openCategorySheet();
+          return;
+        }
+        section = next;
+        if (next == 'public' || next == 'comiket') sort = 'latest';
+        reset();
+      },
+      onSortSelected: (next) {
+        if (sort == next && artist == null) return;
+        sort = next;
+        reset();
+      },
+      onComiketSelected: (next) {
+        event = next;
+        reset();
+      },
+      onRequestComiketInput: _requestComiketInput,
+      onRequestArtistInput: _requestArtistInput,
+      onClearArtist: () => artist = null,
+      onOpenCategorySheet: _openCategorySheet,
+    );
   }
 
   @override
@@ -311,11 +321,7 @@ class _PlazaFeedState extends State<PlazaFeed> with WidgetsBindingObserver {
                             reverseDuration: Duration(milliseconds: 180),
                             curve: Curves.easeOutCubic,
                             reverseCurve: Curves.easeOutCubic),
-                    child: ColoredBox(
-                        color: Theme.of(context).scaffoldBackgroundColor,
-                        child: Padding(
-                            padding: const EdgeInsets.fromLTRB(14, 8, 14, 0),
-                            child: discovery(context)))),
+                    child: discovery(context)),
               SliverPadding(
                   padding: const EdgeInsets.fromLTRB(14, 8, 14, 106),
                   sliver: SliverList.builder(

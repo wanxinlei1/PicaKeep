@@ -225,9 +225,38 @@ void main() {
     expect(find.text('全年龄'), findsOneWidget);
     expect(find.text('R18'), findsNothing);
     expect(find.textContaining('配置服务地址'), findsOneWidget);
-    await tester.tap(find.byTooltip('本地草稿'));
+    await tester.tap(find.byKey(const ValueKey('plaza-title')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('本地草稿'));
     await tester.pumpAndSettle();
     expect(find.text('新建清单'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('128：广场侧栏支持右滑全高展开与遮罩关闭', (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(const MaterialApp(home: PlazaPage()));
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('plaza-drawer-panel')), findsNothing);
+    expect(find.byKey(const ValueKey('plaza-search-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('plaza-settings-button')), findsOneWidget);
+    expect(find.byKey(const ValueKey('plaza-sort-menu')), findsOneWidget);
+
+    await tester.dragFrom(const Offset(40, 360), const Offset(220, 0));
+    await tester.pumpAndSettle();
+    final panel = find.byKey(const ValueKey('plaza-drawer-panel'));
+    expect(panel, findsOneWidget);
+    final rect = tester.getRect(panel);
+    expect(rect.top, 0);
+    expect(rect.bottom, 844);
+
+    await tester.tapAt(const Offset(360, 420));
+    await tester.pumpAndSettle();
+    expect(panel, findsNothing);
     expect(tester.takeException(), isNull);
   });
 

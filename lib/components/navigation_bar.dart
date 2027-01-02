@@ -97,6 +97,9 @@ class _NaviPaneState extends State<NaviPane>
   /// 最近一次从桥读到的 AI 态，用于识别「真的切换了 AI/非 AI」。
   bool _lastAiActive = false;
 
+  /// 最近一次从桥读到的「是否隐藏全局主顶栏」（AI 与广场共用单层顶栏）。
+  bool _lastHidesMainTopBar = false;
+
   /// 底栏手势状态（对应预览 `_chromeScrollDistance` / `_pullingBottomTabs`）。
   bool _bottomBarDragging = false;
   bool _bottomBarPulling = false;
@@ -217,6 +220,7 @@ class _NaviPaneState extends State<NaviPane>
     _bridge = bridge;
     if (bridge == null) {
       _lastAiActive = false;
+      _lastHidesMainTopBar = false;
       _bottomBarProgress.value = 1;
       _bottomBarTargetVisible = true;
       return;
@@ -224,6 +228,7 @@ class _NaviPaneState extends State<NaviPane>
     bridge.addNavigationListener(_handleBridgeNavigationChanged);
     bridge.addBottomBarDragListener(_bottomBarDragCallbacks);
     _lastAiActive = bridge.isAiActive;
+    _lastHidesMainTopBar = bridge.hidesMainTopBar;
     // 选中态以桥的 activeIndex 为准：收口 B1 遗留的
     // `_NaviPaneState.currentPage` 与宿主 `_activeTab` 可能不同步的问题
     // （A 组小 Tab 走桥切页时不经过 `onPageChange`）。此处直接赋值绕过
@@ -381,6 +386,12 @@ class _NaviPaneState extends State<NaviPane>
       needsRebuild = true;
     }
 
+    final hidesTopBar = bridge.hidesMainTopBar;
+    if (hidesTopBar != _lastHidesMainTopBar) {
+      _lastHidesMainTopBar = hidesTopBar;
+      needsRebuild = true;
+    }
+
     if (needsRebuild) setState(() {});
   }
 
@@ -483,23 +494,16 @@ class _NaviPaneState extends State<NaviPane>
         builder: (context, child) {
           final value = controller.value;
           final keyboardT = _keyboardOpenT(value);
-          // 111 §3：AI 根页的顶栏收敛为单层——全局 `buildTop` 不渲染，页容器
-          // 不再为 48dp 顶栏预留，安全区原样交给 AI 页自己的 AppBar 承担。
-          //
-          // 桥的 `isAiActive` 是实时闭包（切主 Tab 时 `MainPage` 不 rebuild），
-          // 所以在 builder 里现查、不缓存。非 AI 页或取不到桥（独立预览 /
-          // 只挂 NaviPane 的测试）时 `aiTopBarHidden == false`，下面所有表达式
-          // 都退化成改动前的原样。
-          final aiTopBarHidden =
-              StateController.findOrNull<AiMainNavBridge>()?.isAiActive ??
+          // 111 §3 / 128：AI 与广场根页的顶栏收敛为单层——全局 `buildTop`
+          // 不渲染，页容器不再为 48dp 顶栏预留，安全区原样交给页面自带顶栏。
+          // 广场仍保留常驻底栏（`isAiActive` 仅对 AI 为 true）。
+          final topBarHidden =
+              StateController.findOrNull<AiMainNavBridge>()?.hidesMainTopBar ??
                   false;
-          // 只有手机常态（value == 0）需要改页容器顶部预留：value == 1 原本
-          // 就是 0，value >= 2 的宽屏侧栏形态原本就是「仅安全区」，二者保持
-          // 原样，避免 AI 判定顺带改变宽屏导航几何。
-          final aiSingleTop = aiTopBarHidden && value == 0;
-          final topBarInset = aiTopBarHidden ? 0.0 : _kTopBarHeight;
+          final singleTop = topBarHidden && value == 0;
+          final topBarInset = topBarHidden ? 0.0 : _kTopBarHeight;
           final topPaddingInset =
-              aiSingleTop ? 0.0 : MediaQuery.of(context).padding.top;
+              singleTop ? 0.0 : MediaQuery.of(context).padding.top;
           // 内容区底部预留 = 底栏实际呈现高度：
           // * 非 AI 页 `_bottomBarProgress.value == 1`，退化成旧公式
           //   `bottomBarHeight * (1 - value)`，几何与改动前完全一致；
@@ -522,8 +526,8 @@ class _NaviPaneState extends State<NaviPane>
                       -bottomBarHeight, keyboardT),
                   child: _buildBottomBarWithProgress(),
                 ),
-              // AI 根页不渲染全局顶栏（AI 页自己的 AppBar 才是唯一顶栏）。
-              if (value <= 1 && !aiTopBarHidden)
+              // AI / 广场根页不渲染全局顶栏（页面自带唯一顶栏）。
+              if (value <= 1 && !topBarHidden)
                 Positioned(
                   left: 0,
                   right: 0,
@@ -551,9 +555,9 @@ class _NaviPaneState extends State<NaviPane>
                 // keyboardT 连续插值，避免收起动画中途出现硬跳变。
                 bottom: _lerpDouble(bottomBarReserve, 0, keyboardT),
                 child: MediaQuery.removePadding(
-                  // AI 根页（value==0）不再由导航壳扣掉安全区：页面拿到真实
+                  // AI / 广场根页（value==0）不再由导航壳扣掉安全区：页面拿到真实
                   // padding.top 自己处理；其余分支与旧行为完全一致。
-                  removeTop: !aiSingleTop && (value >= 2 || value == 0),
+                  removeTop: !singleTop && (value >= 2 || value == 0),
                   context: context,
                   child: Material(child: widget.pageBuilder(currentPage)),
                 ),
@@ -1104,10 +1108,15 @@ class NaviPaddingWidget extends StatelessWidget {
   Widget build(BuildContext context) {
     return StateBuilder<NaviPaddingWidgetController>(
       builder: (controller) {
+        final hidesTopBar =
+            StateController.findOrNull<AiMainNavBridge>()?.hidesMainTopBar ??
+                false;
         return Padding(
           padding: controller._withPadding
               ? EdgeInsets.only(
-                  top: _NaviPaneState._kTopBarHeight + context.padding.top,
+                  top: hidesTopBar
+                      ? 0
+                      : _NaviPaneState._kTopBarHeight + context.padding.top,
                   bottom:
                       _NaviPaneState._kBottomBarHeight + context.padding.bottom,
                 )

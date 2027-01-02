@@ -75,12 +75,16 @@ AiMainNavBridge _buildBridge({
   required int Function() activeIndex,
   required List<PaneItemEntry> Function() tabs,
   required bool Function() isAiActive,
+  bool Function()? hidesMainTopBar,
+  bool Function()? isPlazaActive,
   required void Function(int index) selectTab,
 }) {
   return AiMainNavBridge.create(
     activeIndex: activeIndex,
     tabs: tabs,
     isAiActive: isAiActive,
+    hidesMainTopBar: hidesMainTopBar,
+    isPlazaActive: isPlazaActive,
     selectTab: selectTab,
     onOnlineSearch: () {},
     onSearch: () {},
@@ -93,6 +97,8 @@ Future<_PaneHarness> _pumpPane(
   WidgetTester tester, {
   required bool withBridge,
   required bool aiActive,
+  bool? hidesMainTopBar,
+  bool plazaActive = false,
   Size size = _phoneSize,
 }) async {
   final observer = NaviObserver();
@@ -102,6 +108,9 @@ Future<_PaneHarness> _pumpPane(
           activeIndex: () => 0,
           tabs: () => _paneItems,
           isAiActive: () => aiActive,
+          hidesMainTopBar:
+              hidesMainTopBar == null ? null : () => hidesMainTopBar,
+          isPlazaActive: () => plazaActive,
           selectTab: (_) {},
         )
       : null;
@@ -333,6 +342,21 @@ void main() {
     bridge.updateBottomBarDrag(-100);
     bridge.endBottomBarDrag();
     await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('广场根页：隐藏全局顶栏且保留常驻底栏', (tester) async {
+    final harness = await _pumpPane(
+      tester,
+      withBridge: true,
+      aiActive: false,
+      hidesMainTopBar: true,
+      plazaActive: true,
+    );
+    expect(find.text('我'), findsNothing);
+    expect(_pageTop(tester), 0);
+    expect(harness.pagePaddingTop, _statusBarHeight);
+    expect(find.byKey(const ValueKey('navi-bottom-bar')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
 }

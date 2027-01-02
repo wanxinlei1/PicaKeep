@@ -45,6 +45,8 @@ abstract class AiMainNavBridge extends StateController {
     required int Function() activeIndex,
     required List<PaneItemEntry> Function() tabs,
     required bool Function() isAiActive,
+    bool Function()? hidesMainTopBar,
+    bool Function()? isPlazaActive,
     required void Function(int index) selectTab,
     required VoidCallback onOnlineSearch,
     required VoidCallback onSearch,
@@ -54,6 +56,8 @@ abstract class AiMainNavBridge extends StateController {
       activeIndex: activeIndex,
       tabs: tabs,
       isAiActive: isAiActive,
+      hidesMainTopBar: hidesMainTopBar,
+      isPlazaActive: isPlazaActive,
       selectTab: selectTab,
       onOnlineSearch: onOnlineSearch,
       onSearch: onSearch,
@@ -92,8 +96,16 @@ abstract class AiMainNavBridge extends StateController {
 
   /// 是否停在 AI 根页（实时）。
   ///
-  /// [NaviPane] 用它决定是否渲染全局顶栏；AI 页面用它决定是否渲染小 Tab。
+  /// [NaviPane] 用它决定是否允许折叠底栏；AI 页面用它决定是否渲染小 Tab。
   bool get isAiActive;
+
+  /// 是否隐藏全局主顶栏（手机根页由页面自带单层顶栏，例如 AI / 广场）。
+  ///
+  /// 默认回落到 [isAiActive]，保证已有测试假类无需改动。
+  bool get hidesMainTopBar => isAiActive;
+
+  /// 是否停在分享清单广场根页（实时）。
+  bool get isPlazaActive => false;
 
   /// 切到任意主 Tab（A 组小 Tab 可跨格点点击）。
   ///
@@ -237,6 +249,8 @@ class _AiMainNavBridge extends AiMainNavBridge {
     required int Function() activeIndex,
     required List<PaneItemEntry> Function() tabs,
     required bool Function() isAiActive,
+    bool Function()? hidesMainTopBar,
+    bool Function()? isPlazaActive,
     required void Function(int index) selectTab,
     required VoidCallback onOnlineSearch,
     required VoidCallback onSearch,
@@ -244,6 +258,8 @@ class _AiMainNavBridge extends AiMainNavBridge {
   })  : _readActiveIndex = activeIndex,
         _readTabs = tabs,
         _readIsAiActive = isAiActive,
+        _readHidesMainTopBar = hidesMainTopBar,
+        _readIsPlazaActive = isPlazaActive,
         _onSelectTab = selectTab,
         _onOnlineSearch = onOnlineSearch,
         _onSearch = onSearch,
@@ -257,6 +273,10 @@ class _AiMainNavBridge extends AiMainNavBridge {
 
   /// 实时读取「是否停在 AI 根页」（`MainPage._tabs` 按 `MainTabId` 查下标）。
   final bool Function() _readIsAiActive;
+
+  final bool Function()? _readHidesMainTopBar;
+
+  final bool Function()? _readIsPlazaActive;
 
   /// 正式切 Tab 回调（`MainPage._selectMainTab`）。
   final void Function(int index) _onSelectTab;
@@ -275,6 +295,12 @@ class _AiMainNavBridge extends AiMainNavBridge {
 
   @override
   bool get isAiActive => _readIsAiActive();
+
+  @override
+  bool get hidesMainTopBar => _readHidesMainTopBar?.call() ?? _readIsAiActive();
+
+  @override
+  bool get isPlazaActive => _readIsPlazaActive?.call() ?? false;
 
   @override
   void selectTab(int index) => _onSelectTab(index);
