@@ -373,11 +373,12 @@ void main() {
     await tester.pumpAndSettle();
     await tester.tap(find.byIcon(Icons.my_location));
     await ready(tester, '甲');
-    // 广播不应清空栈底搜索页的选择；先等夹页异步刷新完成再执行删除。
+    // 广播不应清空栈底搜索页的选择；删除前夹页仍正常展示目标条目。
     App.localDataVersion.value++;
     await tester
         .runAsync(() => Future<void>.delayed(const Duration(milliseconds: 100)));
     await tester.pumpAndSettle();
+    expect(find.text('fixture 4001'), findsOneWidget);
 
     final session = tester
         .widget<LocalFavoritesFolder>(find.byType(LocalFavoritesFolder))
@@ -385,6 +386,9 @@ void main() {
     await tester.runAsync(() async {
       await manager.deleteComic('甲', _comic('4001'));
     });
+    // deleteComicAsync 只发快照与 allFoldersStream，不 bump App.localDataVersion；
+    // 删除落库后显式触发一次本地数据广播，让夹页以新 _loadRequest 确定性重读为空。
+    App.localDataVersion.value++;
     await until(
       tester,
       () => find.text('暂无漫画').evaluate().isNotEmpty,
